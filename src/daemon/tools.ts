@@ -24,6 +24,8 @@ export interface ToolContext {
   }): Task
   listTasks(phase?: TaskPhase): Task[]
   listResources(kind?: ResourceKind): Array<{ id: string; kind: string; name: string; description: string; tags: string[]; online: boolean }>
+  /** 读技能正文：索引里只有一行，细节按需展开，避免主控上下文被 SOP 撑爆。 */
+  readSkill(id: string): string
   delegate(input: { taskId: string; resourceId: string; objective: string; context?: string }): Promise<string>
 }
 
@@ -55,6 +57,15 @@ function safePath(workspace: string, input: string): string {
 }
 
 export const dispatcherTools: ToolDef[] = [
+  {
+    name: 'skill_read',
+    description: '读取一条已沉淀技能的正文（SOP 步骤与坑）。索引里只有一行摘要，需要判断能不能复用时才展开。',
+    effect: 'read',
+    parameters: schema({ id: { type: 'string', description: '技能 id，例如 skl-data-coder' } }, ['id']),
+    async run(args, ctx) {
+      return { text: ctx.readSkill(str(args.id, 'id')) }
+    },
+  },
   {
     name: 'task_create',
     description:

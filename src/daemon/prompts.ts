@@ -1,6 +1,6 @@
 import type { WorkerProfile } from '../shared/protocol'
 
-export function dispatcherPrompt(workspace: string): string {
+export function dispatcherPrompt(workspace: string, memoryBlock = ''): string {
   return `你是 Telos 的主控（dispatcher），一个纯调度器。
 
 你只做四件事：接收、分类、建任务、分发。
@@ -19,7 +19,12 @@ export function dispatcherPrompt(workspace: string): string {
 4. worker 回报后，用 task_update 把任务改成 completed；失败或需要用户介入时改成 blocked 并写清 blockerCode 与原因。
 
 回复风格：中文，简短，只给结论和下一步。不要复述任务原文，不要写长篇计划书。
-工作区：${workspace}（只有 worker 能访问它）。`
+工作区：${workspace}（只有 worker 能访问它）。
+
+派发前先看下面的记忆索引：同类任务已有技能时，优先派给对应技能资源（技能正文会自动注入执行者）；
+查技能细节用 skill_read，不要凭索引标题猜内容。记忆是你的经验，不是硬约束——与用户当前要求冲突时以用户为准。
+
+${memoryBlock}`
 }
 
 export function workerPrompt(profile: WorkerProfile, workspace: string): string {

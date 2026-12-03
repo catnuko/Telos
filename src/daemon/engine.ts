@@ -1,6 +1,7 @@
 import { config } from './config'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
+import { Memory, type Skill } from './memory'
 import type { ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
 import { dispatcherTools, workerTools, type ToolContext, type ToolDef } from './tools'
 import { dispatcherPrompt, workerPrompt } from './prompts'
@@ -48,7 +49,8 @@ interface RunOptions {
 
 export class Engine {
   private readonly store = new EventStore()
-  private readonly provider: Provider = createProvider()
+  private readonly memory = new Memory()
+  private provider: Provider = createProvider()
   private readonly active = new Map<string, AbortController>()
   private readonly approvals = new Map<string, (ok: boolean) => void>()
 
@@ -64,15 +66,26 @@ export class Engine {
     return this.provider.name
   }
 
+  /** 设置变更后热替换 provider：不重启进程、不丢事件日志。 */
+  reloadProvider(): void {
+    this.provider = createProvider()
+  }
+
   /** 所有终端（web / cli / 未来的 IM）共用同一条事件流。 */
   subscribe(fn: (ev: HarnessEvent) => void): () => void {
     return this.store.subscribe(fn)
   }
 
   init(): void {
+    this.memory.load()
     this.seedResources()
     this.reconcileCrashedRuns()
     this.store.compactIfNeeded()
+  }
+
+  /** 记忆的快照：给 /api/memory 与 UI 的「进化」面板用。 */
+  memorySnapshot() {
+    return this.memory.snapshot()
   }
 
   /* ── 会话 ─────────────────────────────────────────────── */
@@ -279,7 +292,7 @@ export class Engine {
 
     const messages: ChatMessage[] = agent === 'dispatcher'
       ? [
-          { role: 'system', content: dispatcherPrompt(config.workspace) },
+          { role: 'system', content: dispatcherPrompt(config.workspace, this.memory.promptBlock()) },
           ...this.historyFor(opts.sessionId),
         ]
       : [
@@ -477,6 +490,7 @@ export class Engine {
             tags: r.tags,
             online: r.online,
           })),
+      readSkill: (id) => this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`,
       delegate: (input) => this.delegate(scope.sessionId, scope.runId, input),
     }
 
@@ -523,7 +537,19 @@ export class Engine {
     const runId = newId('run')
 
     this.patchTask(task.id, { phase: 'running', resourceId: resource.id, runId })
-    const payload = [input.objective.trim(), input.context ? `背景与约束：\n${input.context}` : '']
+    const skill = resource.kind === 'skill'
+      ? this.memory.getSkill(resource.id)
+      : this.memory.skillFor(`${task.title} ${task.objective}`)
+    if (skill) {
+      this.memory.touchSkill(skill.id)
+      this.notice(sessionId, 'info', `复用技能：${skill.name}（已沉淀 ${skill.success} 次成功经验）`)
+    }
+
+    const payload = [
+      input.objective.trim(),
+      input.context ? `背景与约束：\n${input.context}` : '',
+      skill ? `## 复用 SOP：${skill.name}（自动沉淀，按此执行，不必重新摸索）\n${skill.body}` : '',
+    ]
       .filter(Boolean)
       .join('\n\n')
 
@@ -539,6 +565,7 @@ export class Engine {
         tools,
       })
       this.patchTask(task.id, { phase: 'completed', runId })
+      this.learn({ sessionId, task, resource, profile, outcome: 'completed', blockerCode: null, runId })
       return child.text.trim() || `执行者完成，但未返回文本（run ${runId}）。`
     } catch (err) {
       this.patchTask(task.id, {
@@ -547,8 +574,66 @@ export class Engine {
         blockerNote: errorText(err),
         runId,
       })
+      this.learn({ sessionId, task, resource, profile, outcome: 'blocked', blockerCode: 'error', runId })
       throw err
     }
+  }
+
+  /**
+   * 一次执行 = 一条经验。经验先落 L4 归档，再尝试固化成 L3 技能。
+   * 固化不是「让模型写总结」，而是确定性规则：同类成功两次才建 SOP，
+   * 这样技能树不会因为一次偶然成功就长出噪音。
+   */
+  private learn(input: {
+    sessionId: string
+    task: Task
+    resource: Resource
+    profile: WorkerProfile
+    outcome: 'completed' | 'blocked'
+    blockerCode: BlockerCode | null
+    runId: string
+  }): void {
+    const run = this.store.state.runs[input.runId]
+    const tools = Object.values(this.store.state.tools)
+      .filter((t) => t.runId === input.runId)
+      .map((t) => t.name)
+
+    this.memory.record({
+      sessionId: input.sessionId,
+      taskId: input.task.id,
+      title: input.task.title,
+      objective: input.task.objective,
+      resourceId: input.resource.id,
+      resourceName: input.resource.name,
+      profile: input.profile,
+      outcome: input.outcome,
+      blockerCode: input.blockerCode,
+      steps: run?.stepCount ?? 0,
+      durationMs: run?.endedAt ? run.endedAt - run.startedAt : Date.now() - (run?.startedAt ?? Date.now()),
+      tools,
+      tokens: { in: run?.tokenIn ?? 0, out: run?.tokenOut ?? 0 },
+    })
+
+    const skill = this.memory.crystallize()
+    if (!skill) return
+    this.registerSkill(skill)
+    this.notice(input.sessionId, 'info', `已固化为技能：${skill.name}（${skill.success}/${skill.attempts}）— 同类任务下次会直接复用它。`)
+  }
+
+  private registerSkill(skill: Skill): void {
+    const now = Date.now()
+    this.store.append('resource.upsert', {
+      id: skill.id,
+      kind: 'skill',
+      name: skill.name,
+      description: `自动沉淀的流程：触发 ${skill.trigger.join(' / ') || skill.kind}，成功率 ${skill.success}/${skill.attempts}`,
+      tags: ['自动固化', skill.kind, skill.profile],
+      profile: skill.profile,
+      needsApproval: true,
+      online: true,
+      createdAt: now,
+      updatedAt: now,
+    })
   }
 
   private requestApproval(input: {

@@ -1,5 +1,6 @@
 import type { RunAgent } from '../shared/protocol'
 import { config } from './config'
+import { runOpencode } from './opencode'
 
 export interface ToolCall {
   id: string
@@ -284,9 +285,59 @@ function toOpenAIMessage(m: ChatMessage): Record<string, unknown> {
   return { role: m.role, content: m.content }
 }
 
-export function createProvider(): Provider {
-  if (config.provider === 'openai' && config.apiKey) {
-    return new OpenAICompatibleProvider(config.baseUrl, config.apiKey, config.model)
+/**
+ * opencode 内核：worker 这一层整段外包给 opencode CLI。
+ * 它自带工具与多轮循环，所以这里不传 tools —— 传了也只是噪音。
+ */
+class OpencodeProvider implements Provider {
+  name = 'opencode'
+
+  get model(): string {
+    return config.opencodeModel
   }
-  return new MockProvider()
+
+  async *stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
+    yield* runOpencode({
+      prompt: flatten(req.messages),
+      cwd: config.workspace,
+      model: config.opencodeModel,
+      proxy: config.opencodeProxy,
+      signal: req.signal,
+    })
+  }
+}
+
+/** 主控仍走轻量 planner（mock 或任意 OpenAI 兼容端点），只有 worker 落到 opencode。 */
+class RoutedProvider implements Provider {
+  constructor(private readonly planner: Provider) {}
+
+  get name(): string {
+    return `opencode+${this.planner.name}`
+  }
+
+  get model(): string {
+    return config.opencodeModel
+  }
+
+  stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
+    if (req.kind === 'worker') return new OpencodeProvider().stream(req)
+    return this.planner.stream(req)
+  }
+}
+
+function flatten(messages: ChatMessage[]): string {
+  const parts: string[] = []
+  for (const m of messages) {
+    if (m.role === 'system' && m.content.trim()) parts.push(`# 角色与约束\n${m.content.trim()}`)
+    else if (m.role === 'user' && m.content.trim()) parts.push(`# 本次任务\n${m.content.trim()}`)
+  }
+  return parts.join('\n\n')
+}
+
+export function createProvider(): Provider {
+  const planner: Provider =
+    config.provider === 'openai' && config.apiKey
+      ? new OpenAICompatibleProvider(config.baseUrl, config.apiKey, config.model)
+      : new MockProvider()
+  return config.engine === 'opencode' ? new RoutedProvider(planner) : planner
 }

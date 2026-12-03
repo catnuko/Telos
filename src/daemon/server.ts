@@ -16,6 +16,7 @@ import type {
 } from '../shared/protocol'
 import { config } from './config'
 import type { Engine } from './engine'
+import { publicSettings, saveSettings, type RuntimeSettings } from './settings'
 import { toWireState } from './store'
 
 export async function createServer(engine: Engine): Promise<FastifyInstance> {
@@ -46,6 +47,10 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
 
   app.get('/api/bootstrap', async () => toWireState(engine.state))
   app.get('/api/sessions', async () => engine.listSessions())
+
+  /* ── 记忆：技能树 / 习惯 / 归档 ───────────────────────── */
+
+  app.get('/api/memory', async () => engine.memorySnapshot())
 
   app.post('/api/sessions', async (request, reply) => {
     const body = (request.body ?? {}) as { title?: string }
@@ -146,6 +151,21 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     }
     engine.resolveApproval(id, body.decision)
     return reply.code(202).send({ ok: true })
+  })
+
+  /* ── 运行时设置：换执行内核 / 填 Key，不必重启 ─────── */
+
+  app.get('/api/settings', async () => publicSettings(engine.providerName, engine.model))
+
+  app.post('/api/settings', async (request, reply) => {
+    const body = (request.body ?? {}) as Partial<RuntimeSettings>
+    try {
+      saveSettings(body)
+      engine.reloadProvider()
+      return publicSettings(engine.providerName, engine.model)
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
   })
 
   /* ── SSE：给 CLI / 脚本 / 其它终端用，与 WS 等价 ─────── */

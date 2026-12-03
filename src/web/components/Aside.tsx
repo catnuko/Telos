@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useStore } from '../store'
-import { IconResource, IconTask } from './Icons'
+import { IconResource, IconSpark, IconTask } from './Icons'
+import { MemoryPanel } from './MemoryPanel'
 import { ResourcePanel } from './ResourcePanel'
 import { TaskPanel } from './TaskPanel'
 
-type Tab = 'tasks' | 'resources'
+type Tab = 'tasks' | 'resources' | 'memory'
 
 export function Aside() {
   const [tab, setTab] = useState<Tab>('tasks')
@@ -30,6 +31,10 @@ export function Aside() {
           资源库
           <em className="tab-count">{Object.keys(resources).length}</em>
         </button>
+        <button className={`aside-tab${tab === 'memory' ? ' is-on' : ''}`} onClick={() => setTab('memory')}>
+          <IconSpark size={14} />
+          记忆
+        </button>
         <button className="collapse-btn" onClick={() => setCollapsed((v) => !v)} title="收起侧栏">
           {collapsed ? '«' : '»'}
         </button>
@@ -38,8 +43,10 @@ export function Aside() {
         <div className="collapsed-hint">已收起 · 点 » 展开</div>
       ) : tab === 'tasks' ? (
         <TaskPanel />
-      ) : (
+      ) : tab === 'resources' ? (
         <ResourcePanel />
+      ) : (
+        <MemoryPanel />
       )}
     </aside>
   )

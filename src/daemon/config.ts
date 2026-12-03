@@ -19,6 +19,11 @@ export interface AppConfig {
   home: string
   workspace: string
   provider: 'mock' | 'openai'
+  /** worker 的执行内核：mock = 内置确定性循环；opencode = 外挂 opencode CLI */
+  engine: 'mock' | 'opencode'
+  opencodeBin: string
+  opencodeModel: string
+  opencodeProxy: string
   baseUrl: string
   apiKey: string
   model: string
@@ -47,7 +52,11 @@ export const config: AppConfig = {
   host: process.env.TELOS_HOST ?? '127.0.0.1',
   home: ensureDir(HOME_DIR),
   workspace: ensureDir(resolve(process.env.TELOS_WORKSPACE ?? process.cwd())),
-  provider: process.env.TELOS_PROVIDER === 'mock' ? 'mock' : process.env.LLM_API_KEY ? 'openai' : 'mock',
+  provider: process.env.TELOS_PROVIDER === 'openai' || process.env.LLM_API_KEY ? 'openai' : 'mock',
+  engine: process.env.TELOS_ENGINE === 'opencode' ? 'opencode' : 'mock',
+  opencodeBin: process.env.TELOS_OPENCODE_BIN ?? 'opencode',
+  opencodeModel: process.env.TELOS_OPENCODE_MODEL ?? 'opencode/big-pickle',
+  opencodeProxy: process.env.TELOS_OPENCODE_PROXY ?? '',
   baseUrl: process.env.LLM_BASE_URL ?? 'https://api.deepseek.com/v1',
   apiKey: process.env.LLM_API_KEY ?? '',
   model: process.env.LLM_MODEL ?? 'deepseek-chat',

@@ -1,8 +1,10 @@
 import { config, ensureEnvFile } from './config'
 import { Engine } from './engine'
 import { createServer } from './server'
+import { loadSettings } from './settings'
 
 ensureEnvFile()
+loadSettings()
 
 const engine = new Engine()
 engine.init()
