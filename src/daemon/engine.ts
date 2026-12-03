@@ -1,0 +1,692 @@
+import { config } from './config'
+import { EventStore, newId } from './store'
+import { createProvider } from './provider'
+import type { ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
+import { dispatcherTools, workerTools, type ToolContext, type ToolDef } from './tools'
+import { dispatcherPrompt, workerPrompt } from './prompts'
+import type {
+  Approval,
+  BlockerCode,
+  HarnessEvent,
+  Message,
+  Resource,
+  ResourceKind,
+  Run,
+  RunAgent,
+  Session,
+  Task,
+  TaskPhase,
+  WorkerProfile,
+} from '../shared/protocol'
+
+const TASK_PHASES: TaskPhase[] = ['pending', 'running', 'blocked', 'completed', 'cancelled']
+const BLOCKERS: BlockerCode[] = ['needs_human', 'resource_offline', 'budget_exhausted', 'error']
+const RESOURCE_KINDS: ResourceKind[] = ['agent', 'skill', 'mcp', 'device']
+const PROFILES: WorkerProfile[] = ['general', 'coder', 'researcher']
+
+const PROFILE_TOOLS: Record<WorkerProfile, string[]> = {
+  general: ['fs_list', 'fs_read', 'fs_write', 'shell_exec', 'web_fetch'],
+  coder: ['fs_list', 'fs_read', 'fs_write', 'shell_exec'],
+  researcher: ['fs_list', 'fs_read', 'web_fetch'],
+}
+
+class AbortedError extends Error {
+  constructor() {
+    super('cancelled')
+  }
+}
+
+interface RunOptions {
+  sessionId: string
+  agent: RunAgent
+  parentRunId?: string | null
+  taskId?: string | null
+  profile?: WorkerProfile
+  input?: string
+  runId?: string
+}
+
+export class Engine {
+  private readonly store = new EventStore()
+  private readonly provider: Provider = createProvider()
+  private readonly active = new Map<string, AbortController>()
+  private readonly approvals = new Map<string, (ok: boolean) => void>()
+
+  get state() {
+    return this.store.state
+  }
+
+  get model(): string {
+    return this.provider.model
+  }
+
+  get providerName(): string {
+    return this.provider.name
+  }
+
+  /** 所有终端（web / cli / 未来的 IM）共用同一条事件流。 */
+  subscribe(fn: (ev: HarnessEvent) => void): () => void {
+    return this.store.subscribe(fn)
+  }
+
+  init(): void {
+    this.seedResources()
+    this.reconcileCrashedRuns()
+    this.store.compactIfNeeded()
+  }
+
+  /* ── 会话 ─────────────────────────────────────────────── */
+
+  listSessions(): Session[] {
+    return Object.values(this.store.state.sessions).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  createSession(title = '新会话'): Session {
+    const now = Date.now()
+    const session: Session = { id: newId('ses'), title, createdAt: now, updatedAt: now }
+    this.store.append('session.upsert', session)
+    return session
+  }
+
+  ensureSession(sessionId: string): Session {
+    const existing = this.store.state.sessions[sessionId]
+    if (existing) return existing
+    throw new Error(`会话不存在：${sessionId}`)
+  }
+
+  postUserMessage(sessionId: string, text: string): Message {
+    const session = this.ensureSession(sessionId)
+    if (this.isBusy(sessionId)) throw new Error('该会话正在执行中，请等待当前任务结束')
+    const seq = this.store.state.seq + 1
+    const message: Message = {
+      id: newId('msg'),
+      seq,
+      sessionId,
+      runId: null,
+      role: 'user',
+      agent: null,
+      text: text.trim(),
+      createdAt: Date.now(),
+    }
+    this.store.append('message.upsert', message, sessionId)
+    const patch: Session = {
+      ...session,
+      title: session.title === '新会话' ? message.text.slice(0, 24) || '新会话' : session.title,
+      updatedAt: Date.now(),
+    }
+    this.store.append('session.upsert', patch)
+    void this.runDispatcher(sessionId).catch((err: unknown) => {
+      this.notice(sessionId, 'error', `主控运行失败：${errorText(err)}`)
+    })
+    return message
+  }
+
+  isBusy(sessionId: string): boolean {
+    for (const [runId] of this.active) {
+      const run = this.store.state.runs[runId]
+      if (run && run.sessionId === sessionId && run.agent === 'dispatcher') return true
+    }
+    return false
+  }
+
+  activeRun(sessionId: string): Run | null {
+    for (const [runId] of this.active) {
+      const run = this.store.state.runs[runId]
+      if (run && run.sessionId === sessionId && run.agent === 'dispatcher') return run
+    }
+    return null
+  }
+
+  cancel(runId: string): boolean {
+    const controller = this.active.get(runId)
+    if (!controller) return false
+    controller.abort()
+    return true
+  }
+
+  resolveApproval(id: string, decision: 'approved' | 'denied'): void {
+    const resolve = this.approvals.get(id)
+    const approval = this.store.state.approvals[id]
+    if (!resolve || !approval || approval.status !== 'pending') return
+    this.approvals.delete(id)
+    resolve(decision === 'approved')
+  }
+
+  /* ── 任务 ─────────────────────────────────────────────── */
+
+  createTask(
+    sessionId: string,
+    input: { title: string; objective: string; parentId?: string | null; resourceId?: string | null },
+  ): Task {
+    const now = Date.now()
+    const task: Task = {
+      id: newId('task'),
+      sessionId,
+      parentId: input.parentId ?? null,
+      title: input.title.trim(),
+      objective: input.objective.trim(),
+      phase: 'pending',
+      resourceId: input.resourceId ?? null,
+      runId: null,
+      blockerCode: null,
+      blockerNote: null,
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+    }
+    this.store.append('task.upsert', task, sessionId)
+    this.touchSession(sessionId)
+    return task
+  }
+
+  patchTask(id: string, patch: Partial<Pick<Task, 'title' | 'objective' | 'phase' | 'resourceId' | 'blockerCode' | 'blockerNote' | 'runId'>>): Task {
+    const current = this.store.state.tasks[id]
+    if (!current) throw new Error(`任务不存在：${id}`)
+    if (patch.phase && !TASK_PHASES.includes(patch.phase)) throw new Error(`非法 phase：${patch.phase}`)
+    if (patch.blockerCode && !BLOCKERS.includes(patch.blockerCode)) {
+      throw new Error(`非法 blockerCode：${patch.blockerCode}`)
+    }
+    const next: Task = {
+      ...current,
+      ...patch,
+      updatedAt: Date.now(),
+      revision: current.revision + 1,
+    }
+    if (next.phase === 'blocked' && !next.blockerCode) next.blockerCode = 'needs_human'
+    if (next.phase !== 'blocked') {
+      next.blockerCode = null
+      next.blockerNote = null
+    }
+    this.store.append('task.upsert', next, next.sessionId)
+    return next
+  }
+
+  /* ── 资源 ─────────────────────────────────────────────── */
+
+  createResource(input: {
+    kind: ResourceKind
+    name: string
+    description: string
+    tags?: string[]
+    profile?: WorkerProfile | null
+    needsApproval?: boolean
+  }): Resource {
+    if (!RESOURCE_KINDS.includes(input.kind)) throw new Error(`非法 kind：${input.kind}`)
+    const now = Date.now()
+    const profile = input.profile && PROFILES.includes(input.profile) ? input.profile : input.kind === 'agent' ? 'general' : null
+    const resource: Resource = {
+      id: newId('res'),
+      kind: input.kind,
+      name: input.name.trim(),
+      description: input.description.trim(),
+      tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+      profile,
+      needsApproval: input.needsApproval ?? true,
+      online: true,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.store.append('resource.upsert', resource)
+    return resource
+  }
+
+  patchResource(id: string, patch: Partial<Pick<Resource, 'name' | 'description' | 'tags' | 'online' | 'needsApproval' | 'profile'>>): Resource {
+    const current = this.store.state.resources[id]
+    if (!current) throw new Error(`资源不存在：${id}`)
+    const next: Resource = { ...current, ...patch, updatedAt: Date.now() }
+    this.store.append('resource.upsert', next)
+    return next
+  }
+
+  deleteResource(id: string): void {
+    if (!this.store.state.resources[id]) throw new Error(`资源不存在：${id}`)
+    this.store.append('resource.removed', { id })
+  }
+
+  /* ── 主控 / worker 运行 ───────────────────────────────── */
+
+  private async runDispatcher(sessionId: string): Promise<void> {
+    const tools = dispatcherTools
+    await this.runAgent({
+      sessionId,
+      agent: 'dispatcher',
+      profile: 'general',
+      tools,
+    })
+  }
+
+  private async runAgent(
+    opts: RunOptions & { tools: ToolDef[] },
+  ): Promise<{ runId: string; text: string }> {
+    const runId = opts.runId ?? newId('run')
+    const agent = opts.agent
+    const controller = new AbortController()
+    const startedAt = Date.now()
+    const run: Run = {
+      id: runId,
+      sessionId: opts.sessionId,
+      agent,
+      parentRunId: opts.parentRunId ?? null,
+      title: agent === 'dispatcher' ? '主控调度' : `执行者 · ${opts.profile ?? 'general'}`,
+      status: 'running',
+      startedAt,
+      stepCount: 0,
+      tokenIn: 0,
+      tokenOut: 0,
+    }
+    this.store.append('run.started', run, opts.sessionId)
+    this.active.set(runId, controller)
+
+    const messages: ChatMessage[] = agent === 'dispatcher'
+      ? [
+          { role: 'system', content: dispatcherPrompt(config.workspace) },
+          ...this.historyFor(opts.sessionId),
+        ]
+      : [
+          { role: 'system', content: workerPrompt(opts.profile ?? 'general', config.workspace) },
+          { role: 'user', content: opts.input ?? '' },
+        ]
+
+    const schemas = opts.tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    }))
+
+    let lastText = ''
+    let steps = 0
+    let tokenIn = 0
+    let tokenOut = 0
+
+    try {
+      while (steps < config.maxSteps) {
+        if (controller.signal.aborted) throw new AbortedError()
+        steps += 1
+
+        let stepText = ''
+        let calls: ToolCall[] = []
+        let message: Message | null = null
+
+        const stream = this.provider.stream({
+          kind: agent,
+          messages,
+          tools: schemas,
+          signal: controller.signal,
+        })
+
+        for await (const ev of this.streamWithGuard(stream, controller.signal)) {
+          if (ev.type === 'text') {
+            if (!message) {
+              message = {
+                id: newId('msg'),
+                seq: this.store.state.seq + 1,
+                sessionId: opts.sessionId,
+                runId,
+                role: 'assistant',
+                agent,
+                text: '',
+                createdAt: Date.now(),
+              }
+              this.store.append('message.upsert', message, opts.sessionId)
+            }
+            stepText += ev.text
+            this.store.broadcast({
+              seq: message.seq,
+              ts: Date.now(),
+              type: 'message.delta',
+              sessionId: opts.sessionId,
+              payload: { messageId: message.id, delta: ev.text },
+            })
+          } else {
+            calls = ev.toolCalls
+            tokenIn += ev.usage.in
+            tokenOut += ev.usage.out
+          }
+        }
+
+        if (message) {
+          this.store.append('message.upsert', { ...message, text: stepText }, opts.sessionId)
+        }
+        lastText = stepText || lastText
+
+        if (!calls.length) break
+
+        messages.push({ role: 'assistant', content: stepText, toolCalls: calls })
+
+        for (const call of calls) {
+          if (controller.signal.aborted) throw new AbortedError()
+          const tool = opts.tools.find((t) => t.name === call.name)
+          if (!tool) {
+            messages.push({
+              role: 'tool',
+              toolCallId: call.id,
+              name: call.name,
+              content: `工具不存在：${call.name}`,
+            })
+            continue
+          }
+          const result = await this.execTool(tool, call, {
+            sessionId: opts.sessionId,
+            runId,
+          })
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result })
+        }
+
+        if (steps >= config.maxSteps) {
+          this.notice(opts.sessionId, 'warn', `已达到单轮最大步数 ${config.maxSteps}，本轮提前结束。`)
+        }
+      }
+
+      const done: Run = {
+        ...run,
+        status: 'completed',
+        endedAt: Date.now(),
+        stepCount: steps,
+        tokenIn,
+        tokenOut,
+      }
+      this.store.append('run.finished', done, opts.sessionId)
+      return { runId, text: lastText }
+    } catch (err) {
+      const aborted = controller.signal.aborted || err instanceof AbortedError
+      const failed: Run = {
+        ...run,
+        status: aborted ? 'cancelled' : 'failed',
+        endedAt: Date.now(),
+        stepCount: steps,
+        tokenIn,
+        tokenOut,
+        error: aborted ? '已取消' : errorText(err),
+      }
+      this.store.append('run.finished', failed, opts.sessionId)
+      if (!aborted) throw err
+      return { runId, text: '' }
+    } finally {
+      this.active.delete(runId)
+    }
+  }
+
+  private async *streamWithGuard(
+    stream: AsyncGenerator<StreamEvent>,
+    signal: AbortSignal,
+  ): AsyncGenerator<StreamEvent> {
+    for await (const ev of stream) {
+      if (signal.aborted) throw new AbortedError()
+      yield ev
+    }
+  }
+
+  private historyFor(sessionId: string): ChatMessage[] {
+    return Object.values(this.store.state.messages)
+      .filter((m) => m.sessionId === sessionId)
+      .sort((a, b) => a.seq - b.seq)
+      .filter((m) => m.role === 'user' || (m.agent === 'dispatcher' && m.text.trim().length > 0))
+      .slice(-config.historyMessages)
+      .map((m) => ({ role: m.role, content: m.text }))
+  }
+
+  private async execTool(
+    tool: ToolDef,
+    call: ToolCall,
+    scope: { sessionId: string; runId: string },
+  ): Promise<string> {
+    const seq = this.store.state.seq + 1
+    const record = {
+      callId: call.id,
+      seq,
+      sessionId: scope.sessionId,
+      runId: scope.runId,
+      name: call.name,
+      args: call.args,
+      status: 'running' as const,
+      startedAt: Date.now(),
+    }
+    this.store.append('tool.started', record, scope.sessionId)
+
+    const ctx: ToolContext = {
+      sessionId: scope.sessionId,
+      runId: scope.runId,
+      workspace: config.workspace,
+      requestApproval: (input) =>
+        this.requestApproval({
+          sessionId: scope.sessionId,
+          runId: scope.runId,
+          callId: call.id,
+          ...input,
+        }),
+      createTask: (input) => this.createTask(scope.sessionId, input),
+      updateTask: (input) =>
+        this.patchTask(input.id, {
+          phase: input.phase,
+          resourceId: input.resourceId,
+          blockerCode: input.blockerCode,
+          blockerNote: input.blockerNote,
+        }),
+      listTasks: (phase) =>
+        Object.values(this.store.state.tasks)
+          .filter((t) => !phase || t.phase === phase)
+          .sort((a, b) => b.createdAt - a.createdAt),
+      listResources: (kind) =>
+        Object.values(this.store.state.resources)
+          .filter((r) => !kind || r.kind === kind)
+          .map((r) => ({
+            id: r.id,
+            kind: r.kind,
+            name: r.name,
+            description: r.description,
+            tags: r.tags,
+            online: r.online,
+          })),
+      delegate: (input) => this.delegate(scope.sessionId, scope.runId, input),
+    }
+
+    try {
+      const result = await tool.run(call.args, ctx)
+      this.store.append(
+        'tool.finished',
+        { ...record, status: 'ok', result: result.text, endedAt: Date.now(), durationMs: Date.now() - record.startedAt },
+        scope.sessionId,
+      )
+      return result.text
+    } catch (err) {
+      const message = errorText(err)
+      const denied = message.includes('用户拒绝')
+      this.store.append(
+        'tool.finished',
+        {
+          ...record,
+          status: denied ? 'denied' : 'error',
+          error: message,
+          endedAt: Date.now(),
+          durationMs: Date.now() - record.startedAt,
+        },
+        scope.sessionId,
+      )
+      return `工具 ${call.name} 失败：${message}`
+    }
+  }
+
+  private async delegate(
+    sessionId: string,
+    parentRunId: string,
+    input: { taskId: string; resourceId: string; objective: string; context?: string },
+  ): Promise<string> {
+    const task = this.store.state.tasks[input.taskId]
+    if (!task) throw new Error(`任务不存在：${input.taskId}`)
+    const resource = this.store.state.resources[input.resourceId]
+    if (!resource) throw new Error(`资源不存在：${input.resourceId}`)
+    if (!resource.online) throw new Error(`资源离线：${resource.name}`)
+
+    const profile = resource.profile ?? 'general'
+    const allowed = new Set(PROFILE_TOOLS[profile])
+    const tools = workerTools.filter((t) => allowed.has(t.name))
+    const runId = newId('run')
+
+    this.patchTask(task.id, { phase: 'running', resourceId: resource.id, runId })
+    const payload = [input.objective.trim(), input.context ? `背景与约束：\n${input.context}` : '']
+      .filter(Boolean)
+      .join('\n\n')
+
+    try {
+      const child = await this.runAgent({
+        sessionId,
+        agent: 'worker',
+        parentRunId,
+        taskId: task.id,
+        profile,
+        input: payload,
+        runId,
+        tools,
+      })
+      this.patchTask(task.id, { phase: 'completed', runId })
+      return child.text.trim() || `执行者完成，但未返回文本（run ${runId}）。`
+    } catch (err) {
+      this.patchTask(task.id, {
+        phase: 'blocked',
+        blockerCode: 'error',
+        blockerNote: errorText(err),
+        runId,
+      })
+      throw err
+    }
+  }
+
+  private requestApproval(input: {
+    sessionId: string
+    runId: string
+    callId: string
+    tool: string
+    title: string
+    detail: string
+  }): Promise<boolean> {
+    if (config.approval === 'auto') return Promise.resolve(true)
+
+    const seq = this.store.state.seq + 1
+    const approval: Approval = {
+      id: newId('apr'),
+      seq,
+      sessionId: input.sessionId,
+      runId: input.runId,
+      callId: input.callId,
+      tool: input.tool,
+      title: input.title,
+      detail: input.detail,
+      status: 'pending',
+      createdAt: Date.now(),
+    }
+    this.store.append('approval.requested', approval, input.sessionId)
+
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.approvals.delete(approval.id)
+        this.store.append(
+          'approval.resolved',
+          { ...approval, status: 'denied' },
+          input.sessionId,
+        )
+        resolve(false)
+      }, 180_000)
+
+      this.approvals.set(approval.id, (ok) => {
+        clearTimeout(timer)
+        this.store.append(
+          'approval.resolved',
+          { ...approval, status: ok ? 'approved' : 'denied' },
+          input.sessionId,
+        )
+        resolve(ok)
+      })
+    })
+  }
+
+  /* ── 内部工具 ─────────────────────────────────────────── */
+
+  private touchSession(sessionId: string): void {
+    const session = this.store.state.sessions[sessionId]
+    if (!session) return
+    this.store.append('session.upsert', { ...session, updatedAt: Date.now() })
+  }
+
+  private notice(sessionId: string, level: 'info' | 'warn' | 'error', text: string): void {
+    this.store.append('notice', { level, text }, sessionId)
+  }
+
+  private seedResources(): void {
+    if (Object.keys(this.store.state.resources).length > 0) return
+    const seeds: Array<{ id: string; name: string; description: string; tags: string[]; profile: WorkerProfile }> = [
+      {
+        id: 'res-worker',
+        name: '通用执行者',
+        description: '能读写文件、执行命令、检索网页，适合综合性任务。',
+        tags: ['通用', '文件', '命令', '调研'],
+        profile: 'general',
+      },
+      {
+        id: 'res-coder',
+        name: '编码执行者',
+        description: '只处理代码、脚本与文件改动；没有联网工具，避免被网页噪声带偏。',
+        tags: ['编码', '脚本', '重构', '文件'],
+        profile: 'coder',
+      },
+      {
+        id: 'res-researcher',
+        name: '调研执行者',
+        description: '只读资料与网页并整理结论；不能写文件、不能执行命令。',
+        tags: ['调研', '网页', '资料', '摘要'],
+        profile: 'researcher',
+      },
+    ]
+    seeds.forEach((seed, index) => {
+      const now = Date.now() + index
+      const resource: Resource = {
+        id: seed.id,
+        kind: 'agent',
+        name: seed.name,
+        description: seed.description,
+        tags: seed.tags,
+        profile: seed.profile,
+        needsApproval: true,
+        online: true,
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.store.append('resource.upsert', resource)
+    })
+  }
+
+  /** 进程被强杀时，running 状态的 run 永远等不到 finished —— 启动时统一收尸。 */
+  private reconcileCrashedRuns(): void {
+    let changed = false
+    for (const run of Object.values(this.store.state.runs)) {
+      if (run.status !== 'running') continue
+      this.store.append('run.finished', {
+        ...run,
+        status: 'failed',
+        endedAt: Date.now(),
+        error: '守护进程重启，本次运行已中断',
+      }, run.sessionId)
+      changed = true
+    }
+    for (const task of Object.values(this.store.state.tasks)) {
+      if (task.phase !== 'running') continue
+      this.store.append('task.upsert', {
+        ...task,
+        phase: 'blocked',
+        blockerCode: 'error',
+        blockerNote: '守护进程重启，执行中任务已中断',
+        revision: task.revision + 1,
+        updatedAt: Date.now(),
+      }, task.sessionId)
+      changed = true
+    }
+    if (changed) {
+      // 收尸结果已经写入日志，无需再压缩；这里只是让类型检查器不把 changed 当未使用变量
+      void changed
+    }
+  }
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}

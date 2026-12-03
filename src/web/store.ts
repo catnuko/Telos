@@ -1,0 +1,182 @@
+import { create } from 'zustand'
+import type {
+  Approval,
+  DaemonMeta,
+  HarnessEvent,
+  Message,
+  Resource,
+  Run,
+  Session,
+  Task,
+  ToolCallRecord,
+  WireState,
+} from '../shared/protocol'
+
+export interface Toast {
+  id: string
+  level: 'info' | 'warn' | 'error'
+  text: string
+  at: number
+}
+
+interface State {
+  connected: boolean
+  meta: DaemonMeta | null
+  sessions: Session[]
+  messages: Record<string, Message>
+  tools: Record<string, ToolCallRecord>
+  tasks: Record<string, Task>
+  resources: Record<string, Resource>
+  runs: Record<string, Run>
+  approvals: Record<string, Approval>
+  activeSessionId: string | null
+  toasts: Toast[]
+  hydrate(state: WireState, meta: DaemonMeta): void
+  apply(ev: HarnessEvent): void
+  setConnected(v: boolean): void
+  setActive(id: string): void
+  dismissToast(id: string): void
+}
+
+function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
+  const out: Record<string, T> = {}
+  for (const row of rows) out[key(row)] = row
+  return out
+}
+
+export const useStore = create<State>()((set, get) => ({
+  connected: false,
+  meta: null,
+  sessions: [],
+  messages: {},
+  tools: {},
+  tasks: {},
+  resources: {},
+  runs: {},
+  approvals: {},
+  activeSessionId: null,
+  toasts: [],
+
+  hydrate(state, meta) {
+    const sessions = state.sessions
+    const current = get().activeSessionId
+    const stillThere = current && sessions.some((s) => s.id === current)
+    set({
+      meta,
+      sessions,
+      messages: keyBy(state.messages, (m) => m.id),
+      tools: keyBy(state.tools, (t) => t.callId),
+      tasks: keyBy(state.tasks, (t) => t.id),
+      resources: keyBy(state.resources, (r) => r.id),
+      runs: keyBy(state.runs, (r) => r.id),
+      approvals: keyBy(state.approvals, (a) => a.id),
+      activeSessionId: stillThere ? current : (sessions[0]?.id ?? null),
+    })
+  },
+
+  apply(ev) {
+    const s = get()
+    switch (ev.type) {
+      case 'session.upsert': {
+        const session = ev.payload as Session
+        const rest = s.sessions.filter((x) => x.id !== session.id)
+        set({ sessions: [session, ...rest].sort((a, b) => b.updatedAt - a.updatedAt) })
+        break
+      }
+      case 'message.upsert': {
+        const message = ev.payload as Message
+        set({ messages: { ...s.messages, [message.id]: message } })
+        break
+      }
+      case 'message.delta': {
+        const p = ev.payload as { messageId: string; delta: string }
+        const current = s.messages[p.messageId]
+        if (!current) break
+        set({ messages: { ...s.messages, [p.messageId]: { ...current, text: current.text + p.delta } } })
+        break
+      }
+      case 'tool.started':
+      case 'tool.finished': {
+        const tool = ev.payload as ToolCallRecord
+        set({ tools: { ...s.tools, [tool.callId]: tool } })
+        break
+      }
+      case 'task.upsert': {
+        const task = ev.payload as Task
+        set({ tasks: { ...s.tasks, [task.id]: task } })
+        break
+      }
+      case 'resource.upsert': {
+        const resource = ev.payload as Resource
+        set({ resources: { ...s.resources, [resource.id]: resource } })
+        break
+      }
+      case 'resource.removed': {
+        const { id } = ev.payload as { id: string }
+        const next = { ...s.resources }
+        delete next[id]
+        set({ resources: next })
+        break
+      }
+      case 'run.started':
+      case 'run.finished': {
+        const run = ev.payload as Run
+        set({ runs: { ...s.runs, [run.id]: run } })
+        break
+      }
+      case 'approval.requested':
+      case 'approval.resolved': {
+        const approval = ev.payload as Approval
+        set({ approvals: { ...s.approvals, [approval.id]: approval } })
+        break
+      }
+      case 'notice': {
+        const p = ev.payload as { level: 'info' | 'warn' | 'error'; text: string }
+        const toast: Toast = { id: `toast-${ev.seq}-${Date.now()}`, level: p.level, text: p.text, at: Date.now() }
+        set({ toasts: [...s.toasts.slice(-2), toast] })
+        break
+      }
+      default:
+        break
+    }
+  },
+
+  setConnected(v) {
+    set({ connected: v })
+  },
+
+  setActive(id) {
+    set({ activeSessionId: id })
+  },
+
+  dismissToast(id) {
+    set({ toasts: get().toasts.filter((t) => t.id !== id) })
+  },
+}))
+
+/* ── 选择器 ─────────────────────────────────────────────── */
+
+export function sessionMessages(messages: Record<string, Message>, sessionId: string | null): Message[] {
+  if (!sessionId) return []
+  return Object.values(messages)
+    .filter((m) => m.sessionId === sessionId)
+    .sort((a, b) => a.seq - b.seq)
+}
+
+export function sessionTools(tools: Record<string, ToolCallRecord>, sessionId: string | null): ToolCallRecord[] {
+  if (!sessionId) return []
+  return Object.values(tools)
+    .filter((t) => t.sessionId === sessionId)
+    .sort((a, b) => a.seq - b.seq)
+}
+
+export function taskList(tasks: Record<string, Task>): Task[] {
+  return Object.values(tasks).sort((a, b) => {
+    const order = { running: 0, blocked: 1, pending: 2, completed: 3, cancelled: 4 } as const
+    return order[a.phase] - order[b.phase] || b.updatedAt - a.updatedAt
+  })
+}
+
+export function resourceList(resources: Record<string, Resource>): Resource[] {
+  return Object.values(resources).sort((a, b) => a.kind.localeCompare(b.kind) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+}

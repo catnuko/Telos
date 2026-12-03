@@ -1,0 +1,131 @@
+interface IconProps {
+  size?: number
+  className?: string
+}
+
+function base(size: number, className?: string) {
+  return {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.7,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    className,
+  }
+}
+
+export function IconPlus({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  )
+}
+
+export function IconSend({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M4.5 12h13M12 5.5 18.5 12 12 18.5" />
+    </svg>
+  )
+}
+
+export function IconStop({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function IconTask({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M9 6h10M9 12h10M9 18h10" />
+      <path d="M4 6h.01M4 12h.01M4 18h.01" strokeWidth="2.4" />
+    </svg>
+  )
+}
+
+export function IconResource({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5Z" />
+      <path d="M4 8l8 4.5L20 8M12 12.5V20.5" />
+    </svg>
+  )
+}
+
+export function IconChevron({ size = 14, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="m9 6 6 6-6 6" />
+    </svg>
+  )
+}
+
+export function IconCheck({ size = 14, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="m5 12.5 4.5 4.5L19 7.5" />
+    </svg>
+  )
+}
+
+export function IconX({ size = 14, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M6 6l12 12M18 6 6 18" />
+    </svg>
+  )
+}
+
+export function IconLock({ size = 13, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="5" y="10" width="14" height="9" rx="2" />
+      <path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10" />
+    </svg>
+  )
+}
+
+export function IconTerminal({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3" y="4.5" width="18" height="15" rx="2" />
+      <path d="m7 10 2.5 2L7 14M12.5 15h4" />
+    </svg>
+  )
+}
+
+export function IconSpark({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.8 2.8M14.9 14.9l2.8 2.8M17.7 6.3l-2.8 2.8M9.1 14.9l-2.8 2.8" />
+    </svg>
+  )
+}
+
+export function IconDeer({ size = 22, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>
+      <path
+        d="M12 21v-6.2M12 14.8c-1.1-2.6-3-4.2-5.4-4.7M12 14.8c1.1-2.6 3-4.2 5.4-4.7"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <path
+        d="M6.6 10.1C4.9 8.4 4.4 6.2 5.2 4.2c1.6.7 2.6 2 2.9 3.7M17.4 10.1c1.7-1.7 2.2-3.9 1.4-5.9-1.6.7-2.6 2-2.9 3.7"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="13.6" r="1.6" fill="currentColor" stroke="none" opacity="0.9" />
+    </svg>
+  )
+}
