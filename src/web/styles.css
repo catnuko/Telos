@@ -606,7 +606,7 @@ textarea:focus {
 }
 
 .msg-worker {
-  margin-left: 18px;
+  /* 嵌套感只靠内边距和左边线表达；再动 margin 会把整列挤出主控消息的左边 */
   padding-left: 12px;
   border-left: 1px solid var(--hover);
 }
@@ -696,7 +696,8 @@ textarea:focus {
 /* 工具卡 */
 
 .tool {
-  margin: 0 0 10px;
+  width: 100%;
+  margin: 0 auto 10px;
   border: 1px solid var(--line-soft);
   border-radius: 8px;
   background: var(--well);
@@ -809,7 +810,8 @@ textarea:focus {
 /* 审批 */
 
 .approval {
-  margin: 0 0 12px;
+  width: 100%;
+  margin: 0 auto 12px;
   border: 1px solid rgba(224, 164, 88, 0.3);
   border-radius: 9px;
   background: rgba(224, 164, 88, 0.05);
