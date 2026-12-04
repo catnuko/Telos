@@ -22,6 +22,15 @@ const TOOL_LABELS: Record<string, string> = {
   fs_write: '写文件',
   shell_exec: '执行命令',
   web_fetch: '抓网页',
+  // 执行内核通过 ACP 上报的工具，按 ACP kind 归一
+  read: '读文件',
+  write: '写文件',
+  edit: '改文件',
+  execute: '执行命令',
+  search: '搜索',
+  fetch: '抓取',
+  think: '思考',
+  tool: '执行内核工具',
 }
 
 type Row =
@@ -219,6 +228,7 @@ function ToolRow({ tool }: { tool: ToolCallRecord }) {
   const args = tool.args as Record<string, unknown>
   const summary =
     (typeof args.objective === 'string' && args.objective) ||
+    (typeof args.title === 'string' && args.title) ||
     (typeof args.command === 'string' && args.command) ||
     (typeof args.path === 'string' && args.path) ||
     (typeof args.url === 'string' && args.url) ||

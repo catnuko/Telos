@@ -22,8 +22,20 @@ export interface ToolSchema {
   parameters: Record<string, unknown>
 }
 
+/** 执行内核自己跑出来的工具调用（ACP 的 tool_call，不是模型让我们代跑的那种）。 */
+export interface AgentToolEvent {
+  callId: string
+  name: string
+  title?: string
+  /** ACP 原样状态：pending / in_progress / completed / failed */
+  status: string
+  args?: unknown
+  result?: string
+}
+
 export type StreamEvent =
   | { type: 'text'; text: string }
+  | { type: 'tool'; tool: AgentToolEvent }
   | { type: 'done'; toolCalls: ToolCall[]; usage: { in: number; out: number } }
 
 export interface StreamRequest {
@@ -31,6 +43,8 @@ export interface StreamRequest {
   messages: ChatMessage[]
   tools: ToolSchema[]
   signal: AbortSignal
+  /** 会话 id：ACP 用它绑定一个可续接的执行会话 */
+  sessionId?: string
 }
 
 export interface Provider {
@@ -286,7 +300,7 @@ function toOpenAIMessage(m: ChatMessage): Record<string, unknown> {
 }
 
 /**
- * opencode 内核：worker 这一层整段外包给 opencode CLI。
+ * opencode 内核：worker 这一层整段交给 ACP 会话。
  * 它自带工具与多轮循环，所以这里不传 tools —— 传了也只是噪音。
  */
 class OpencodeProvider implements Provider {
@@ -301,7 +315,7 @@ class OpencodeProvider implements Provider {
       prompt: flatten(req.messages),
       cwd: config.workspace,
       model: config.opencodeModel,
-      proxy: config.opencodeProxy,
+      sessionKey: req.sessionId ?? `oneshot-${Date.now().toString(36)}`,
       signal: req.signal,
     })
   }

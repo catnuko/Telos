@@ -50,6 +50,25 @@ npm run dev               # 守护进程 :8787 + 前端 :5173
 
 接真实模型：在 `.env` 里填 `LLM_API_KEY`，并把 `TELOS_PROVIDER` 设为 `openai`。任何 OpenAI 兼容端点都行（DeepSeek、OpenAI、本地 vLLM / Ollama）。
 
+### 执行内核：ACP / opencode
+
+主控仍是一个轻量 planner，真正干活的那层（worker）可以整段交给本地 opencode：
+
+```bash
+pnpm add -D opencode-ai          # 装本地 opencode（自带免费模型）
+# .env
+TELOS_ENGINE=opencode
+TELOS_OPENCODE_MODEL=opencode/big-pickle
+```
+
+daemon 通过 **ACP（Agent Client Protocol）** 与 `opencode acp` 子进程通信，而不是 spawn 一行命令读 stdout。区别在于：工具调用、会话续接、取消、权限请求都是协议消息，因此界面上的工具卡片是内核真实执行的动作，同一个会话的第二个任务也能接上上一轮的执行上下文。
+
+- 会话按 Telos 的 `sessionId` 复用，记录落在 `~/.telos/acp/sessions/`。
+- 取消走 ACP `session/cancel`，不杀进程。
+- 当前 `permissionMode: approve-all`，与旧的 `--dangerously-skip-permissions` 等价；下一步接到审批卡片后切成 `approve-reads`。
+- 没装本地 opencode 时会退回 `npx -y --package=opencode-ai`，但首次下载很大，慢网容易超时，推荐先装。
+
+
 生产模式：
 
 ```bash

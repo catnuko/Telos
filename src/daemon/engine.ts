@@ -2,7 +2,7 @@ import { config } from './config'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
 import { Memory, type Skill } from './memory'
-import type { ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
+import type { AgentToolEvent, ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
 import { dispatcherTools, workerTools, type ToolContext, type ToolDef } from './tools'
 import { dispatcherPrompt, workerPrompt } from './prompts'
 import type {
@@ -325,6 +325,8 @@ export class Engine {
     let steps = 0
     let tokenIn = 0
     let tokenOut = 0
+    // 执行内核（ACP）自己跑的工具调用：callId -> 已落库的起始信息，结束时补全同一条
+    const agentTools = new Map<string, { seq: number; at: number; name: string; args: unknown }>()
 
     try {
       while (steps < config.maxSteps) {
@@ -340,9 +342,14 @@ export class Engine {
           messages,
           tools: schemas,
           signal: controller.signal,
+          sessionId: opts.sessionId,
         })
 
         for await (const ev of this.streamWithGuard(stream, controller.signal)) {
+          if (ev.type === 'tool') {
+            this.recordAgentTool(opts.sessionId, runId, ev.tool, agentTools)
+            continue
+          }
           if (ev.type === 'text') {
             if (!message) {
               message = {
@@ -453,8 +460,66 @@ export class Engine {
       .map((m) => ({ role: m.role, content: m.text }))
   }
 
-  private async execTool(
-    tool: ToolDef,
+  /**
+   * 执行内核自己跑的工具（opencode 通过 ACP 上报）。
+   * 这类调用不由我们执行：ACP 先给一条 in_progress，结束时再给 completed/failed，
+   * 所以同一个 callId 要落到同一条记录上，界面才不会出现两条半截卡片。
+   */
+  private recordAgentTool(
+    sessionId: string,
+    runId: string,
+    tool: AgentToolEvent,
+    started: Map<string, { seq: number; at: number; name: string; args: unknown }>,
+  ): void {
+    const known = started.get(tool.callId)
+    const ended = tool.status === 'completed' || tool.status === 'failed' || tool.status === 'cancelled'
+
+    if (!known && !ended) {
+      const seq = this.store.state.seq + 1
+      const at = Date.now()
+      started.set(tool.callId, { seq, at, name: tool.name, args: tool.args })
+      this.store.append(
+        'tool.started',
+        {
+          callId: tool.callId,
+          seq,
+          sessionId,
+          runId,
+          name: tool.name,
+          args: tool.args ?? {},
+          status: 'running',
+          startedAt: at,
+        },
+        sessionId,
+      )
+      return
+    }
+
+    if (!ended) return
+
+    const at = known?.at ?? Date.now()
+    const error = tool.status === 'failed'
+    this.store.append(
+      'tool.finished',
+      {
+        callId: tool.callId,
+        seq: known?.seq ?? this.store.state.seq + 1,
+        sessionId,
+        runId,
+        name: tool.name || known?.name || 'tool',
+        args: tool.args ?? known?.args ?? {},
+        status: error ? 'error' : 'ok',
+        ...(error ? { error: tool.result ?? '执行失败' } : { result: tool.result }),
+        startedAt: at,
+        endedAt: Date.now(),
+        durationMs: Date.now() - at,
+      },
+      sessionId,
+    )
+    started.delete(tool.callId)
+  }
+
+  private async execTool(    tool: ToolDef,
     call: ToolCall,
     scope: { sessionId: string; runId: string },
   ): Promise<string> {

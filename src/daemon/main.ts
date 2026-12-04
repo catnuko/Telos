@@ -1,5 +1,6 @@
 import { config, ensureEnvFile } from './config'
 import { Engine } from './engine'
+import { shutdownOpencode } from './opencode'
 import { createServer } from './server'
 import { loadSettings } from './settings'
 
@@ -42,6 +43,9 @@ try {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    void app.close().then(() => process.exit(0))
+    void shutdownOpencode()
+      .catch(() => undefined)
+      .then(() => app.close())
+      .then(() => process.exit(0))
   })
 }

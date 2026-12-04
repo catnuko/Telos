@@ -83,6 +83,9 @@ LLM_API_KEY=
 LLM_MODEL=deepseek-chat
 # ask：写文件 / 执行命令前需要人工批准；auto：全部放行
 TELOS_APPROVAL=ask
+# 执行内核：mock（内置循环）或 opencode（ACP 驱动本地 opencode，需先装 opencode-ai）
+TELOS_ENGINE=mock
+TELOS_OPENCODE_MODEL=opencode/big-pickle
 `
   writeFileSync(file, template, 'utf8')
 }
