@@ -1,10 +1,20 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <title>Telos</title>
+    <script>
+      // 在样式加载前定主题，避免亮色用户第一次进入时闪一下暗色
+      try {
+        var saved = localStorage.getItem('telos-theme')
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.dataset.theme = saved
+          document.querySelector('meta[name="color-scheme"]').setAttribute('content', saved)
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

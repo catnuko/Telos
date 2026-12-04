@@ -107,6 +107,21 @@ export class Engine {
     throw new Error(`会话不存在：${sessionId}`)
   }
 
+  /**
+   * 删除会话：连同它的消息、任务、运行记录一起删（事件里只带 id，投影负责级联）。
+   * 正在跑的时候拒绝——删除一个活着的会话，等于把运行器的写入目标抽掉。
+   */
+  deleteSession(sessionId: string): void {
+    const session = this.store.state.sessions[sessionId]
+    if (!session) throw new Error(`会话不存在：${sessionId}`)
+    if (this.isBusy(sessionId)) throw new Error('该会话正在执行，先停止再删除')
+    const running = Object.values(this.store.state.runs).some(
+      (r) => r.sessionId === sessionId && r.status === 'running',
+    )
+    if (running) throw new Error('该会话还有运行中的执行者，先停止再删除')
+    this.store.append('session.removed', { id: sessionId }, sessionId)
+  }
+
   postUserMessage(sessionId: string, text: string): Message {
     const session = this.ensureSession(sessionId)
     if (this.isBusy(sessionId)) throw new Error('该会话正在执行中，请等待当前任务结束')

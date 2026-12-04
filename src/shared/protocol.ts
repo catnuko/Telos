@@ -117,6 +117,7 @@ export interface Approval {
 
 export type EventType =
   | 'session.upsert'
+  | 'session.removed'
   | 'message.upsert'
   | 'message.delta'
   | 'tool.started'

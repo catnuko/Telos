@@ -1,11 +1,22 @@
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    headers: {
+      // 没有 body 的请求（比如 DELETE）不能带 application/json，Fastify 会判 400
+      ...(init?.body != null ? { 'content-type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
   })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new Error(text || `${res.status} ${res.statusText}`)
+    let message = text
+    try {
+      const parsed = JSON.parse(text) as { error?: string; message?: string }
+      message = parsed.error ?? parsed.message ?? text
+    } catch {
+      // 不是 JSON 就原样用返回体
+    }
+    throw new Error(message || `${res.status} ${res.statusText}`)
   }
   if (res.status === 204) return undefined as T
   return (await res.json()) as T

@@ -57,6 +57,16 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     return reply.code(201).send(engine.createSession(body.title?.trim() || '新会话'))
   })
 
+  app.delete('/api/sessions/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    try {
+      engine.deleteSession(id)
+      return reply.code(204).send()
+    } catch (err) {
+      return reply.code(409).send({ error: errText(err) })
+    }
+  })
+
   app.get('/api/sessions/:id/messages', async (request, reply) => {
     const { id } = request.params as { id: string }
     if (!engine.state.sessions[id]) return reply.code(404).send({ error: '会话不存在' })

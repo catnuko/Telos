@@ -55,6 +55,17 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       state.sessions[s.id] = s
       break
     }
+    case 'session.removed': {
+      const { id } = p as { id: string }
+      delete state.sessions[id]
+      // 级联清理：会话的从属数据跟着走，否则重启重放后会留下一堆孤儿消息与任务
+      for (const m of Object.values(state.messages)) if (m.sessionId === id) delete state.messages[m.id]
+      for (const t of Object.values(state.tools)) if (t.sessionId === id) delete state.tools[t.callId]
+      for (const t of Object.values(state.tasks)) if (t.sessionId === id) delete state.tasks[t.id]
+      for (const r of Object.values(state.runs)) if (r.sessionId === id) delete state.runs[r.id]
+      for (const a of Object.values(state.approvals)) if (a.sessionId === id) delete state.approvals[a.id]
+      break
+    }
     case 'message.upsert': {
       const m = p as Message
       state.messages[m.id] = m

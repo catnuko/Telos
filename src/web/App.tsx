@@ -55,17 +55,19 @@ function useSocket() {
 export function App() {
   useSocket()
   const connected = useStore((s) => s.connected)
+  const hydrated = useStore((s) => s.hydrated)
   const sessions = useStore((s) => s.sessions)
   const setActive = useStore((s) => s.setActive)
   const bootstrapped = useRef(false)
 
   useEffect(() => {
-    if (!connected || bootstrapped.current) return
+    // 必须等 ready 快照落下来再判断，否则 socket 刚连上、会话还没到，会凭空建一个空会话
+    if (!connected || !hydrated || bootstrapped.current) return
     bootstrapped.current = true
     if (useStore.getState().sessions.length === 0) {
       void api<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({}) }).then((s) => setActive(s.id))
     }
-  }, [connected, sessions, setActive])
+  }, [connected, hydrated, sessions, setActive])
 
   return (
     <div className="app">

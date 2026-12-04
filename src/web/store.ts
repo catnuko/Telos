@@ -30,12 +30,14 @@ interface State {
   runs: Record<string, Run>
   approvals: Record<string, Approval>
   activeSessionId: string | null
+  hydrated: boolean
   toasts: Toast[]
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
   setConnected(v: boolean): void
   setActive(id: string): void
   dismissToast(id: string): void
+  notify(level: Toast['level'], text: string): void
 }
 
 function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
@@ -55,6 +57,7 @@ export const useStore = create<State>()((set, get) => ({
   runs: {},
   approvals: {},
   activeSessionId: null,
+  hydrated: false,
   toasts: [],
 
   hydrate(state, meta) {
@@ -71,6 +74,7 @@ export const useStore = create<State>()((set, get) => ({
       runs: keyBy(state.runs, (r) => r.id),
       approvals: keyBy(state.approvals, (a) => a.id),
       activeSessionId: stillThere ? current : (sessions[0]?.id ?? null),
+      hydrated: true,
     })
   },
 
@@ -81,6 +85,25 @@ export const useStore = create<State>()((set, get) => ({
         const session = ev.payload as Session
         const rest = s.sessions.filter((x) => x.id !== session.id)
         set({ sessions: [session, ...rest].sort((a, b) => b.updatedAt - a.updatedAt) })
+        break
+      }
+      case 'session.removed': {
+        const { id } = ev.payload as { id: string }
+        const sessions = s.sessions.filter((x) => x.id !== id)
+        const drop = <T extends { sessionId?: string | null }>(rows: Record<string, T>) => {
+          const next: Record<string, T> = {}
+          for (const [key, row] of Object.entries(rows)) if (row.sessionId !== id) next[key] = row
+          return next
+        }
+        set({
+          sessions,
+          messages: drop(s.messages),
+          tools: drop(s.tools),
+          tasks: drop(s.tasks),
+          runs: drop(s.runs),
+          approvals: drop(s.approvals),
+          activeSessionId: s.activeSessionId === id ? (sessions[0]?.id ?? null) : s.activeSessionId,
+        })
         break
       }
       case 'message.upsert': {
@@ -151,6 +174,11 @@ export const useStore = create<State>()((set, get) => ({
 
   dismissToast(id) {
     set({ toasts: get().toasts.filter((t) => t.id !== id) })
+  },
+
+  notify(level, text) {
+    const toast: Toast = { id: `toast-local-${Date.now()}`, level, text, at: Date.now() }
+    set({ toasts: [...get().toasts.slice(-2), toast] })
   },
 }))
 
