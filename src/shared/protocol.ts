@@ -171,6 +171,51 @@ export interface DaemonMeta {
   approval: string
   workspace: string
   startedAt: number
+  /** 模型服务与执行内核都就绪，才允许发任务 */
+  ready: boolean
+}
+
+/* ── 设置 ─────────────────────────────────────────────── */
+
+export type PlannerKind = 'deepseek' | 'openai' | 'ollama' | 'custom'
+
+export type EnginePermission = 'approve-reads' | 'approve-all' | 'deny-all'
+
+export interface SettingsState {
+  version: string
+  home: string
+  workspace: string
+  planner: {
+    kind: PlannerKind
+    baseUrl: string
+    model: string
+    hasKey: boolean
+    ready: boolean
+  }
+  engine: {
+    state: 'installed' | 'missing'
+    path: string | null
+    version: string | null
+    model: string
+    proxy: string
+    permission: EnginePermission
+    ready: boolean
+  }
+  approval: 'ask' | 'auto'
+  maxSteps: number
+  ready: boolean
+}
+
+export interface SettingsPatch {
+  plannerKind?: string
+  baseUrl?: string
+  model?: string
+  apiKey?: string
+  opencodeModel?: string
+  opencodeProxy?: string
+  enginePermission?: string
+  approval?: string
+  maxSteps?: number
 }
 
 /* ── 终端 -> 守护进程 ───────────────────────────────────── */
@@ -236,6 +281,7 @@ export interface HealthBody {
   provider: string
   model: string
   approval: string
+  ready: boolean
   sessions: number
   tasks: number
   resources: number

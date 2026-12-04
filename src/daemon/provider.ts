@@ -1,6 +1,6 @@
 import type { RunAgent } from '../shared/protocol'
 import { config } from './config'
-import { runOpencode } from './opencode'
+import { engineStatus, runOpencode } from './opencode'
 
 export interface ToolCall {
   id: string
@@ -45,6 +45,8 @@ export interface StreamRequest {
   signal: AbortSignal
   /** 会话 id：ACP 用它绑定一个可续接的执行会话 */
   sessionId?: string
+  /** 运行 id：权限审批要能回到具体的那次运行 */
+  runId?: string
 }
 
 export interface Provider {
@@ -62,102 +64,6 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
       resolve()
     }, { once: true })
   })
-}
-
-/**
- * mock provider：无 Key、无网络也能完整跑通
- * 「用户消息 -> 建任务 -> 路由派发 -> worker 执行 -> 回填状态」的整条链路。
- * 它不是玩具：它走的是和真实模型完全相同的运行器、工具、事件与 UI。
- */
-class MockProvider implements Provider {
-  name = 'mock'
-  model = 'mock-dispatcher'
-
-  async *stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
-    const { signal, kind, messages } = req
-    const assistantTurns = messages.filter((m) => m.role === 'assistant').length
-    const last = messages[messages.length - 1]
-    const lastTool = last?.role === 'tool' ? last.content : ''
-    const userText = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
-
-    const emit = async function* (text: string): AsyncGenerator<StreamEvent> {
-      const chunks = text.match(/[\s\S]{1,6}/g) ?? []
-      for (const chunk of chunks) {
-        if (signal.aborted) return
-        await sleep(14, signal)
-        yield { type: 'text', text: chunk }
-      }
-    }
-
-    if (kind === 'worker') {
-      if (assistantTurns === 0) {
-        yield* emit('先看一下工作目录，确认上下文。')
-        yield {
-          type: 'done',
-          usage: { in: 0, out: 0 },
-          toolCalls: [{ id: `call-${Date.now()}`, name: 'fs_list', args: { path: '.' } }],
-        }
-        return
-      }
-      const files = (lastTool.match(/^\s*\S+/gm) ?? []).slice(0, 6).join('、')
-      yield* emit(
-        `执行完毕。工作目录可见：${files || '（空）'}。\n\n` +
-          `目标：${userText.slice(0, 80)}${userText.length > 80 ? '…' : ''}\n` +
-          '没有产生破坏性改动；如果你需要真实产物，把具体文件要求补在任务目标里。',
-      )
-      yield { type: 'done', toolCalls: [], usage: { in: 0, out: 0 } }
-      return
-    }
-
-    // dispatcher
-    const isGreeting = /^(你好|hi|hello|在吗|嗨)[!！。.~ ]*$/i.test(userText.trim()) || userText.trim().length < 4
-    if (isGreeting) {
-      yield* emit('在。直接把要做的事说清楚就行——我会先记成任务，再派给执行者。')
-      yield { type: 'done', toolCalls: [], usage: { in: 0, out: 0 } }
-      return
-    }
-
-    if (assistantTurns === 0) {
-      const title = userText.replace(/\s+/g, ' ').trim().slice(0, 22) || '未命名任务'
-      yield* emit('收到。先落一条任务，再决定派给谁。')
-      yield {
-        type: 'done',
-        usage: { in: 0, out: 0 },
-        toolCalls: [
-          {
-            id: `call-${Date.now()}`,
-            name: 'task_create',
-            args: { title, objective: userText.trim() },
-          },
-        ],
-      }
-      return
-    }
-
-    if (lastTool && !lastTool.startsWith('已分发给')) {
-      const taskId = lastTool.match(/task-[0-9a-f]{8}/)?.[0] ?? ''
-      yield {
-        type: 'done',
-        usage: { in: 0, out: 0 },
-        toolCalls: [
-          {
-            id: `call-${Date.now()}`,
-            name: 'delegate_task',
-            args: {
-              taskId,
-              resourceId: 'res-worker',
-              objective: userText.trim(),
-              context: '由主控拆解出的单一执行目标，完成后回报结果与产物路径。',
-            },
-          },
-        ],
-      }
-      return
-    }
-
-    yield* emit(`已回填任务状态。\n\n执行者回报：\n${lastTool.slice(0, 400)}`)
-    yield { type: 'done', toolCalls: [], usage: { in: 0, out: 0 } }
-  }
 }
 
 interface OpenAIToolCallDelta {
@@ -299,6 +205,31 @@ function toOpenAIMessage(m: ChatMessage): Record<string, unknown> {
   return { role: m.role, content: m.content }
 }
 
+/** 没有可用模型时不假装在工作：直接抛一条能指导用户去设置页的错误。 */
+export class NotConfiguredError extends Error {
+  constructor(message = '尚未配置模型服务：打开设置，选择服务商并填写 API Key。') {
+    super(message)
+    this.name = 'NotConfiguredError'
+  }
+}
+
+/**
+ * 主控 planner：轻量、只要 OpenAI 兼容的 /chat/completions。
+ * 没配 Key 就抛 NotConfiguredError —— 不再有 mock 兜底冒充智能。
+ */
+class PlannerProvider implements Provider {
+  name = 'planner'
+
+  get model(): string {
+    return config.model
+  }
+
+  async *stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
+    if (!config.apiKey || !config.baseUrl || !config.model) throw new NotConfiguredError()
+    yield* new OpenAICompatibleProvider(config.baseUrl, config.apiKey, config.model).stream(req)
+  }
+}
+
 /**
  * opencode 内核：worker 这一层整段交给 ACP 会话。
  * 它自带工具与多轮循环，所以这里不传 tools —— 传了也只是噪音。
@@ -311,17 +242,22 @@ class OpencodeProvider implements Provider {
   }
 
   async *stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
+    if (!engineStatus().installed) {
+      throw new Error('执行内核 opencode 未安装：打开设置 → 执行内核，点「安装」后再试。')
+    }
     yield* runOpencode({
       prompt: flatten(req.messages),
       cwd: config.workspace,
       model: config.opencodeModel,
       sessionKey: req.sessionId ?? `oneshot-${Date.now().toString(36)}`,
+      sessionId: req.sessionId ?? `oneshot-${Date.now().toString(36)}`,
+      runId: req.runId ?? '',
       signal: req.signal,
     })
   }
 }
 
-/** 主控仍走轻量 planner（mock 或任意 OpenAI 兼容端点），只有 worker 落到 opencode。 */
+/** 主控走 planner，只有 worker 落到 opencode。 */
 class RoutedProvider implements Provider {
   constructor(private readonly planner: Provider) {}
 
@@ -349,9 +285,5 @@ function flatten(messages: ChatMessage[]): string {
 }
 
 export function createProvider(): Provider {
-  const planner: Provider =
-    config.provider === 'openai' && config.apiKey
-      ? new OpenAICompatibleProvider(config.baseUrl, config.apiKey, config.model)
-      : new MockProvider()
-  return config.engine === 'opencode' ? new RoutedProvider(planner) : planner
+  return new RoutedProvider(new PlannerProvider())
 }

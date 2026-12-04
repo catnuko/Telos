@@ -76,7 +76,7 @@ GA 自己干活自己进化，Telos 只进化「怎么派活」。
 
 已验证：连续四次同类任务 → 第 2 次成功后生成 `file-general.md`、
 注册资源 `skl-file-general`、后续任务 notice 出现「复用技能」。
-在 mock 内核下也能跑通，因为它只依赖 episode，不依赖模型。
+这条链只依赖 episode，不依赖具体模型。
 
 ## 六、下一步（按优先级）
 

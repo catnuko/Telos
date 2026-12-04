@@ -1,6 +1,7 @@
 import { config } from './config'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
+import { setPermissionBridge } from './opencode'
 import { Memory, type Skill } from './memory'
 import type { AgentToolEvent, ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
 import { dispatcherTools, workerTools, type ToolContext, type ToolDef } from './tools'
@@ -53,6 +54,20 @@ export class Engine {
   private provider: Provider = createProvider()
   private readonly active = new Map<string, AbortController>()
   private readonly approvals = new Map<string, (ok: boolean) => void>()
+
+  constructor() {
+    // 执行内核（ACP）的权限请求最终落到 Telos 自己的审批卡片上
+    setPermissionBridge((ask) =>
+      this.requestApproval({
+        sessionId: ask.sessionId,
+        runId: ask.runId || 'run-acp',
+        callId: `acp-${Date.now().toString(36)}`,
+        tool: ask.tool,
+        title: ask.title,
+        detail: ask.detail,
+      }),
+    )
+  }
 
   get state() {
     return this.store.state
@@ -343,6 +358,7 @@ export class Engine {
           tools: schemas,
           signal: controller.signal,
           sessionId: opts.sessionId,
+          runId,
         })
 
         for await (const ev of this.streamWithGuard(stream, controller.signal)) {

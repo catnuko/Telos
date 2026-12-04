@@ -1,42 +1,49 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { config, dataFile } from './config'
+import type { SettingsPatch, SettingsState } from '../shared/protocol'
+import {
+  asPermission,
+  asPlannerKind,
+  config,
+  dataFile,
+  type EnginePermission,
+  type PlannerKind,
+} from './config'
+import { engineStatus } from './opencode'
 
 /**
- * 运行时可改的一组旋钮。
- * 存盘而不是只存内存：daemon 重启后不该忘掉用户刚填的 Key 与模型。
- * Key 明文落在 ~/.telos/settings.json（本地单机 harness 的取舍），
- * 接口只回 hasKey，不回明文。
+ * 运行时可改的旋钮，落盘到 ~/.telos/settings.json。
+ * Key 明文存本地（单机 harness 的取舍），对外只回 hasKey，不回明文。
+ *
+ * 与 env 的关系：env 是"出厂默认"，settings.json 是"用户改过的"。读盘时覆盖，
+ * 所以重启 daemon 不会把用户填的 Key 忘掉。
  */
-export interface RuntimeSettings {
-  engine: 'mock' | 'opencode'
+export interface PersistedSettings {
+  plannerKind: PlannerKind
+  baseUrl: string
+  model: string
+  apiKey: string
   opencodeModel: string
   opencodeProxy: string
-  baseUrl: string
-  llmModel: string
-  apiKey: string
+  enginePermission: EnginePermission
+  approval: 'ask' | 'auto'
+  maxSteps: number
 }
 
-export interface PublicSettings {
-  engine: 'mock' | 'opencode'
-  opencodeModel: string
-  opencodeProxy: string
-  baseUrl: string
-  llmModel: string
-  hasKey: boolean
-  provider: string
-  model: string
-}
+export type { SettingsPatch, SettingsState }
 
 const FILE = (): string => dataFile('settings.json')
 
-function current(): RuntimeSettings {
+function snapshot(): PersistedSettings {
   return {
-    engine: config.engine,
+    plannerKind: config.plannerKind,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    apiKey: config.apiKey,
     opencodeModel: config.opencodeModel,
     opencodeProxy: config.opencodeProxy,
-    baseUrl: config.baseUrl,
-    llmModel: config.model,
-    apiKey: config.apiKey,
+    enginePermission: config.enginePermission,
+    approval: config.approval,
+    maxSteps: config.maxSteps,
   }
 }
 
@@ -44,42 +51,71 @@ export function loadSettings(): void {
   const file = FILE()
   if (!existsSync(file)) return
   try {
-    const saved = JSON.parse(readFileSync(file, 'utf8')) as Partial<RuntimeSettings>
-    if (saved.engine === 'opencode' || saved.engine === 'mock') config.engine = saved.engine
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as Partial<PersistedSettings>
+    const kind = asPlannerKind(saved.plannerKind)
+    if (kind) config.plannerKind = kind
+    if (saved.baseUrl) config.baseUrl = saved.baseUrl
+    if (saved.model) config.model = saved.model
+    if (typeof saved.apiKey === 'string') config.apiKey = saved.apiKey
     if (saved.opencodeModel) config.opencodeModel = saved.opencodeModel
     if (typeof saved.opencodeProxy === 'string') config.opencodeProxy = saved.opencodeProxy
-    if (saved.baseUrl) config.baseUrl = saved.baseUrl
-    if (saved.llmModel) config.model = saved.llmModel
-    if (typeof saved.apiKey === 'string') config.apiKey = saved.apiKey
-    if (config.apiKey) config.provider = 'openai'
+    const permission = asPermission(saved.enginePermission)
+    if (permission) config.enginePermission = permission
+    if (saved.approval === 'auto' || saved.approval === 'ask') config.approval = saved.approval
+    if (typeof saved.maxSteps === 'number' && saved.maxSteps > 0) config.maxSteps = saved.maxSteps
   } catch {
     // 文件损坏就当没配置过，不要因此起不来
   }
 }
 
-export function saveSettings(patch: Partial<RuntimeSettings>): void {
-  if (patch.engine === 'opencode' || patch.engine === 'mock') config.engine = patch.engine
+function apply(patch: SettingsPatch): void {
+  const kind = asPlannerKind(patch.plannerKind)
+  if (kind) config.plannerKind = kind
+  if (typeof patch.baseUrl === 'string' && patch.baseUrl.trim()) config.baseUrl = patch.baseUrl.trim()
+  if (typeof patch.model === 'string' && patch.model.trim()) config.model = patch.model.trim()
+  if (typeof patch.apiKey === 'string') config.apiKey = patch.apiKey.trim()
   if (typeof patch.opencodeModel === 'string' && patch.opencodeModel.trim()) {
     config.opencodeModel = patch.opencodeModel.trim()
   }
   if (typeof patch.opencodeProxy === 'string') config.opencodeProxy = patch.opencodeProxy.trim()
-  if (typeof patch.baseUrl === 'string' && patch.baseUrl.trim()) config.baseUrl = patch.baseUrl.trim()
-  if (typeof patch.llmModel === 'string' && patch.llmModel.trim()) config.model = patch.llmModel.trim()
-  if (typeof patch.apiKey === 'string') config.apiKey = patch.apiKey.trim()
-  config.provider = config.apiKey ? 'openai' : 'mock'
-
-  writeFileSync(FILE(), JSON.stringify(current(), null, 2), 'utf8')
+  const permission = asPermission(patch.enginePermission)
+  if (permission) config.enginePermission = permission
+  if (patch.approval === 'auto' || patch.approval === 'ask') config.approval = patch.approval
+  if (typeof patch.maxSteps === 'number' && patch.maxSteps > 0) {
+    config.maxSteps = Math.min(40, Math.round(patch.maxSteps))
+  }
 }
 
-export function publicSettings(provider: string, model: string): PublicSettings {
+export function saveSettings(patch: SettingsPatch): void {
+  apply(patch)
+  writeFileSync(FILE(), JSON.stringify(snapshot(), null, 2), 'utf8')
+}
+
+export function settingsState(): SettingsState {
+  const engine = engineStatus()
+  const plannerReady = Boolean(config.apiKey && config.baseUrl && config.model)
   return {
-    engine: config.engine,
-    opencodeModel: config.opencodeModel,
-    opencodeProxy: config.opencodeProxy,
-    baseUrl: config.baseUrl,
-    llmModel: config.model,
-    hasKey: Boolean(config.apiKey),
-    provider,
-    model,
+    version: config.version,
+    home: config.home,
+    workspace: config.workspace,
+    planner: {
+      kind: config.plannerKind,
+      baseUrl: config.baseUrl,
+      model: config.model,
+      hasKey: Boolean(config.apiKey),
+      ready: plannerReady,
+    },
+    engine: {
+      state: engine.installed ? 'installed' : 'missing',
+      path: engine.path,
+      version: engine.version,
+      model: config.opencodeModel,
+      proxy: config.opencodeProxy,
+      permission: config.enginePermission,
+      ready: engine.installed,
+    },
+    approval: config.approval,
+    maxSteps: config.maxSteps,
+    ready: plannerReady && engine.installed,
   }
 }

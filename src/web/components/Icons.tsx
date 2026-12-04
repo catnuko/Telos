@@ -134,6 +134,14 @@ export function IconTrash({ size = 13, className }: IconProps) {
   )
 }
 
+export function IconDownload({ size = 14, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 4v10M8 10.5l4 4 4-4M5 19h14" />
+    </svg>
+  )
+}
+
 export function IconDeer({ size = 22, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>

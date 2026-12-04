@@ -16,7 +16,8 @@ import type {
 } from '../shared/protocol'
 import { config } from './config'
 import type { Engine } from './engine'
-import { publicSettings, saveSettings, type RuntimeSettings } from './settings'
+import { engineStatus, installOpencode, shutdownOpencode } from './opencode'
+import { saveSettings, settingsState, type SettingsPatch } from './settings'
 import { toWireState } from './store'
 
 export async function createServer(engine: Engine): Promise<FastifyInstance> {
@@ -31,6 +32,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     approval: config.approval,
     workspace: config.workspace,
     startedAt,
+    ready: Boolean(config.apiKey) && engineStatus().installed,
   })
 
   app.get('/api/health', async (): Promise<HealthBody> => ({
@@ -40,6 +42,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     provider: engine.providerName,
     model: engine.model,
     approval: config.approval,
+    ready: Boolean(config.apiKey) && engineStatus().installed,
     sessions: Object.keys(engine.state.sessions).length,
     tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
@@ -163,18 +166,57 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     return reply.code(202).send({ ok: true })
   })
 
-  /* ── 运行时设置：换执行内核 / 填 Key，不必重启 ─────── */
+  /* ── 设置：模型服务 / 执行内核 / 工作区与审批 ─────────── */
 
-  app.get('/api/settings', async () => publicSettings(engine.providerName, engine.model))
+  app.get('/api/settings', async () => settingsState())
 
   app.post('/api/settings', async (request, reply) => {
-    const body = (request.body ?? {}) as Partial<RuntimeSettings>
+    const body = (request.body ?? {}) as SettingsPatch
     try {
+      const before = config.enginePermission
       saveSettings(body)
       engine.reloadProvider()
-      return publicSettings(engine.providerName, engine.model)
+      // 权限策略是 runtime 构造时的快照，改了就得重建连接
+      if (before !== config.enginePermission) await shutdownOpencode()
+      return settingsState()
     } catch (err) {
       return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  /** 探测执行内核：设置页的「检测」按钮 */
+  app.post('/api/settings/engine/probe', async () => engineStatus(true))
+
+  /** 安装执行内核：把 opencode 装进项目依赖 */
+  app.post('/api/settings/engine/install', async (_request, reply) => {
+    const result = installOpencode()
+    const status = engineStatus(true)
+    if (!result.ok && !status.installed) {
+      return reply.code(500).send({ ok: false, output: result.output, engine: status })
+    }
+    return { ok: true, output: result.output.slice(-1500), engine: status }
+  })
+
+  /** 试跑一次 planner：只发一个最短的请求，验证 baseUrl / Key / 模型是否真的通 */
+  app.post('/api/settings/test', async (_request, reply) => {
+    if (!config.apiKey) return reply.code(400).send({ ok: false, error: '还没有填写 API Key' })
+    try {
+      const res = await fetch(`${config.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
+        body: JSON.stringify({
+          model: config.model,
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 1,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (!res.ok) {
+        return reply.code(400).send({ ok: false, error: `HTTP ${res.status} ${(await res.text()).slice(0, 200)}` })
+      }
+      return { ok: true, model: config.model }
+    } catch (err) {
+      return reply.code(400).send({ ok: false, error: errText(err) })
     }
   })
 

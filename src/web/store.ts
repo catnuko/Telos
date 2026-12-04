@@ -32,12 +32,14 @@ interface State {
   activeSessionId: string | null
   hydrated: boolean
   toasts: Toast[]
+  settingsOpen: boolean
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
   setConnected(v: boolean): void
   setActive(id: string): void
   dismissToast(id: string): void
   notify(level: Toast['level'], text: string): void
+  setSettingsOpen(v: boolean): void
 }
 
 function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
@@ -59,6 +61,11 @@ export const useStore = create<State>()((set, get) => ({
   activeSessionId: null,
   hydrated: false,
   toasts: [],
+  settingsOpen: false,
+
+  setSettingsOpen(v) {
+    set({ settingsOpen: v })
+  },
 
   hydrate(state, meta) {
     const sessions = state.sessions

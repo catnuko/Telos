@@ -46,18 +46,16 @@ npm run dev               # 守护进程 :8787 + 前端 :5173
 
 打开 <http://127.0.0.1:5173>。
 
-默认 `TELOS_PROVIDER=mock`，**不需要任何 API Key**：内置一个确定性循环，会真实走完「建任务 → 选资源 → 派发 worker → worker 调工具 → 回填任务状态」的整条链路，用于验证架构而不是冒充智能。
+默认什么都不配也能起 daemon，但**发消息会被拒绝**——主控要一个模型服务，worker 要执行内核。两样都在界面右下角的「设置」里配：模型服务选 DeepSeek / OpenAI / Ollama / 自定义端点，执行内核点「安装」把 opencode 装进项目依赖。
 
-接真实模型：在 `.env` 里填 `LLM_API_KEY`，并把 `TELOS_PROVIDER` 设为 `openai`。任何 OpenAI 兼容端点都行（DeepSeek、OpenAI、本地 vLLM / Ollama）。
+这样比内置一个 mock 好：你看到的状态就是真实状态，不存在"看起来在干活，其实是假循环"。
 
 ### 执行内核：ACP / opencode
 
-主控仍是一个轻量 planner，真正干活的那层（worker）可以整段交给本地 opencode：
+主控是一个轻量 planner，真正干活的那层（worker）整段交给本地 opencode：
 
 ```bash
 pnpm add -D opencode-ai          # 装本地 opencode（自带免费模型）
-# .env
-TELOS_ENGINE=opencode
 TELOS_OPENCODE_MODEL=opencode/big-pickle
 ```
 
@@ -65,8 +63,8 @@ daemon 通过 **ACP（Agent Client Protocol）** 与 `opencode acp` 子进程通
 
 - 会话按 Telos 的 `sessionId` 复用，记录落在 `~/.telos/acp/sessions/`。
 - 取消走 ACP `session/cancel`，不杀进程。
-- 当前 `permissionMode: approve-all`，与旧的 `--dangerously-skip-permissions` 等价；下一步接到审批卡片后切成 `approve-reads`。
-- 没装本地 opencode 时会退回 `npx -y --package=opencode-ai`，但首次下载很大，慢网容易超时，推荐先装。
+- 权限默认 `approve-reads`：读文件不问，写文件/执行命令会弹 Telos 的审批卡片；设置里可以改成全放行或全拒。
+- 没装 opencode 时任务直接失败并提示去设置页安装，不会退回 npx 静默下载。
 
 
 生产模式：
@@ -105,7 +103,7 @@ src/
     config.ts            .env 与路径
     store.ts             追加写事件日志 + 投影 + 快照压缩
     engine.ts            会话、任务、资源、运行器、派发、审批
-    provider.ts          OpenAI 兼容流式 + mock provider
+    provider.ts          planner（OpenAI 兼容流式）+ 执行内核路由
     prompts.ts           主控 / 执行者人格
     tools.ts             主控工具（5 个）与 worker 工具（5 个）
     server.ts            REST + WebSocket + SSE + 静态资源

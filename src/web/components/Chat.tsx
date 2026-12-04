@@ -45,6 +45,8 @@ export function ChatPanel() {
   const tools = useStore((s) => s.tools)
   const approvals = useStore((s) => s.approvals)
   const runs = useStore((s) => s.runs)
+  const ready = useStore((s) => s.meta?.ready ?? false)
+  const setSettingsOpen = useStore((s) => s.setSettingsOpen)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
@@ -138,6 +140,11 @@ export function ChatPanel() {
       </div>
 
       <div className="composer-wrap">
+        {!ready && (
+          <button className="setup-banner" onClick={() => setSettingsOpen(true)}>
+            还没配好：模型服务或执行内核缺一个。点这里完成设置后再发消息。
+          </button>
+        )}
         {error && <div className="composer-error">{error}</div>}
         <div className="composer">
           <textarea

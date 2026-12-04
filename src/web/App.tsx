@@ -4,6 +4,7 @@ import { api } from './api'
 import { useStore } from './store'
 import { Aside } from './components/Aside'
 import { ChatPanel } from './components/Chat'
+import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { Toasts } from './components/Toasts'
@@ -58,6 +59,8 @@ export function App() {
   const hydrated = useStore((s) => s.hydrated)
   const sessions = useStore((s) => s.sessions)
   const setActive = useStore((s) => s.setActive)
+  const settingsOpen = useStore((s) => s.settingsOpen)
+  const setSettingsOpen = useStore((s) => s.setSettingsOpen)
   const bootstrapped = useRef(false)
 
   useEffect(() => {
@@ -76,6 +79,7 @@ export function App() {
       <Aside />
       <StatusBar />
       <Toasts />
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
   )
 }

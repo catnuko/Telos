@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { config as loadEnv } from 'dotenv'
+import type { EnginePermission, PlannerKind } from '../shared/protocol'
 
 loadEnv()
 
@@ -18,18 +19,33 @@ export interface AppConfig {
   host: string
   home: string
   workspace: string
-  provider: 'mock' | 'openai'
-  /** worker 的执行内核：mock = 内置确定性循环；opencode = 外挂 opencode CLI */
-  engine: 'mock' | 'opencode'
-  opencodeBin: string
-  opencodeModel: string
-  opencodeProxy: string
+  /** 主控 planner 的服务商类型（只影响预设的 baseUrl 与提示文案） */
+  plannerKind: PlannerKind
   baseUrl: string
   apiKey: string
   model: string
+  /** worker 执行内核固定是 opencode（ACP），没装就用不了，不再有 mock 兜底 */
+  opencodeModel: string
+  opencodeProxy: string
+  opencodeBin: string
+  /** ACP 权限：只读自动放行，写操作交给人批 */
+  enginePermission: EnginePermission
   approval: 'ask' | 'auto'
   maxSteps: number
   historyMessages: number
+}
+
+export type { EnginePermission, PlannerKind }
+
+const PLANNER_KINDS: PlannerKind[] = ['deepseek', 'openai', 'ollama', 'custom']
+const PERMISSIONS: EnginePermission[] = ['approve-reads', 'approve-all', 'deny-all']
+
+export function asPlannerKind(value: unknown): PlannerKind | null {
+  return PLANNER_KINDS.includes(value as PlannerKind) ? (value as PlannerKind) : null
+}
+
+export function asPermission(value: unknown): EnginePermission | null {
+  return PERMISSIONS.includes(value as EnginePermission) ? (value as EnginePermission) : null
 }
 
 function readVersion(): string {
@@ -52,14 +68,14 @@ export const config: AppConfig = {
   host: process.env.TELOS_HOST ?? '127.0.0.1',
   home: ensureDir(HOME_DIR),
   workspace: ensureDir(resolve(process.env.TELOS_WORKSPACE ?? process.cwd())),
-  provider: process.env.TELOS_PROVIDER === 'openai' || process.env.LLM_API_KEY ? 'openai' : 'mock',
-  engine: process.env.TELOS_ENGINE === 'opencode' ? 'opencode' : 'mock',
-  opencodeBin: process.env.TELOS_OPENCODE_BIN ?? 'opencode',
-  opencodeModel: process.env.TELOS_OPENCODE_MODEL ?? 'opencode/big-pickle',
-  opencodeProxy: process.env.TELOS_OPENCODE_PROXY ?? '',
+  plannerKind: asPlannerKind(process.env.TELOS_PLANNER) ?? 'deepseek',
   baseUrl: process.env.LLM_BASE_URL ?? 'https://api.deepseek.com/v1',
   apiKey: process.env.LLM_API_KEY ?? '',
   model: process.env.LLM_MODEL ?? 'deepseek-chat',
+  opencodeModel: process.env.TELOS_OPENCODE_MODEL ?? 'opencode/big-pickle',
+  opencodeProxy: process.env.TELOS_OPENCODE_PROXY ?? '',
+  opencodeBin: process.env.TELOS_OPENCODE_BIN ?? '',
+  enginePermission: asPermission(process.env.TELOS_ENGINE_PERMISSION) ?? 'approve-reads',
   approval: process.env.TELOS_APPROVAL === 'auto' ? 'auto' : 'ask',
   maxSteps: Number(process.env.TELOS_MAX_STEPS ?? 8),
   historyMessages: Number(process.env.TELOS_HISTORY ?? 24),
@@ -75,17 +91,20 @@ export function ensureEnvFile(): void {
   if (existsSync(file)) return
   const template = `# Telos 本地配置
 TELOS_PORT=8787
-TELOS_PROVIDER=mock
-# mock：无需任何 Key，用内置的确定性循环演示「任务 -> 派发 -> 执行 -> 回填」
-# openai：任何 OpenAI 兼容端点（DeepSeek / OpenAI / 本地 vLLM / Ollama）
+
+# 主控 planner：任何 OpenAI 兼容端点（DeepSeek / OpenAI / 本地 Ollama / 自建网关）
+TELOS_PLANNER=deepseek
 LLM_BASE_URL=https://api.deepseek.com/v1
 LLM_API_KEY=
 LLM_MODEL=deepseek-chat
+
+# worker 执行内核：ACP 驱动本地 opencode（先 pnpm add -D opencode-ai）
+TELOS_OPENCODE_MODEL=opencode/big-pickle
+# approve-reads：只读自动放行、写操作要你批准；approve-all：全放行；deny-all：一律拒
+TELOS_ENGINE_PERMISSION=approve-reads
+
 # ask：写文件 / 执行命令前需要人工批准；auto：全部放行
 TELOS_APPROVAL=ask
-# 执行内核：mock（内置循环）或 opencode（ACP 驱动本地 opencode，需先装 opencode-ai）
-TELOS_ENGINE=mock
-TELOS_OPENCODE_MODEL=opencode/big-pickle
 `
   writeFileSync(file, template, 'utf8')
 }
