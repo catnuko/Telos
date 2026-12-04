@@ -95,6 +95,7 @@ export class Engine {
   init(): void {
     this.memory.load()
     this.seedResources()
+    this.ensureSkillResources()
     this.reconcileCrashedRuns()
     this.store.compactIfNeeded()
   }
@@ -775,14 +776,22 @@ export class Engine {
     this.notice(input.sessionId, 'info', `已固化为技能：${skill.name}（${skill.success}/${skill.attempts}）— 同类任务下次会直接复用它。`)
   }
 
+  private ensureSkillResources(): void {
+    for (const skill of this.memory.listSkills()) {
+      if (!this.store.state.resources[skill.id]) this.registerSkill(skill)
+    }
+  }
+
   private registerSkill(skill: Skill): void {
     const now = Date.now()
     this.store.append('resource.upsert', {
       id: skill.id,
       kind: 'skill',
       name: skill.name,
-      description: `自动沉淀的流程：触发 ${skill.trigger.join(' / ') || skill.kind}，成功率 ${skill.success}/${skill.attempts}`,
-      tags: ['自动固化', skill.kind, skill.profile],
+      description: skill.builtin
+        ? `内置能力：触发 ${skill.trigger.join(' / ') || skill.kind}`
+        : `自动沉淀的流程：触发 ${skill.trigger.join(' / ') || skill.kind}，成功率 ${skill.success}/${skill.attempts}`,
+      tags: skill.builtin ? ['内置', '能力发现', skill.kind, skill.profile] : ['自动固化', skill.kind, skill.profile],
       profile: skill.profile,
       needsApproval: true,
       online: true,

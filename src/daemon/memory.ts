@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { config } from './config'
+import { BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills'
 import type { BlockerCode, WorkerProfile } from '../shared/protocol'
 
 /**
@@ -46,6 +47,7 @@ export interface Skill {
   success: number
   attempts: number
   hits: number
+  builtin?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -65,6 +67,7 @@ interface Snapshot {
 }
 
 const KINDS: Array<{ key: string; label: string; profile: WorkerProfile; words: string[] }> = [
+  { key: 'discovery', label: '能力发现', profile: 'researcher', words: ['现成 bot', '专用 bot', 'grok bot', '能力目录', '机器人', '自动化工作流'] },
   { key: 'data', label: '数据处理', profile: 'coder', words: ['表格', 'excel', 'csv', '数据', '清洗', '汇总', '统计', '对账', '报表'] },
   { key: 'code', label: '代码改动', profile: 'coder', words: ['代码', '重构', 'bug', '修复', '函数', '脚本', '接口', '测试', 'typescript', '编译'] },
   { key: 'research', label: '调研检索', profile: 'researcher', words: ['调研', '搜索', '检索', '资料', '网页', '对比', '报告', '研究', '竞品'] },
@@ -103,18 +106,27 @@ function keywords(text: string): string[] {
 }
 
 export class Memory {
-  private readonly dir = join(config.home, 'memory')
-  private readonly skillDir = join(this.dir, 'l3_skills')
-  private readonly archiveFile = join(this.dir, 'l4_archive.ndjson')
-  private readonly factsFile = join(this.dir, 'l2_facts.json')
-  private readonly indexFile = join(this.skillDir, 'index.json')
+  private readonly dir: string
+  private readonly skillDir: string
+  private readonly archiveFile: string
+  private readonly factsFile: string
+  private readonly indexFile: string
 
   private skills: Skill[] = []
   private facts: HabitFact[] = []
   private episodes: Episode[] = []
 
+  constructor(home = config.home) {
+    this.dir = join(home, 'memory')
+    this.skillDir = join(this.dir, 'l3_skills')
+    this.archiveFile = join(this.dir, 'l4_archive.ndjson')
+    this.factsFile = join(this.dir, 'l2_facts.json')
+    this.indexFile = join(this.skillDir, 'index.json')
+  }
+
   load(): void {
     for (const dir of [this.dir, this.skillDir]) if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    this.seedBuiltinFiles()
 
     if (existsSync(this.archiveFile)) {
       this.episodes = readFileSync(this.archiveFile, 'utf8')
@@ -138,6 +150,7 @@ export class Memory {
       }
     }
 
+    let indexLoaded = false
     if (existsSync(this.indexFile)) {
       try {
         const index = JSON.parse(readFileSync(this.indexFile, 'utf8')) as Skill[]
@@ -146,11 +159,14 @@ export class Memory {
           const body = existsSync(file) ? readFileSync(file, 'utf8') : s.body
           return { ...s, body }
         })
+        indexLoaded = true
       } catch {
         this.skills = []
       }
-    } else if (existsSync(this.skillDir)) {
-      // 索引丢了但 markdown 还在：按文件名重建，避免技能凭空消失
+    }
+
+    if (!indexLoaded) {
+      // 索引丢失或损坏但 markdown 还在：按文件名重建，避免技能凭空消失。
       for (const file of readdirSync(this.skillDir).filter((f) => f.endsWith('.md'))) {
         const body = readFileSync(join(this.skillDir, file), 'utf8')
         const slug = file.replace(/\.md$/, '')
@@ -170,6 +186,57 @@ export class Memory {
           updatedAt: Date.now(),
         })
       }
+    }
+
+    const addedBuiltin = this.mergeBuiltinSkills()
+    if (!indexLoaded || addedBuiltin) this.persist()
+  }
+
+  private seedBuiltinFiles(): void {
+    for (const skill of BUILTIN_SKILLS) {
+      const file = join(this.skillDir, `${skill.slug}.md`)
+      if (!existsSync(file)) writeFileSync(file, skill.body, 'utf8')
+    }
+  }
+
+  private mergeBuiltinSkills(): boolean {
+    let added = false
+    for (const builtin of BUILTIN_SKILLS) {
+      const file = join(this.skillDir, `${builtin.slug}.md`)
+      const body = existsSync(file) ? readFileSync(file, 'utf8') : builtin.body
+      const existing = this.skills.find((s) => s.id === `skl-${builtin.slug}` || s.slug === builtin.slug)
+      if (existing) {
+        existing.name = builtin.name
+        existing.kind = builtin.kind
+        existing.trigger = builtin.trigger
+        existing.profile = builtin.profile
+        existing.body = body
+        existing.builtin = true
+        continue
+      }
+      this.skills.push(this.builtinSkill(builtin, body))
+      added = true
+    }
+    return added
+  }
+
+  private builtinSkill(builtin: BuiltinSkill, body: string): Skill {
+    const now = Date.now()
+    return {
+      id: `skl-${builtin.slug}`,
+      slug: builtin.slug,
+      name: builtin.name,
+      kind: builtin.kind,
+      trigger: builtin.trigger,
+      profile: builtin.profile,
+      body,
+      episodes: [],
+      success: 0,
+      attempts: 0,
+      hits: 0,
+      builtin: true,
+      createdAt: now,
+      updatedAt: now,
     }
   }
 

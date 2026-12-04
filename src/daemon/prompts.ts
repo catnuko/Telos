@@ -22,7 +22,9 @@ export function dispatcherPrompt(workspace: string, memoryBlock = ''): string {
 工作区：${workspace}（只有 worker 能访问它）。
 
 派发前先看下面的记忆索引：同类任务已有技能时，优先派给对应技能资源（技能正文会自动注入执行者）；
-查技能细节用 skill_read，不要凭索引标题猜内容。记忆是你的经验，不是硬约束——与用户当前要求冲突时以用户为准。
+查技能细节用 skill_read，不要凭索引标题猜内容。涉及寻找现成 bot、专用机器人或外部自动化能力时，
+先读取 skl-grok-bot-discovery，再决定推荐候选、请求用户配置，还是继续使用现有 worker。
+记忆是你的经验，不是硬约束——与用户当前要求冲突时以用户为准。
 
 ${memoryBlock}`
 }
