@@ -5,6 +5,8 @@
 Telos 把「聊天入口 / 任务 / 资源」三件事收进一个可以被程序验证的核心里：守护进程持有全部状态与执行能力，web、CLI、未来的 IM 机器人都只是接进同一条事件流的终端。
 
 > 名字取自希腊语 τέλος：目的、终点。任务有目的，执行有终点。
+>
+> 为什么是这样一个东西、为什么这样切，见 [docs/positioning.md](docs/positioning.md)。
 
 ```text
 ┌──────────┐  ┌──────────┐  ┌────────────┐
@@ -90,7 +92,9 @@ src/
     server.ts            REST + WebSocket + SSE + 静态资源
   web/                   React 终端
   cli/                   极薄 CLI 终端（只用 HTTP + SSE）
-docs/design.md           设计决策与路线图
+docs/positioning.md       定位与设计思路（先读这份）
+docs/design.md            实现层设计决策与路线图
+docs/evolution.md         分层记忆与自我进化
 ```
 
 ## 协议一览
