@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { ServerMsg, Session } from '../shared/protocol'
+import type { ServerMsg, Session, SettingsState } from '../shared/protocol'
 import { api } from './api'
 import { useStore } from './store'
 import { Aside } from './components/Aside'
@@ -61,7 +61,17 @@ export function App() {
   const setActive = useStore((s) => s.setActive)
   const settingsOpen = useStore((s) => s.settingsOpen)
   const setSettingsOpen = useStore((s) => s.setSettingsOpen)
+  const setSettings = useStore((s) => s.setSettings)
   const bootstrapped = useRef(false)
+
+  // 就绪状态要看两部分：主控模型服务 + 执行内核。meta.ready 只是个总开关，
+  // 提示条得说清楚到底缺哪一样，否则会像"明明装了 opencode 却说没配好"。
+  useEffect(() => {
+    if (!connected) return
+    void api<SettingsState>('/api/settings')
+      .then(setSettings)
+      .catch(() => undefined)
+  }, [connected, setSettings])
 
   useEffect(() => {
     // 必须等 ready 快照落下来再判断，否则 socket 刚连上、会话还没到，会凭空建一个空会话

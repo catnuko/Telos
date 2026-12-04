@@ -7,7 +7,7 @@ export function StatusBar() {
   const tasks = useStore((s) => s.tasks)
   const runs = useStore((s) => s.runs)
   const messages = useStore((s) => s.messages)
-  const setSettingsOpen = useStore((s) => s.setSettingsOpen)
+  const openSettings = useStore((s) => s.openSettings)
   const ready = useStore((s) => s.meta?.ready ?? false)
 
   const running = Object.values(runs).filter((r) => r.status === 'running').length
@@ -23,7 +23,7 @@ export function StatusBar() {
         <IconTerminal size={12} />
         {meta?.provider ?? '—'} / {meta?.model ?? '—'}
       </span>
-      <button className={`status-btn ${ready ? '' : 'status-btn-attn'}`} onClick={() => setSettingsOpen(true)}>
+      <button className={`status-btn ${ready ? '' : 'status-btn-attn'}`} onClick={() => openSettings()}>
         {!ready && <span className="status-dot-warn" />}
         设置
       </button>

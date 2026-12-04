@@ -2248,3 +2248,9 @@ textarea:focus {
   background: var(--accent);
   vertical-align: middle;
 }
+
+.setup-go {
+  margin-left: 8px;
+  color: var(--accent);
+  white-space: nowrap;
+}

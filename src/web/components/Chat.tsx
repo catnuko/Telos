@@ -45,14 +45,32 @@ export function ChatPanel() {
   const tools = useStore((s) => s.tools)
   const approvals = useStore((s) => s.approvals)
   const runs = useStore((s) => s.runs)
-  const ready = useStore((s) => s.meta?.ready ?? false)
-  const setSettingsOpen = useStore((s) => s.setSettingsOpen)
+  const settings = useStore((s) => s.settings)
+  const openSettings = useStore((s) => s.openSettings)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
 
   const session = sessions.find((s) => s.id === sessionId) ?? null
+
+  // 缺什么说什么：只差模型服务和只差执行内核，给的下一步不一样
+  const setup = (() => {
+    const plannerOk = settings?.planner.ready ?? false
+    const engineOk = settings?.engine.ready ?? false
+    if (!settings) return null
+    if (plannerOk && engineOk) return null
+    if (!plannerOk && !engineOk) {
+      return { text: '还差两样：主控的模型服务没配、执行内核没装。', section: 'planner' as const }
+    }
+    if (!plannerOk) {
+      return {
+        text: `执行内核没问题（opencode ${settings.engine.version ?? ''}）。还差主控的模型服务：没有 Key，主控就没法拆任务。`,
+        section: 'planner' as const,
+      }
+    }
+    return { text: '主控就绪，但执行内核没装，活派下去没人干。', section: 'engine' as const }
+  })()
 
   const activeRun = useMemo(() => {
     const list = Object.values(runs).filter(
@@ -140,9 +158,10 @@ export function ChatPanel() {
       </div>
 
       <div className="composer-wrap">
-        {!ready && (
-          <button className="setup-banner" onClick={() => setSettingsOpen(true)}>
-            还没配好：模型服务或执行内核缺一个。点这里完成设置后再发消息。
+        {setup && (
+          <button className="setup-banner" onClick={() => openSettings(setup.section)}>
+            {setup.text}
+            <span className="setup-go">去设置 →</span>
           </button>
         )}
         {error && <div className="composer-error">{error}</div>}

@@ -7,10 +7,13 @@ import type {
   Resource,
   Run,
   Session,
+  SettingsState,
   Task,
   ToolCallRecord,
   WireState,
 } from '../shared/protocol'
+
+export type SettingsSection = 'planner' | 'engine' | 'workspace' | 'about'
 
 export interface Toast {
   id: string
@@ -33,6 +36,8 @@ interface State {
   hydrated: boolean
   toasts: Toast[]
   settingsOpen: boolean
+  settingsSection: SettingsSection
+  settings: SettingsState | null
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
   setConnected(v: boolean): void
@@ -40,6 +45,8 @@ interface State {
   dismissToast(id: string): void
   notify(level: Toast['level'], text: string): void
   setSettingsOpen(v: boolean): void
+  openSettings(section?: SettingsSection): void
+  setSettings(s: SettingsState | null): void
 }
 
 function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
@@ -62,9 +69,19 @@ export const useStore = create<State>()((set, get) => ({
   hydrated: false,
   toasts: [],
   settingsOpen: false,
+  settingsSection: 'planner',
+  settings: null,
 
   setSettingsOpen(v) {
     set({ settingsOpen: v })
+  },
+
+  openSettings(section) {
+    set({ settingsOpen: true, ...(section ? { settingsSection: section } : {}) })
+  },
+
+  setSettings(s) {
+    set({ settings: s })
   },
 
   hydrate(state, meta) {

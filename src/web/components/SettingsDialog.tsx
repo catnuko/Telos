@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { EnginePermission, PlannerKind, SettingsPatch, SettingsState } from '../../shared/protocol'
 import { api } from '../api'
-import { useStore } from '../store'
+import { useStore, type SettingsSection } from '../store'
 import { IconCheck, IconDownload, IconTerminal, IconX } from './Icons'
 
 /**
@@ -63,7 +63,7 @@ const PERMISSION_OPTIONS: Array<{ value: EnginePermission; label: string; hint: 
   { value: 'deny-all', label: '只读之外一律拒绝', hint: '最保守，只让它看，不让它动' },
 ]
 
-type Section = 'planner' | 'engine' | 'workspace' | 'about'
+type Section = SettingsSection
 
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
   { id: 'planner', label: '模型服务', hint: '主控用哪个模型' },
@@ -74,7 +74,7 @@ const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<SettingsState | null>(null)
-  const [section, setSection] = useState<Section>('planner')
+  const [section, setSection] = useState<Section>(useStore.getState().settingsSection)
   const [draft, setDraft] = useState<SettingsPatch>({})
   const [key, setKey] = useState('')
   const [note, setNote] = useState('')
@@ -85,6 +85,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     try {
       const next = await api<SettingsState>('/api/settings')
       setState(next)
+      useStore.getState().setSettings(next)
       setDraft({
         plannerKind: next.planner.kind,
         baseUrl: next.planner.baseUrl,
@@ -122,6 +123,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         body: JSON.stringify(plan()),
       })
       setState(next)
+      useStore.getState().setSettings(next)
       setKey('')
       const meta = useStore.getState().meta
       if (meta) {
