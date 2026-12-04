@@ -66,10 +66,30 @@ const PERMISSION_OPTIONS: Array<{ value: EnginePermission; label: string; hint: 
 type Section = SettingsSection
 
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
-  { id: 'planner', label: '模型服务', hint: '主控用哪个模型' },
+  { id: 'planner', label: '模型', hint: '一套还是两套' },
   { id: 'engine', label: '执行内核', hint: 'opencode / ACP' },
   { id: 'workspace', label: '工作区与审批', hint: '它能碰什么' },
   { id: 'about', label: '关于', hint: '版本与路径' },
+]
+
+const MODES: Array<{
+  value: 'single' | 'split'
+  name: string
+  tagline: string
+  detail: string
+}> = [
+  {
+    value: 'single',
+    name: '单模型',
+    tagline: '一套 opencode，主控也在里面',
+    detail: '主控和执行者用同一个模型。主控靠 MCP 调 Telos 的建任务 / 派活工具，所以只需要配执行内核。',
+  },
+  {
+    value: 'split',
+    name: '双模型',
+    tagline: '主控单独配一个端点',
+    detail: '主控走 OpenAI 兼容接口（DeepSeek / OpenAI / 本地 Ollama），执行者走 opencode。要配两套。',
+  },
 ]
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -87,6 +107,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       setState(next)
       useStore.getState().setSettings(next)
       setDraft({
+        mode: next.mode,
         plannerKind: next.planner.kind,
         baseUrl: next.planner.baseUrl,
         model: next.planner.model,
@@ -128,7 +149,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       const meta = useStore.getState().meta
       if (meta) {
         useStore.setState({
-          meta: { ...meta, provider: next.planner.ready ? 'planner' : '未配置', model: next.planner.model, ready: next.ready },
+          meta: {
+            ...meta,
+            provider: next.mode === 'single' ? 'opencode' : next.planner.ready ? 'planner' : '未配置',
+            model: next.mode === 'single' ? next.engine.model : next.planner.model,
+            ready: next.ready,
+          },
         })
       }
       setNote('已保存')
@@ -214,7 +240,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 <span className="rail-label">{item.label}</span>
                 <span className="rail-hint">{item.hint}</span>
                 {item.id === 'planner' && state && (
-                  <span className={`rail-dot ${state.planner.ready ? 'ok' : 'warn'}`} />
+                  <span
+                    className={`rail-dot ${
+                      state.mode === 'single' ? (state.engine.ready ? 'ok' : 'warn') : state.planner.ready ? 'ok' : 'warn'
+                    }`}
+                  />
                 )}
                 {item.id === 'engine' && state && (
                   <span className={`rail-dot ${state.engine.ready ? 'ok' : 'warn'}`} />
@@ -226,83 +256,136 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <div className="settings-pane">
             {!state && <div className="settings-loading">读取中…</div>}
 
-            {state && section === 'planner' && (
-              <>
-                <p className="pane-lead">
-                  主控（planner）负责理解你的话、拆任务、派给执行者。它只需要一个 OpenAI 兼容的
-                  <span className="mono"> /chat/completions</span>。
-                </p>
+            {state && section === 'planner' && (() => {
+              const mode = (draft.mode ?? state.mode) as 'single' | 'split'
+              return (
+                <>
+                  <p className="pane-lead">
+                    先决定用几套模型。单模型只配执行内核，主控通过 MCP 借用它的模型；双模型是主控单独挂一个
+                    <span className="mono"> /chat/completions</span>。
+                  </p>
 
-                <div className="preset-grid">
-                  {PLANNER_PRESETS.map((p) => {
-                    const active = draft.plannerKind === p.kind
-                    return (
-                      <button
-                        key={p.kind}
-                        className={`preset ${active ? 'preset-on' : ''}`}
-                        onClick={() => {
-                          const untouched = !draft.baseUrl || !draft.model
-                          patchLocal({
-                            plannerKind: p.kind,
-                            ...(p.kind === 'custom' || untouched
-                              ? { baseUrl: p.baseUrl, model: p.model }
-                              : {}),
-                          })
-                        }}
-                      >
-                        <span className="preset-name">{p.name}</span>
-                        <span className="preset-tagline">{p.tagline}</span>
-                        <span className="preset-foot">
-                          {p.needsKey ? '需要 Key' : '无需 Key'}
-                          {active && <IconCheck size={12} />}
+                  <div className="preset-grid mode-grid">
+                    {MODES.map((m) => {
+                      const active = mode === m.value
+                      return (
+                        <button
+                          key={m.value}
+                          className={`preset ${active ? 'preset-on' : ''}`}
+                          onClick={() => patchLocal({ mode: m.value })}
+                        >
+                          <span className="preset-name">{m.name}</span>
+                          <span className="preset-tagline">{m.tagline}</span>
+                          <span className="preset-detail">{m.detail}</span>
+                          <span className="preset-foot">
+                            {m.value === 'single' ? '只需执行内核' : '需要额外 Key'}
+                            {active && <IconCheck size={12} />}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {mode === 'single' ? (
+                    <>
+                      <div className="card">
+                        <div className="card-head">
+                          <span className="card-title">主控使用的模型</span>
+                          <span className={`badge ${state.engine.ready ? 'badge-ok' : 'badge-warn'}`}>
+                            {state.engine.ready ? `opencode ${state.engine.version ?? ''}` : '执行内核未安装'}
+                          </span>
+                        </div>
+                        <div className="card-path mono">{state.engine.model}</div>
+                        <div className="card-actions">
+                          <button className="btn-ghost" onClick={() => setSection('engine')}>
+                            去执行内核改模型
+                          </button>
+                        </div>
+                        <p className="card-note">
+                          主控拿到的是 Telos 的六个调度工具（建任务 / 列任务 / 派活 / 读技能），
+                          通过本地 MCP 桥调用；它自己没有读写文件的能力，动手的永远是它派出去的执行者。
+                        </p>
+                      </div>
+                      <p className="pane-lead muted">
+                        单模型下不需要 API Key。执行内核的模型是免费的 <span className="mono">opencode/</span>
+                        系列时，整套跑下来不花钱。
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="preset-grid">
+                        {PLANNER_PRESETS.map((p) => {
+                          const active = draft.plannerKind === p.kind
+                          return (
+                            <button
+                              key={p.kind}
+                              className={`preset ${active ? 'preset-on' : ''}`}
+                              onClick={() => {
+                                const untouched = !draft.baseUrl || !draft.model
+                                patchLocal({
+                                  plannerKind: p.kind,
+                                  ...(p.kind === 'custom' || untouched
+                                    ? { baseUrl: p.baseUrl, model: p.model }
+                                    : {}),
+                                })
+                              }}
+                            >
+                              <span className="preset-name">{p.name}</span>
+                              <span className="preset-tagline">{p.tagline}</span>
+                              <span className="preset-foot">
+                                {p.needsKey ? '需要 Key' : '无需 Key'}
+                                {active && <IconCheck size={12} />}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      <div className="field-row">
+                        <label className="field">
+                          <span>端点</span>
+                          <input
+                            className="mono"
+                            value={draft.baseUrl ?? ''}
+                            placeholder={preset.baseUrl || 'https://your-gateway/v1'}
+                            onChange={(e) => patchLocal({ baseUrl: e.target.value })}
+                          />
+                        </label>
+                        <label className="field">
+                          <span>模型</span>
+                          <input
+                            className="mono"
+                            value={draft.model ?? ''}
+                            placeholder={preset.model || 'model-name'}
+                            onChange={(e) => patchLocal({ model: e.target.value })}
+                          />
+                        </label>
+                      </div>
+
+                      <label className="field">
+                        <span>API Key</span>
+                        <input
+                          type="password"
+                          value={key}
+                          placeholder={state.planner.hasKey ? '已保存，留空表示不修改' : preset.keyHint}
+                          onChange={(e) => setKey(e.target.value)}
+                        />
+                        <em>只存在本机 ~/.telos/settings.json，接口不会回传明文。</em>
+                      </label>
+
+                      <div className="pane-actions">
+                        <button className="btn-ghost" onClick={test} disabled={busy !== null}>
+                          {busy === 'test' ? '测试中…' : '测试连接'}
+                        </button>
+                        <span className="pane-status">
+                          {state.planner.ready ? `当前 ${state.planner.model}` : '还没配好，发消息会被拒绝'}
                         </span>
-                      </button>
-                    )
-                  })}
-                </div>
-
-                <div className="field-row">
-                  <label className="field">
-                    <span>端点</span>
-                    <input
-                      className="mono"
-                      value={draft.baseUrl ?? ''}
-                      placeholder={preset.baseUrl || 'https://your-gateway/v1'}
-                      onChange={(e) => patchLocal({ baseUrl: e.target.value })}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>模型</span>
-                    <input
-                      className="mono"
-                      value={draft.model ?? ''}
-                      placeholder={preset.model || 'model-name'}
-                      onChange={(e) => patchLocal({ model: e.target.value })}
-                    />
-                  </label>
-                </div>
-
-                <label className="field">
-                  <span>API Key</span>
-                  <input
-                    type="password"
-                    value={key}
-                    placeholder={state.planner.hasKey ? '已保存，留空表示不修改' : preset.keyHint}
-                    onChange={(e) => setKey(e.target.value)}
-                  />
-                  <em>只存在本机 ~/.telos/settings.json，接口不会回传明文。</em>
-                </label>
-
-                <div className="pane-actions">
-                  <button className="btn-ghost" onClick={test} disabled={busy !== null}>
-                    {busy === 'test' ? '测试中…' : '测试连接'}
-                  </button>
-                  <span className="pane-status">
-                    {state.planner.ready ? `当前 ${state.planner.model}` : '还没配好，发消息会被拒绝'}
-                  </span>
-                </div>
-              </>
-            )}
+                      </div>
+                    </>
+                  )}
+                </>
+              )
+            })()}
 
             {state && section === 'engine' && (
               <>
@@ -420,9 +503,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <span className="mono">{state.version}</span>
                   <span>数据目录</span>
                   <span className="mono">{state.home}</span>
+                  <span>模式</span>
+                  <span className="mono">{state.mode === 'single' ? '单模型（都走 opencode）' : '双模型（主控另配）'}</span>
                   <span>主控</span>
                   <span className="mono">
-                    {state.planner.kind} · {state.planner.model}
+                    {state.mode === 'single'
+                      ? `opencode · ${state.engine.model}`
+                      : `${state.planner.kind} · ${state.planner.model}`}
                   </span>
                   <span>执行内核</span>
                   <span className="mono">

@@ -10,6 +10,7 @@ import {
   type AcpRuntimeEvent,
 } from 'acpx/runtime'
 import { config, dataFile } from './config'
+import { MCP_SERVER_NAME, mcpServersForSession } from './mcp'
 import type { AgentToolEvent, StreamEvent } from './provider'
 
 /**
@@ -181,6 +182,8 @@ function getRuntime(): Promise<AcpRuntime> {
         permissionMode: config.enginePermission,
         onPermissionRequest,
         agentProcessEnv: agentEnv(),
+        // 只有主控会话（main- 前缀）挂 Telos 的 MCP：worker 挂上就能自己建任务、自己派活
+        mcpServers: (session) => mcpServersForSession(session.sessionKey) as never,
       }))()
   }
   return runtimePromise
@@ -240,9 +243,11 @@ export async function* runOpencode(opts: OpencodeOptions): AsyncGenerator<Stream
   }
   opts.signal.addEventListener('abort', onAbort, { once: true })
 
+  const mcpCalls = new Set<string>()
+
   try {
     for await (const ev of turn.events) {
-      const mapped = mapEvent(ev)
+      const mapped = mapEvent(ev, mcpCalls)
       if (mapped) yield mapped
     }
 
@@ -261,7 +266,7 @@ export async function* runOpencode(opts: OpencodeOptions): AsyncGenerator<Stream
   }
 }
 
-function mapEvent(ev: AcpRuntimeEvent): StreamEvent | null {
+function mapEvent(ev: AcpRuntimeEvent, mcpCalls: Set<string>): StreamEvent | null {
   if (ev.type === 'text_delta') {
     // 思考流不进正文，否则界面上会和最终回答混在一起
     if (ev.stream === 'thought') return null
@@ -269,9 +274,22 @@ function mapEvent(ev: AcpRuntimeEvent): StreamEvent | null {
   }
 
   if (ev.type === 'tool_call') {
+    // Telos 自己的 MCP 工具（telos_task_create 之类）不进这条通道：
+    // 它们的卡片由 daemon 处理 MCP 请求时落库（带真实参数与结果），
+    // 这里再来一遍就是两张重复卡片。opencode 的完成事件会丢掉 title，
+    // 只剩 'tool call' + 同一个 toolCallId，所以必须按 id 记着它属于 MCP。
+    const callId = ev.toolCallId ?? ''
+    const title = ev.title?.trim() ?? ''
+    if (callId && title.startsWith(`${MCP_SERVER_NAME}_`)) mcpCalls.add(callId)
+    if (title.startsWith(`${MCP_SERVER_NAME}_`) || (callId && mcpCalls.has(callId))) {
+      if (callId && (ev.status === 'completed' || ev.status === 'failed' || ev.status === 'cancelled')) {
+        mcpCalls.delete(callId)
+      }
+      return null
+    }
+
     // ACP 的 kind 是稳定的动作类别（read/write/edit/execute/search…），title 是人话描述。
     // opencode 有时不给 kind，此时用 'tool' 占位，把 title 放进 args 让界面当摘要显示。
-    const title = ev.title?.trim()
     const args =
       ev.rawInput && typeof ev.rawInput === 'object' && !Array.isArray(ev.rawInput)
         ? { ...(ev.rawInput as Record<string, unknown>), ...(title ? { title } : {}) }

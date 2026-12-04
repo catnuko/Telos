@@ -245,12 +245,15 @@ class OpencodeProvider implements Provider {
     if (!engineStatus().installed) {
       throw new Error('执行内核 opencode 未安装：打开设置 → 执行内核，点「安装」后再试。')
     }
+    // 主控会话与 worker 会话分开：只有 main- 前缀的会话才会被挂上 Telos 的 MCP 工具
+    const key = req.sessionId ?? `oneshot-${Date.now().toString(36)}`
+    const main = req.kind === 'dispatcher'
     yield* runOpencode({
-      prompt: flatten(req.messages),
+      prompt: main ? flattenForMain(req.messages) : flatten(req.messages),
       cwd: config.workspace,
       model: config.opencodeModel,
-      sessionKey: req.sessionId ?? `oneshot-${Date.now().toString(36)}`,
-      sessionId: req.sessionId ?? `oneshot-${Date.now().toString(36)}`,
+      sessionKey: `${main ? 'main' : 'worker'}-${key}`,
+      sessionId: key,
       runId: req.runId ?? '',
       signal: req.signal,
     })
@@ -262,7 +265,8 @@ class RoutedProvider implements Provider {
   constructor(private readonly planner: Provider) {}
 
   get name(): string {
-    return `opencode+${this.planner.name}`
+    // 单模型模式下主控也是 opencode，对外就别再挂个假的 planner 名字
+    return config.engineMode === 'single' ? 'opencode' : `opencode+${this.planner.name}`
   }
 
   get model(): string {
@@ -270,6 +274,8 @@ class RoutedProvider implements Provider {
   }
 
   stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
+    // 单模型：主控也交给 opencode 会话，它通过 MCP 调 Telos 的调度工具
+    if (config.engineMode === 'single') return new OpencodeProvider().stream(req)
     if (req.kind === 'worker') return new OpencodeProvider().stream(req)
     return this.planner.stream(req)
   }
@@ -281,6 +287,23 @@ function flatten(messages: ChatMessage[]): string {
     if (m.role === 'system' && m.content.trim()) parts.push(`# 角色与约束\n${m.content.trim()}`)
     else if (m.role === 'user' && m.content.trim()) parts.push(`# 本次任务\n${m.content.trim()}`)
   }
+  return parts.join('\n\n')
+}
+
+/**
+ * 单模型模式下主控也在 opencode 会话里：它自己保留对话历史，
+ * 所以我们只送「系统约定 + 这一轮用户说的那句话」。
+ * 把整段历史再拼进去，等于让 opencode 把旧消息当新指令重放一遍。
+ */
+function flattenForMain(messages: ChatMessage[]): string {
+  const system = messages
+    .filter((m) => m.role === 'system' && m.content.trim())
+    .map((m) => m.content.trim())
+    .join('\n\n')
+  const latest = [...messages].reverse().find((m) => m.role === 'user' && m.content.trim())
+  const parts: string[] = []
+  if (system) parts.push(`# 系统约定（每轮都会重复一遍，按最新一次执行）\n${system}`)
+  if (latest) parts.push(`# 用户这一轮说\n${latest.content.trim()}`)
   return parts.join('\n\n')
 }
 

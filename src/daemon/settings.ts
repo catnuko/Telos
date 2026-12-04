@@ -1,10 +1,12 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import type { SettingsPatch, SettingsState } from '../shared/protocol'
 import {
+  asEngineMode,
   asPermission,
   asPlannerKind,
   config,
   dataFile,
+  type EngineMode,
   type EnginePermission,
   type PlannerKind,
 } from './config'
@@ -18,6 +20,7 @@ import { engineStatus } from './opencode'
  * 所以重启 daemon 不会把用户填的 Key 忘掉。
  */
 export interface PersistedSettings {
+  mode: EngineMode
   plannerKind: PlannerKind
   baseUrl: string
   model: string
@@ -35,6 +38,7 @@ const FILE = (): string => dataFile('settings.json')
 
 function snapshot(): PersistedSettings {
   return {
+    mode: config.engineMode,
     plannerKind: config.plannerKind,
     baseUrl: config.baseUrl,
     model: config.model,
@@ -52,6 +56,8 @@ export function loadSettings(): void {
   if (!existsSync(file)) return
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8')) as Partial<PersistedSettings>
+    const mode = asEngineMode(saved.mode)
+    if (mode) config.engineMode = mode
     const kind = asPlannerKind(saved.plannerKind)
     if (kind) config.plannerKind = kind
     if (saved.baseUrl) config.baseUrl = saved.baseUrl
@@ -69,6 +75,8 @@ export function loadSettings(): void {
 }
 
 function apply(patch: SettingsPatch): void {
+  const mode = asEngineMode(patch.mode)
+  if (mode) config.engineMode = mode
   const kind = asPlannerKind(patch.plannerKind)
   if (kind) config.plannerKind = kind
   if (typeof patch.baseUrl === 'string' && patch.baseUrl.trim()) config.baseUrl = patch.baseUrl.trim()
@@ -94,10 +102,14 @@ export function saveSettings(patch: SettingsPatch): void {
 export function settingsState(): SettingsState {
   const engine = engineStatus()
   const plannerReady = Boolean(config.apiKey && config.baseUrl && config.model)
+  const missing: Array<'engine' | 'planner'> = []
+  if (!engine.installed) missing.push('engine')
+  if (config.engineMode === 'split' && !plannerReady) missing.push('planner')
   return {
     version: config.version,
     home: config.home,
     workspace: config.workspace,
+    mode: config.engineMode,
     planner: {
       kind: config.plannerKind,
       baseUrl: config.baseUrl,
@@ -116,6 +128,7 @@ export function settingsState(): SettingsState {
     },
     approval: config.approval,
     maxSteps: config.maxSteps,
-    ready: plannerReady && engine.installed,
+    missing,
+    ready: missing.length === 0,
   }
 }

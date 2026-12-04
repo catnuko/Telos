@@ -2,6 +2,7 @@ import { config } from './config'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
 import { setPermissionBridge } from './opencode'
+import { sessionFromKey } from './mcp'
 import { Memory, type Skill } from './memory'
 import type { AgentToolEvent, ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
 import { dispatcherTools, workerTools, type ToolContext, type ToolDef } from './tools'
@@ -184,6 +185,11 @@ export class Engine {
     const controller = this.active.get(runId)
     if (!controller) return false
     controller.abort()
+    // 这次运行里还挂着等审批的工具，直接判拒：
+    // 否则 MCP 那条 HTTP 请求会一直吊着，opencode 侧也卡在工具调用上
+    for (const [id, resolve] of this.approvals) {
+      if (this.store.state.approvals[id]?.runId === runId) resolve(false)
+    }
     return true
   }
 
@@ -549,10 +555,49 @@ export class Engine {
     started.delete(tool.callId)
   }
 
-  private async execTool(    tool: ToolDef,
+  private async execTool(
+    tool: ToolDef,
     call: ToolCall,
     scope: { sessionId: string; runId: string },
   ): Promise<string> {
+    return (await this.execToolDetailed(tool, call, scope)).text
+  }
+
+  /**
+   * 单模型模式的入口：opencode 的主控会话通过 MCP 调 Telos 工具，请求最终落到这里。
+   * 与双模型模式走的是同一套 execTool —— 审批、事件、任务库行为完全一致，
+   * 区别只是「谁在决定调哪个工具」。
+   */
+  async runMcpTool(input: {
+    sessionKey: string
+    name: string
+    args: Record<string, unknown>
+  }): Promise<{ text: string; ok: boolean }> {
+    const sessionId = sessionFromKey(input.sessionKey)
+    if (!sessionId) throw new Error('这个会话没有挂 Telos MCP：只有主控会话能调用调度工具')
+    if (!this.store.state.sessions[sessionId]) throw new Error(`会话不存在：${sessionId}`)
+
+    const run = this.activeRun(sessionId)
+    if (!run) throw new Error('当前没有正在执行的主控回合：工具调用没有可归属的运行')
+
+    const tool = dispatcherTools.find((t) => t.name === input.name)
+    if (!tool) {
+      const names = dispatcherTools.map((t) => t.name).join(' / ')
+      throw new Error(`没有这个工具：${input.name}（可用：${names}）`)
+    }
+
+    return this.execToolDetailed(
+      tool,
+      { id: newId('call'), name: tool.name, args: input.args ?? {} },
+      { sessionId, runId: run.id },
+    )
+  }
+
+  private async execToolDetailed(
+    tool: ToolDef,
+    call: ToolCall,
+    scope: { sessionId: string; runId: string },
+  ): Promise<{ text: string; ok: boolean }> {
     const seq = this.store.state.seq + 1
     const record = {
       callId: call.id,
@@ -611,7 +656,7 @@ export class Engine {
         { ...record, status: 'ok', result: result.text, endedAt: Date.now(), durationMs: Date.now() - record.startedAt },
         scope.sessionId,
       )
-      return result.text
+      return { text: result.text, ok: true }
     } catch (err) {
       const message = errorText(err)
       const denied = message.includes('用户拒绝')
@@ -626,7 +671,7 @@ export class Engine {
         },
         scope.sessionId,
       )
-      return `工具 ${call.name} 失败：${message}`
+      return { text: `工具 ${call.name} 失败：${message}`, ok: false }
     }
   }
 

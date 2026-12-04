@@ -54,22 +54,28 @@ export function ChatPanel() {
 
   const session = sessions.find((s) => s.id === sessionId) ?? null
 
-  // 缺什么说什么：只差模型服务和只差执行内核，给的下一步不一样
+  // 缺什么说什么：后端直接给 missing 列表，前端不再自己推断模式
   const setup = (() => {
-    const plannerOk = settings?.planner.ready ?? false
-    const engineOk = settings?.engine.ready ?? false
     if (!settings) return null
-    if (plannerOk && engineOk) return null
-    if (!plannerOk && !engineOk) {
-      return { text: '还差两样：主控的模型服务没配、执行内核没装。', section: 'planner' as const }
-    }
-    if (!plannerOk) {
+    if (settings.ready) return null
+    const missing = settings.missing ?? []
+    const engineVersion = settings.engine.version ? `（opencode ${settings.engine.version}）` : ''
+    if (missing.includes('engine') && missing.includes('planner')) {
       return {
-        text: `执行内核没问题（opencode ${settings.engine.version ?? ''}）。还差主控的模型服务：没有 Key，主控就没法拆任务。`,
-        section: 'planner' as const,
+        text: '还差两样：没有可用的执行内核，主控的模型服务也没配。',
+        section: 'engine' as const,
       }
     }
-    return { text: '主控就绪，但执行内核没装，活派下去没人干。', section: 'engine' as const }
+    if (missing.includes('engine')) {
+      return {
+        text: '没有可用的执行内核。主控和 worker 都要跑在它上面，装上才能开工。',
+        section: 'engine' as const,
+      }
+    }
+    return {
+      text: `执行内核没问题${engineVersion}，但双模型模式下主控还缺一个模型服务。也可以把模式切到「单模型」，一套 opencode 就够。`,
+      section: 'planner' as const,
+    }
   })()
 
   const activeRun = useMemo(() => {

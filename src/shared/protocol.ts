@@ -179,12 +179,16 @@ export interface DaemonMeta {
 
 export type PlannerKind = 'deepseek' | 'openai' | 'ollama' | 'custom'
 
+/** single：一套模型（都走 opencode）；split：主控另配 planner，worker 走 opencode。 */
+export type EngineMode = 'single' | 'split'
+
 export type EnginePermission = 'approve-reads' | 'approve-all' | 'deny-all'
 
 export interface SettingsState {
   version: string
   home: string
   workspace: string
+  mode: EngineMode
   planner: {
     kind: PlannerKind
     baseUrl: string
@@ -203,10 +207,13 @@ export interface SettingsState {
   }
   approval: 'ask' | 'auto'
   maxSteps: number
+  /** single 模式只需要执行内核；split 模式两边都要 */
+  missing: Array<'engine' | 'planner'>
   ready: boolean
 }
 
 export interface SettingsPatch {
+  mode?: string
   plannerKind?: string
   baseUrl?: string
   model?: string

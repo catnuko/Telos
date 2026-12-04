@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { config as loadEnv } from 'dotenv'
-import type { EnginePermission, PlannerKind } from '../shared/protocol'
+import type { EngineMode, EnginePermission, PlannerKind } from '../shared/protocol'
 
 loadEnv()
 
@@ -19,6 +19,11 @@ export interface AppConfig {
   host: string
   home: string
   workspace: string
+  /**
+   * single：主控与 worker 都跑在 opencode 上（一套模型，主控通过 MCP 拿 Telos 工具）。
+   * split：主控走 OpenAI 兼容 planner，worker 走 opencode（两套模型）。
+   */
+  engineMode: EngineMode
   /** 主控 planner 的服务商类型（只影响预设的 baseUrl 与提示文案） */
   plannerKind: PlannerKind
   baseUrl: string
@@ -35,13 +40,18 @@ export interface AppConfig {
   historyMessages: number
 }
 
-export type { EnginePermission, PlannerKind }
+export type { EngineMode, EnginePermission, PlannerKind }
 
 const PLANNER_KINDS: PlannerKind[] = ['deepseek', 'openai', 'ollama', 'custom']
 const PERMISSIONS: EnginePermission[] = ['approve-reads', 'approve-all', 'deny-all']
+const ENGINE_MODES: EngineMode[] = ['single', 'split']
 
 export function asPlannerKind(value: unknown): PlannerKind | null {
   return PLANNER_KINDS.includes(value as PlannerKind) ? (value as PlannerKind) : null
+}
+
+export function asEngineMode(value: unknown): EngineMode | null {
+  return ENGINE_MODES.includes(value as EngineMode) ? (value as EngineMode) : null
 }
 
 export function asPermission(value: unknown): EnginePermission | null {
@@ -68,6 +78,7 @@ export const config: AppConfig = {
   host: process.env.TELOS_HOST ?? '127.0.0.1',
   home: ensureDir(HOME_DIR),
   workspace: ensureDir(resolve(process.env.TELOS_WORKSPACE ?? process.cwd())),
+  engineMode: asEngineMode(process.env.TELOS_ENGINE_MODE) ?? 'single',
   plannerKind: asPlannerKind(process.env.TELOS_PLANNER) ?? 'deepseek',
   baseUrl: process.env.LLM_BASE_URL ?? 'https://api.deepseek.com/v1',
   apiKey: process.env.LLM_API_KEY ?? '',
@@ -91,6 +102,10 @@ export function ensureEnvFile(): void {
   if (existsSync(file)) return
   const template = `# Telos 本地配置
 TELOS_PORT=8787
+
+# single：主控与 worker 都走 opencode（一套模型，主控经 MCP 调用 Telos 工具）
+# split：主控另配一个 OpenAI 兼容端点，worker 走 opencode
+TELOS_ENGINE_MODE=single
 
 # 主控 planner：任何 OpenAI 兼容端点（DeepSeek / OpenAI / 本地 Ollama / 自建网关）
 TELOS_PLANNER=deepseek

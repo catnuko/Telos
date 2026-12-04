@@ -46,13 +46,18 @@ npm run dev               # 守护进程 :8787 + 前端 :5173
 
 打开 <http://127.0.0.1:5173>。
 
-默认什么都不配也能起 daemon，但**发消息会被拒绝**——主控要一个模型服务，worker 要执行内核。两样都在界面右下角的「设置」里配：模型服务选 DeepSeek / OpenAI / Ollama / 自定义端点，执行内核点「安装」把 opencode 装进项目依赖。
+默认什么都不配也能起 daemon，但**发消息会被拒绝**——至少要有一个能干活的内核。两样都在界面右下角的「设置」里配。
+
+模型有两种模式，设置页第一栏选：
+
+- **单模型（默认）**：主控和 worker 都跑在 opencode 上，只配一个模型。主控拿不到读写文件的工具，它调的是 Telos 自己的六个调度工具（建任务 / 更新任务 / 列任务 / 列资源 / 派活 / 读技能），这些工具通过本地 MCP 暴露给 opencode。
+- **双模型**：主控再挂一个 OpenAI 兼容端点（DeepSeek / OpenAI / Ollama / 自定义），worker 仍走 opencode。
 
 这样比内置一个 mock 好：你看到的状态就是真实状态，不存在"看起来在干活，其实是假循环"。
 
 ### 执行内核：ACP / opencode
 
-主控是一个轻量 planner，真正干活的那层（worker）整段交给本地 opencode：
+真正干活的那层整段交给本地 opencode：
 
 ```bash
 pnpm add -D opencode-ai          # 装本地 opencode（自带免费模型）
@@ -65,6 +70,25 @@ daemon 通过 **ACP（Agent Client Protocol）** 与 `opencode acp` 子进程通
 - 取消走 ACP `session/cancel`，不杀进程。
 - 权限默认 `approve-reads`：读文件不问，写文件/执行命令会弹 Telos 的审批卡片；设置里可以改成全放行或全拒。
 - 没装 opencode 时任务直接失败并提示去设置页安装，不会退回 npx 静默下载。
+
+### 单模型模式：主控怎么拿到工具
+
+单模型模式没有第二条 agent 循环：主控那一轮由 opencode 会话执行，Telos 只提供工具，不再自己调 `/chat/completions`。
+
+```
+opencode（主控会话 main-<sessionId>）
+   │  stdio JSON-RPC（MCP）
+   ▼
+dist/mcp-server.js  ──HTTP + 一次性 token──▶  daemon /internal/mcp/call
+                                                  │
+                                    与双模型模式同一套 execTool
+                                    （审批、事件、任务库行为一致）
+```
+
+- MCP 只挂在主控会话上；worker 会话（`worker-<sessionId>`）不挂，否则执行者能自己建任务、自己派活，递归失控。
+- `acpx` 的 `mcpServers` 支持按 `sessionKey` 解析，所以不需要为 worker 另起一个 runtime。
+- 工具卡片由 daemon 在处理 MCP 请求时落库（带真实入参与结果）；opencode 侧上报的同名 ACP 事件会被过滤掉，不会出现两张卡片。
+
 
 
 生产模式：
@@ -104,6 +128,8 @@ src/
     store.ts             追加写事件日志 + 投影 + 快照压缩
     engine.ts            会话、任务、资源、运行器、派发、审批
     provider.ts          planner（OpenAI 兼容流式）+ 执行内核路由
+mcp.ts               主控 MCP 的 daemon 侧（token / 按会话挂载 / 工具清单）
+../mcp/main.ts       MCP stdio 桥：opencode 的工具调用转发回 daemon
     prompts.ts           主控 / 执行者人格
     tools.ts             主控工具（5 个）与 worker 工具（5 个）
     server.ts            REST + WebSocket + SSE + 静态资源

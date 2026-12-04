@@ -16,6 +16,7 @@ import type {
 } from '../shared/protocol'
 import { config } from './config'
 import type { Engine } from './engine'
+import { mcpToken, mcpToolSpecs } from './mcp'
 import { engineStatus, installOpencode, shutdownOpencode } from './opencode'
 import { saveSettings, settingsState, type SettingsPatch } from './settings'
 import { toWireState } from './store'
@@ -25,6 +26,14 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   await app.register(websocket)
 
   const startedAt = Date.now()
+  /**
+   * 就绪判定随模式走：
+   *   single —— 只要执行内核在（主控也跑在它上面，不需要第二套 Key）
+   *   split  —— 内核 + planner 的 Key 都得有
+   */
+  const ready = (): boolean =>
+    engineStatus().installed && (config.engineMode === 'single' || Boolean(config.apiKey))
+
   const meta = (): DaemonMeta => ({
     version: config.version,
     provider: engine.providerName,
@@ -32,7 +41,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     approval: config.approval,
     workspace: config.workspace,
     startedAt,
-    ready: Boolean(config.apiKey) && engineStatus().installed,
+    ready: ready(),
   })
 
   app.get('/api/health', async (): Promise<HealthBody> => ({
@@ -42,7 +51,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     provider: engine.providerName,
     model: engine.model,
     approval: config.approval,
-    ready: Boolean(config.apiKey) && engineStatus().installed,
+    ready: ready(),
     sessions: Object.keys(engine.state.sessions).length,
     tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
@@ -173,11 +182,14 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   app.post('/api/settings', async (request, reply) => {
     const body = (request.body ?? {}) as SettingsPatch
     try {
-      const before = config.enginePermission
+      const beforePermission = config.enginePermission
+      const beforeMode = config.engineMode
       saveSettings(body)
       engine.reloadProvider()
-      // 权限策略是 runtime 构造时的快照，改了就得重建连接
-      if (before !== config.enginePermission) await shutdownOpencode()
+      // 权限策略是 runtime 构造时的快照；模式变了要重挂 MCP。两者都得重建连接
+      if (beforePermission !== config.enginePermission || beforeMode !== config.engineMode) {
+        await shutdownOpencode()
+      }
       return settingsState()
     } catch (err) {
       return reply.code(400).send({ error: errText(err) })
@@ -217,6 +229,45 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
       return { ok: true, model: config.model }
     } catch (err) {
       return reply.code(400).send({ ok: false, error: errText(err) })
+    }
+  })
+
+  /* ── 内部接口：只给 Telos 自己的 MCP 子进程用 ─────────── */
+
+  /**
+   * 这两个路由不走用户会话，而是 opencode 里的 MCP 子进程回连。
+   * 靠启动时生成的随机 token 认门（只监听 127.0.0.1），
+   * 没有 token 的一律 401 —— 否则本机任何进程都能替用户建任务、派 worker。
+   */
+  const internalAuth = (request: { headers: Record<string, unknown> }): boolean =>
+    request.headers['x-telos-token'] === mcpToken()
+
+  app.get('/internal/mcp/tools', async (request, reply) => {
+    if (!internalAuth(request as unknown as { headers: Record<string, unknown> })) {
+      return reply.code(401).send({ error: 'unauthorized' })
+    }
+    return { tools: mcpToolSpecs() }
+  })
+
+  app.post('/internal/mcp/call', async (request, reply) => {
+    if (!internalAuth(request as unknown as { headers: Record<string, unknown> })) {
+      return reply.code(401).send({ error: 'unauthorized' })
+    }
+    const body = (request.body ?? {}) as { sessionKey?: string; name?: string; arguments?: unknown }
+    if (!body.name) return reply.code(400).send({ text: '缺少 name', isError: true })
+    const args =
+      body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+        ? (body.arguments as Record<string, unknown>)
+        : {}
+    try {
+      const result = await engine.runMcpTool({
+        sessionKey: body.sessionKey ?? '',
+        name: body.name,
+        args,
+      })
+      return { text: result.text, isError: !result.ok }
+    } catch (err) {
+      return reply.code(200).send({ text: errText(err), isError: true })
     }
   })
 
