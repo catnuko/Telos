@@ -8,6 +8,7 @@ import type {
   CreateResourceBody,
   CreateTaskBody,
   DaemonMeta,
+  EngineModelsBody,
   HealthBody,
   PatchResourceBody,
   PatchTaskBody,
@@ -17,7 +18,7 @@ import type {
 import { config } from './config'
 import type { Engine } from './engine'
 import { mcpToken, mcpToolSpecs } from './mcp'
-import { engineStatus, installOpencode, shutdownOpencode } from './opencode'
+import { engineStatus, installOpencode, listModels, shutdownOpencode } from './opencode'
 import { saveSettings, settingsState, type SettingsPatch } from './settings'
 import { toWireState } from './store'
 
@@ -26,13 +27,8 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   await app.register(websocket)
 
   const startedAt = Date.now()
-  /**
-   * 就绪判定随模式走：
-   *   single —— 只要执行内核在（主控也跑在它上面，不需要第二套 Key）
-   *   split  —— 内核 + planner 的 Key 都得有
-   */
-  const ready = (): boolean =>
-    engineStatus().installed && (config.engineMode === 'single' || Boolean(config.apiKey))
+  /** 只有一套模型：执行内核在，就能开工 */
+  const ready = (): boolean => engineStatus().installed
 
   const meta = (): DaemonMeta => ({
     version: config.version,
@@ -52,8 +48,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     model: engine.model,
     approval: config.approval,
     ready: ready(),
-    sessions: Object.keys(engine.state.sessions).length,
-    tasks: Object.keys(engine.state.tasks).length,
+    sessions: Object.keys(engine.state.sessions).length,    tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
   }))
 
@@ -183,11 +178,11 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     const body = (request.body ?? {}) as SettingsPatch
     try {
       const beforePermission = config.enginePermission
-      const beforeMode = config.engineMode
+      const beforeModel = config.opencodeModel
       saveSettings(body)
       engine.reloadProvider()
-      // 权限策略是 runtime 构造时的快照；模式变了要重挂 MCP。两者都得重建连接
-      if (beforePermission !== config.enginePermission || beforeMode !== config.engineMode) {
+      // 权限策略与模型是 runtime 构造时的快照，换了就得重建连接
+      if (beforePermission !== config.enginePermission || beforeModel !== config.opencodeModel) {
         await shutdownOpencode()
       }
       return settingsState()
@@ -199,6 +194,12 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   /** 探测执行内核：设置页的「检测」按钮 */
   app.post('/api/settings/engine/probe', async () => engineStatus(true))
 
+  /** 执行内核能用的模型清单：下拉框的数据源 */
+  app.get('/api/settings/models', async (): Promise<EngineModelsBody> => {
+    const listed = listModels()
+    return { models: listed.models, current: config.opencodeModel, ...(listed.error ? { error: listed.error } : {}) }
+  })
+
   /** 安装执行内核：把 opencode 装进项目依赖 */
   app.post('/api/settings/engine/install', async (_request, reply) => {
     const result = installOpencode()
@@ -207,29 +208,6 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
       return reply.code(500).send({ ok: false, output: result.output, engine: status })
     }
     return { ok: true, output: result.output.slice(-1500), engine: status }
-  })
-
-  /** 试跑一次 planner：只发一个最短的请求，验证 baseUrl / Key / 模型是否真的通 */
-  app.post('/api/settings/test', async (_request, reply) => {
-    if (!config.apiKey) return reply.code(400).send({ ok: false, error: '还没有填写 API Key' })
-    try {
-      const res = await fetch(`${config.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
-        body: JSON.stringify({
-          model: config.model,
-          messages: [{ role: 'user', content: 'ping' }],
-          max_tokens: 1,
-        }),
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (!res.ok) {
-        return reply.code(400).send({ ok: false, error: `HTTP ${res.status} ${(await res.text()).slice(0, 200)}` })
-      }
-      return { ok: true, model: config.model }
-    } catch (err) {
-      return reply.code(400).send({ ok: false, error: errText(err) })
-    }
   })
 
   /* ── 内部接口：只给 Telos 自己的 MCP 子进程用 ─────────── */

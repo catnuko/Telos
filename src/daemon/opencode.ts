@@ -124,6 +124,32 @@ export function installOpencode(): { ok: boolean; output: string } {
   return { ok: result.status === 0, output }
 }
 
+let modelCache: { at: number; models: string[]; error?: string } | null = null
+
+/**
+ * 让执行内核自己报它有哪些模型 —— `opencode models` 输出一行一个 `provider/model`。
+ * 设置页的下拉框直接用这个列表，而不是我们硬编码一份会过期的清单。
+ */
+export function listModels(force = false): { models: string[]; error?: string } {
+  if (!force && modelCache && Date.now() - modelCache.at < 60_000) {
+    return { models: modelCache.models, error: modelCache.error }
+  }
+  const bin = localOpencodeBin()
+  if (!bin) {
+    const value = { models: [] as string[], error: '执行内核未安装' }
+    modelCache = { at: Date.now(), ...value }
+    return value
+  }
+  const probe = spawnSync(bin, ['models'], { timeout: 20_000, encoding: 'utf8', windowsHide: true })
+  const models = (probe.stdout ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^[\w.-]+\/[\w.:-]+$/.test(line))
+  const error = probe.status === 0 ? undefined : `${probe.stderr ?? ''}`.trim().slice(0, 300) || '取模型列表失败'
+  modelCache = { at: Date.now(), models, error }
+  return { models, error }
+}
+
 function buildRegistry() {
   const bin = localOpencodeBin()
   if (!bin) return createAgentRegistry()

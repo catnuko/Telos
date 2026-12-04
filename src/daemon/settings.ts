@@ -1,30 +1,18 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import type { SettingsPatch, SettingsState } from '../shared/protocol'
-import {
-  asEngineMode,
-  asPermission,
-  asPlannerKind,
-  config,
-  dataFile,
-  type EngineMode,
-  type EnginePermission,
-  type PlannerKind,
-} from './config'
+import { asPermission, config, dataFile, type EnginePermission } from './config'
 import { engineStatus } from './opencode'
 
 /**
  * 运行时可改的旋钮，落盘到 ~/.telos/settings.json。
- * Key 明文存本地（单机 harness 的取舍），对外只回 hasKey，不回明文。
+ *
+ * 只有一套模型，所以这里没有 Key / 端点：模型是 opencode 的 `provider/model`，
+ * 执行内核那个分区里直接选。
  *
  * 与 env 的关系：env 是"出厂默认"，settings.json 是"用户改过的"。读盘时覆盖，
- * 所以重启 daemon 不会把用户填的 Key 忘掉。
+ * 所以重启 daemon 不会把用户选的模型忘掉。
  */
 export interface PersistedSettings {
-  mode: EngineMode
-  plannerKind: PlannerKind
-  baseUrl: string
-  model: string
-  apiKey: string
   opencodeModel: string
   opencodeProxy: string
   enginePermission: EnginePermission
@@ -38,11 +26,6 @@ const FILE = (): string => dataFile('settings.json')
 
 function snapshot(): PersistedSettings {
   return {
-    mode: config.engineMode,
-    plannerKind: config.plannerKind,
-    baseUrl: config.baseUrl,
-    model: config.model,
-    apiKey: config.apiKey,
     opencodeModel: config.opencodeModel,
     opencodeProxy: config.opencodeProxy,
     enginePermission: config.enginePermission,
@@ -56,13 +39,6 @@ export function loadSettings(): void {
   if (!existsSync(file)) return
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8')) as Partial<PersistedSettings>
-    const mode = asEngineMode(saved.mode)
-    if (mode) config.engineMode = mode
-    const kind = asPlannerKind(saved.plannerKind)
-    if (kind) config.plannerKind = kind
-    if (saved.baseUrl) config.baseUrl = saved.baseUrl
-    if (saved.model) config.model = saved.model
-    if (typeof saved.apiKey === 'string') config.apiKey = saved.apiKey
     if (saved.opencodeModel) config.opencodeModel = saved.opencodeModel
     if (typeof saved.opencodeProxy === 'string') config.opencodeProxy = saved.opencodeProxy
     const permission = asPermission(saved.enginePermission)
@@ -75,13 +51,6 @@ export function loadSettings(): void {
 }
 
 function apply(patch: SettingsPatch): void {
-  const mode = asEngineMode(patch.mode)
-  if (mode) config.engineMode = mode
-  const kind = asPlannerKind(patch.plannerKind)
-  if (kind) config.plannerKind = kind
-  if (typeof patch.baseUrl === 'string' && patch.baseUrl.trim()) config.baseUrl = patch.baseUrl.trim()
-  if (typeof patch.model === 'string' && patch.model.trim()) config.model = patch.model.trim()
-  if (typeof patch.apiKey === 'string') config.apiKey = patch.apiKey.trim()
   if (typeof patch.opencodeModel === 'string' && patch.opencodeModel.trim()) {
     config.opencodeModel = patch.opencodeModel.trim()
   }
@@ -101,22 +70,12 @@ export function saveSettings(patch: SettingsPatch): void {
 
 export function settingsState(): SettingsState {
   const engine = engineStatus()
-  const plannerReady = Boolean(config.apiKey && config.baseUrl && config.model)
-  const missing: Array<'engine' | 'planner'> = []
+  const missing: Array<'engine'> = []
   if (!engine.installed) missing.push('engine')
-  if (config.engineMode === 'split' && !plannerReady) missing.push('planner')
   return {
     version: config.version,
     home: config.home,
     workspace: config.workspace,
-    mode: config.engineMode,
-    planner: {
-      kind: config.plannerKind,
-      baseUrl: config.baseUrl,
-      model: config.model,
-      hasKey: Boolean(config.apiKey),
-      ready: plannerReady,
-    },
     engine: {
       state: engine.installed ? 'installed' : 'missing',
       path: engine.path,

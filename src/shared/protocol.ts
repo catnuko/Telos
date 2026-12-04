@@ -177,25 +177,13 @@ export interface DaemonMeta {
 
 /* ── 设置 ─────────────────────────────────────────────── */
 
-export type PlannerKind = 'deepseek' | 'openai' | 'ollama' | 'custom'
-
-/** single：一套模型（都走 opencode）；split：主控另配 planner，worker 走 opencode。 */
-export type EngineMode = 'single' | 'split'
-
 export type EnginePermission = 'approve-reads' | 'approve-all' | 'deny-all'
 
 export interface SettingsState {
   version: string
   home: string
   workspace: string
-  mode: EngineMode
-  planner: {
-    kind: PlannerKind
-    baseUrl: string
-    model: string
-    hasKey: boolean
-    ready: boolean
-  }
+  /** 只有执行内核这一套模型：主控与 worker 都跑在它上面 */
   engine: {
     state: 'installed' | 'missing'
     path: string | null
@@ -207,22 +195,24 @@ export interface SettingsState {
   }
   approval: 'ask' | 'auto'
   maxSteps: number
-  /** single 模式只需要执行内核；split 模式两边都要 */
-  missing: Array<'engine' | 'planner'>
+  /** 还缺什么才能开工（目前只可能是执行内核） */
+  missing: Array<'engine'>
   ready: boolean
 }
 
 export interface SettingsPatch {
-  mode?: string
-  plannerKind?: string
-  baseUrl?: string
-  model?: string
-  apiKey?: string
   opencodeModel?: string
   opencodeProxy?: string
   enginePermission?: string
   approval?: string
   maxSteps?: number
+}
+
+/** 执行内核自己报的可用模型（下拉框的数据源） */
+export interface EngineModelsBody {
+  models: string[]
+  current: string
+  error?: string
 }
 
 /* ── 终端 -> 守护进程 ───────────────────────────────────── */

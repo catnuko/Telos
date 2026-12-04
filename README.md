@@ -46,12 +46,9 @@ npm run dev               # 守护进程 :8787 + 前端 :5173
 
 打开 <http://127.0.0.1:5173>。
 
-默认什么都不配也能起 daemon，但**发消息会被拒绝**——至少要有一个能干活的内核。两样都在界面右下角的「设置」里配。
+默认什么都不配也能起 daemon，但**发消息会被拒绝**——它需要一个能干活的执行内核。设置页只有三栏：执行内核（含模型下拉）、工作区与审批、关于。
 
-模型有两种模式，设置页第一栏选：
-
-- **单模型（默认）**：主控和 worker 都跑在 opencode 上，只配一个模型。主控拿不到读写文件的工具，它调的是 Telos 自己的六个调度工具（建任务 / 更新任务 / 列任务 / 列资源 / 派活 / 读技能），这些工具通过本地 MCP 暴露给 opencode。
-- **双模型**：主控再挂一个 OpenAI 兼容端点（DeepSeek / OpenAI / Ollama / 自定义），worker 仍走 opencode。
+只有一套模型：主控和执行者都跑在 opencode 上。主控拿不到读写文件的工具，它调的是 Telos 自己的六个调度工具（建任务 / 更新任务 / 列任务 / 列资源 / 派活 / 读技能），这些工具通过本地 MCP 暴露给 opencode。模型从执行内核自己报的清单里选（`opencode models`），不填 API Key。
 
 这样比内置一个 mock 好：你看到的状态就是真实状态，不存在"看起来在干活，其实是假循环"。
 
@@ -71,9 +68,9 @@ daemon 通过 **ACP（Agent Client Protocol）** 与 `opencode acp` 子进程通
 - 权限默认 `approve-reads`：读文件不问，写文件/执行命令会弹 Telos 的审批卡片；设置里可以改成全放行或全拒。
 - 没装 opencode 时任务直接失败并提示去设置页安装，不会退回 npx 静默下载。
 
-### 单模型模式：主控怎么拿到工具
+### 主控怎么拿到工具
 
-单模型模式没有第二条 agent 循环：主控那一轮由 opencode 会话执行，Telos 只提供工具，不再自己调 `/chat/completions`。
+主控那一轮由 opencode 会话执行，Telos 只提供工具，自己不再跑 LLM 循环：
 
 ```
 opencode（主控会话 main-<sessionId>）
@@ -81,9 +78,10 @@ opencode（主控会话 main-<sessionId>）
    ▼
 dist/mcp-server.js  ──HTTP + 一次性 token──▶  daemon /internal/mcp/call
                                                   │
-                                    与双模型模式同一套 execTool
-                                    （审批、事件、任务库行为一致）
+                                            execTool（审批 / 事件 / 任务库）
 ```
+
+- 模型是 `provider/model`，下拉框的选项来自 `opencode models`；换模型会重建 runtime，只影响之后的任务。
 
 - MCP 只挂在主控会话上；worker 会话（`worker-<sessionId>`）不挂，否则执行者能自己建任务、自己派活，递归失控。
 - `acpx` 的 `mcpServers` 支持按 `sessionKey` 解析，所以不需要为 worker 另起一个 runtime。

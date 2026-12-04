@@ -13,7 +13,7 @@ import type {
   WireState,
 } from '../shared/protocol'
 
-export type SettingsSection = 'planner' | 'engine' | 'workspace' | 'about'
+export type SettingsSection = 'engine' | 'workspace' | 'about'
 
 export interface Toast {
   id: string
@@ -69,7 +69,7 @@ export const useStore = create<State>()((set, get) => ({
   hydrated: false,
   toasts: [],
   settingsOpen: false,
-  settingsSection: 'planner',
+  settingsSection: 'engine',
   settings: null,
 
   setSettingsOpen(v) {
@@ -232,3 +232,4 @@ export function taskList(tasks: Record<string, Task>): Task[] {
 export function resourceList(resources: Record<string, Resource>): Resource[] {
   return Object.values(resources).sort((a, b) => a.kind.localeCompare(b.kind) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
 }
+
