@@ -450,7 +450,21 @@ export class Engine {
         error: aborted ? '已取消' : errorText(err),
       }
       this.store.append('run.finished', failed, opts.sessionId)
-      if (!aborted) throw err
+      if (!aborted) {
+        // 失败原因写到对话里，否则用户只看到"没反应"
+        const message: Message = {
+          id: newId('msg'),
+          seq: this.store.state.seq + 1,
+          sessionId: opts.sessionId,
+          runId,
+          role: 'assistant',
+          agent,
+          text: `这一轮没能开始：${errorText(err)}`,
+          createdAt: Date.now(),
+        }
+        this.store.append('message.upsert', message, opts.sessionId)
+        throw err
+      }
       return { runId, text: '' }
     } finally {
       this.active.delete(runId)

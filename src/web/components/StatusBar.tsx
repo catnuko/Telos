@@ -24,7 +24,8 @@ export function StatusBar() {
         {meta?.provider ?? '—'} / {meta?.model ?? '—'}
       </span>
       <button className={`status-btn ${ready ? '' : 'status-btn-attn'}`} onClick={() => setSettingsOpen(true)}>
-        {ready ? '设置' : '设置（未就绪）'}
+        {!ready && <span className="status-dot-warn" />}
+        设置
       </button>
       <span className="status-item">批准策略 {meta?.approval === 'auto' ? 'auto' : 'ask'}</span>
       <span className="status-item">{running} 个运行中</span>

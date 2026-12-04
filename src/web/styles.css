@@ -2238,3 +2238,13 @@ textarea:focus {
   color: var(--accent);
   border-color: var(--accent);
 }
+
+.status-dot-warn {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
