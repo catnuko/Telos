@@ -85,9 +85,23 @@ Telos 要解决的不是「让模型更聪明」，而是**让 agent 的工作�
                                     独立上下文、独立 run、可嵌套展示
 ```
 
-- 主控工具 5 个，worker 工具 5 个，**没有交集**。主控拿不到 `fs_read`，就不可能顺手读文件。
+- 主控工具 6 个，worker 工具 5 个，**没有交集**。主控拿不到 `fs_read`，就不可能顺手读文件。
 - `delegate_task` 的 `objective` 必须自包含：worker 的上下文只有 system prompt + 这一段输入。
 - worker 完成后由主控 `task_update` 收尾；worker 自己不改任务状态——任务状态的写权限只在主控手里。
+
+### 主控跑在谁的循环里
+
+同一套工具，两种承载方式，工具实现只有一份（`tools.ts`）：
+
+| 模式 | 主控那一轮由谁执行 | 主控怎么拿到工具 |
+| --- | --- | --- |
+| `single`（默认） | opencode 会话 `main-<sessionId>` | MCP：`dist/mcp-server.js` → HTTP 回连 daemon |
+| `split` | Telos 自己写的 `while` 循环 + `/chat/completions` | 直接把 JSON Schema 塞进请求的 `tools` |
+
+单模型模式里 Telos 那条手写循环退化成一次调用：它把「系统约定 + 这一轮用户说的话」交给 opencode，剩下的多轮、工具、重试都在 opencode 内部完成。工具调用回到 daemon 后走的还是 `execTool`，所以审批卡片、`tool.started/finished` 事件、任务库写入与双模型模式完全一致。
+
+只有主控会话挂 MCP。worker 会话（`worker-<sessionId>`）不挂——否则执行者能自己建任务、自己派活，`delegate_task` 会递归失控。
+
 
 ### 执行者画像
 
