@@ -8,6 +8,8 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
+    // 显式绑 IPv4：Windows 上 localhost 可能解析到 ::1，只绑 ::1 会让 127.0.0.1:5173 连不上
+    host: '127.0.0.1',
     port: 5173,
     proxy: {
       '/api': { target: 'http://127.0.0.1:8787', changeOrigin: true },

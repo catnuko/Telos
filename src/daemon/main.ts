@@ -23,7 +23,20 @@ try {
   console.log(`     批准策略   ${config.approval === 'ask' ? '写操作需人工批准' : '全部放行'}`)
   console.log('')
 } catch (err) {
-  console.error('启动失败：', err)
+  // 端口被占是最常见的一次性故障：上一次的 daemon 还在跑，或另一个终端开着 dev。
+  // 裸栈退出会让人以为是代码坏了，这里直接把「谁占着、怎么处理」说清楚。
+  const code = (err as { code?: string }).code
+  if (code === 'EADDRINUSE') {
+    console.error('')
+    console.error(`  ◈  启动失败：端口 ${config.port} 已被占用`)
+    console.error(`     多半是上一次的 daemon 还没退出。排查：`)
+    console.error(`       Windows   netstat -ano | findstr :${config.port}`)
+    console.error(`       macOS/Linux  lsof -i :${config.port}`)
+    console.error(`     确认后结束该进程，或换个端口启动：TELOS_PORT=8788 npm start`)
+    console.error('')
+  } else {
+    console.error('启动失败：', err)
+  }
   process.exit(1)
 }
 
