@@ -96,6 +96,25 @@ npm run build     # 前端 -> dist/web，守护进程 -> dist/daemon.js
 npm start         # http://127.0.0.1:8787
 ```
 
+## Windows 桌面端
+
+需要 Node.js ≥ 22 和 pnpm。桌面端使用 Electron，本地打包，不依赖 GitHub Actions。
+
+```bash
+pnpm install
+pnpm dev:desktop   # daemon watch + Vite HMR + Electron 主进程热重启
+pnpm build:desktop # 构建 web、daemon、MCP 桥和 Electron 主进程
+pnpm package:win   # 生成 Windows x64 NSIS 安装包和便携版 ZIP
+```
+
+- NSIS 安装包：`release/Telos-0.1.0-setup.exe`
+- 便携版 ZIP：`release/Telos-0.1.0-win64.zip`（解压后运行 `Telos.exe`）
+- 当前安装包未做代码签名，部分 Huorong HIPS 环境会拦截 NSIS 临时解压；遇到此问题可先用便携版 ZIP。
+- 用户数据：`%APPDATA%/Telos/`
+- 默认工作区：`~/Documents/Telos/`
+- 打包版不要求用户安装 Node.js 或 pnpm。
+- opencode 不内置；在桌面端设置页可下载 Windows 版，或选择已有的 `opencode.exe`。
+
 第二个终端（证明「一个 daemon，多种终端」）：
 
 ```bash

@@ -15,7 +15,7 @@ import type {
   SendMessageBody,
   ServerMsg,
 } from '../shared/protocol'
-import { config } from './config'
+import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
 import { mcpToken, mcpToolSpecs } from './mcp'
 import { engineStatus, installOpencode, listModels, shutdownOpencode } from './opencode'
@@ -295,7 +295,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
 
   /* ── 生产环境静态资源 ─────────────────────────────────── */
 
-  const webDir = join(process.cwd(), 'dist', 'web')
+  const webDir = join(APP_ROOT, 'dist', 'web')
   if (existsSync(webDir)) {
     await app.register(fastifyStatic, { root: webDir })
     app.setNotFoundHandler((request, reply) => {

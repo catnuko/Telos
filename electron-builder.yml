@@ -1,0 +1,30 @@
+appId: ai.telos.desktop
+productName: Telos
+
+directories:
+  output: release
+  buildResources: assets
+
+files:
+  - "dist/**/*"
+  - "package.json"
+
+asar: false
+npmRebuild: false
+electronDist: node_modules/electron/dist
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Telos

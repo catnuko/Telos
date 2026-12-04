@@ -1,0 +1,116 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { daemonUrl, restartDelayMs } from './desktop-helpers'
+
+export interface DaemonControllerOptions {
+  appRoot: string
+  home: string
+  envFile: string
+  workspace: string
+  opencodeBin: string
+  port: number
+  dev: boolean
+  onLog?: (line: string) => void
+  onFailure?: (error: Error) => void
+}
+
+export class DaemonController {
+  private child: ChildProcess | null = null
+  private restartTimer: NodeJS.Timeout | null = null
+  private stopping = false
+  private restarts = 0
+
+  constructor(private readonly options: DaemonControllerOptions) {}
+
+  async start(): Promise<void> {
+    this.stopping = false
+    this.restarts = 0
+    if (this.options.dev) {
+      await this.waitForHealth(30_000)
+      return
+    }
+    await this.spawnDaemon()
+  }
+
+  private async spawnDaemon(): Promise<void> {
+    const entry = join(this.options.appRoot, 'dist', 'daemon.js')
+    if (!existsSync(entry)) throw new Error(`找不到 daemon 入口：${entry}`)
+
+    const child = spawn(process.execPath, [entry], {
+      cwd: this.options.appRoot,
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        TELOS_APP_ROOT: this.options.appRoot,
+        TELOS_HOME: this.options.home,
+        TELOS_ENV_FILE: this.options.envFile,
+        TELOS_WORKSPACE: this.options.workspace,
+        TELOS_OPENCODE_BIN: this.options.opencodeBin,
+        TELOS_PORT: String(this.options.port),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    this.child = child
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => this.options.onLog?.(chunk))
+    child.stderr?.on('data', (chunk: string) => this.options.onLog?.(chunk))
+    child.once('error', (error) => this.options.onFailure?.(error))
+    child.once('exit', (code) => {
+      if (this.child === child) this.child = null
+      if (!this.stopping) this.handleExit(code)
+    })
+
+    await this.waitForHealth(30_000, child)
+  }
+
+  private async waitForHealth(timeoutMs: number, child?: ChildProcess): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (child && (child.exitCode !== null || !child.pid)) {
+        throw new Error('daemon 启动后立即退出，请查看日志')
+      }
+      try {
+        const response = await fetch(`${daemonUrl(this.options.port)}/api/health`, {
+          signal: AbortSignal.timeout(1000),
+        })
+        if (response.ok) return
+      } catch {
+        // 启动期间健康检查失败是正常现象，继续轮询。
+      }
+      await delay(250)
+    }
+    throw new Error(`daemon 启动超时（${this.options.port} 端口）`)
+  }
+
+  private handleExit(code: number | null): void {
+    if (this.restarts >= 3) {
+      this.options.onFailure?.(new Error(`daemon 多次退出（code ${code ?? 'unknown'}），已停止自动重启`))
+      return
+    }
+    const attempt = this.restarts++
+    this.restartTimer = setTimeout(() => {
+      void this.spawnDaemon().catch((error: unknown) => {
+        this.options.onFailure?.(error instanceof Error ? error : new Error(String(error)))
+      })
+    }, restartDelayMs(attempt))
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true
+    if (this.restartTimer) clearTimeout(this.restartTimer)
+    this.restartTimer = null
+    const child = this.child
+    this.child = null
+    if (!child?.pid) return
+
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    } else {
+      child.kill('SIGTERM')
+    }
+  }
+}

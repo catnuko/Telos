@@ -1,17 +1,18 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import type { EnginePermission } from '../shared/protocol'
+import { readPackageVersion, resolveAppRoot, resolveEnvFile, resolveHome, resolveWorkspace } from './paths'
 
-loadEnv()
+const INITIAL_HOME = resolveHome(process.env, process.cwd())
+export const ENV_FILE = process.env.TELOS_ENV_FILE?.trim()
+  ? resolveEnvFile(INITIAL_HOME, process.env)
+  : join(process.cwd(), '.env')
 
-function resolveHome(): string {
-  const raw = process.env.TELOS_HOME ?? join(homedir(), '.telos')
-  return isAbsolute(raw) ? raw : resolve(process.cwd(), raw)
-}
+loadEnv({ path: ENV_FILE })
 
-const HOME_DIR = resolveHome()
+export const APP_ROOT = resolveAppRoot(process.env, process.cwd())
+const HOME_DIR = resolveHome(process.env, process.cwd())
 
 /**
  * 只有一套模型：主控与 worker 都跑在 opencode 上，模型是 opencode 的 provider/model。
@@ -41,26 +42,17 @@ export function asPermission(value: unknown): EnginePermission | null {
   return PERMISSIONS.includes(value as EnginePermission) ? (value as EnginePermission) : null
 }
 
-function readVersion(): string {
-  try {
-    const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version?: string }
-    return pkg.version ?? '0.1.0'
-  } catch {
-    return '0.1.0'
-  }
-}
-
 function ensureDir(dir: string): string {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   return dir
 }
 
 export const config: AppConfig = {
-  version: readVersion(),
+  version: readPackageVersion(APP_ROOT),
   port: Number(process.env.TELOS_PORT ?? 8787),
   host: process.env.TELOS_HOST ?? '127.0.0.1',
   home: ensureDir(HOME_DIR),
-  workspace: ensureDir(resolve(process.env.TELOS_WORKSPACE ?? process.cwd())),
+  workspace: ensureDir(resolveWorkspace(process.env, process.cwd())),
   opencodeModel: process.env.TELOS_OPENCODE_MODEL ?? 'opencode/big-pickle',
   opencodeProxy: process.env.TELOS_OPENCODE_PROXY ?? '',
   opencodeBin: process.env.TELOS_OPENCODE_BIN ?? '',
@@ -76,8 +68,9 @@ export function dataFile(name: string): string {
 
 /** 首次运行时写一份可编辑的 .env，降低上手成本。 */
 export function ensureEnvFile(): void {
-  const file = join(process.cwd(), '.env')
+  const file = ENV_FILE
   if (existsSync(file)) return
+  mkdirSync(dirname(file), { recursive: true })
   const template = `# Telos 本地配置
 TELOS_PORT=8787
 

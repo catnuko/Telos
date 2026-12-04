@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { config } from './config'
+import { APP_ROOT, config } from './config'
 import { dispatcherTools } from './tools'
 
 /**
@@ -44,11 +44,11 @@ export interface StdioMcpServerSpec {
 
 /** 编译产物优先；用 tsx 跑源码时退回到 tsx 直接执行 .ts。 */
 function mcpEntry(): { command: string; args: string[] } {
-  const built = join(process.cwd(), 'dist', 'mcp-server.js')
+  const built = join(APP_ROOT, 'dist', 'mcp-server.js')
   if (existsSync(built)) return { command: process.execPath, args: [built] }
 
-  const tsx = join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs')
-  const source = join(process.cwd(), 'src', 'mcp', 'main.ts')
+  const tsx = join(APP_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs')
+  const source = join(APP_ROOT, 'src', 'mcp', 'main.ts')
   if (existsSync(tsx) && existsSync(source)) return { command: process.execPath, args: [tsx, source] }
 
   return { command: process.execPath, args: [built] }

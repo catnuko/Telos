@@ -9,7 +9,7 @@ import {
   type AcpRuntime,
   type AcpRuntimeEvent,
 } from 'acpx/runtime'
-import { config, dataFile } from './config'
+import { APP_ROOT, config, dataFile } from './config'
 import { MCP_SERVER_NAME, mcpServersForSession } from './mcp'
 import type { AgentToolEvent, StreamEvent } from './provider'
 
@@ -77,8 +77,9 @@ function agentEnv(): Record<string, string> {
 function localOpencodeBin(): string | null {
   const candidates = [
     config.opencodeBin,
-    join(process.cwd(), 'node_modules', 'opencode-ai', 'bin', 'opencode.exe'),
-    join(process.cwd(), 'node_modules', 'opencode-ai', 'bin', 'opencode'),
+    join(APP_ROOT, 'node_modules', 'opencode-ai', 'bin', 'opencode.exe'),
+    join(APP_ROOT, 'node_modules', 'opencode-ai', 'bin', 'opencode'),
+    join(config.home, '..', 'bin', process.platform === 'win32' ? 'opencode.exe' : 'opencode'),
   ].filter((v): v is string => Boolean(v && v.trim()))
 
   for (const candidate of candidates) {

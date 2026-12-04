@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { EngineModelsBody, EnginePermission, SettingsPatch, SettingsState } from '../../shared/protocol'
 import { api } from '../api'
+import { getDesktopApi } from '../desktop'
 import { useStore, type SettingsSection } from '../store'
 import { IconDownload, IconTerminal, IconX } from './Icons'
 
@@ -30,8 +31,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [draft, setDraft] = useState<SettingsPatch>({})
   const [models, setModels] = useState<EngineModelsBody | null>(null)
   const [note, setNote] = useState('')
-  const [busy, setBusy] = useState<'save' | 'probe' | 'install' | 'models' | null>(null)
+  const [busy, setBusy] = useState<'save' | 'probe' | 'install' | 'choose' | 'models' | null>(null)
   const [installLog, setInstallLog] = useState('')
+  const desktopApi = getDesktopApi()
 
   const load = async () => {
     try {
@@ -119,17 +121,45 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   const install = async () => {
     setBusy('install')
-    setNote('正在安装 opencode（首次要下平台包，可能要几分钟）…')
+    setNote(desktopApi ? '正在下载并安装 opencode…' : '正在安装 opencode（首次要下平台包，可能要几分钟）…')
     setInstallLog('')
     try {
-      const res = await api<{ ok: boolean; output: string; engine: { installed: boolean } }>(
-        '/api/settings/engine/install',
-        { method: 'POST' },
-      )
+      const res = desktopApi
+        ? await desktopApi.installOpencode()
+        : await api<{ ok: boolean; output: string; engine: { installed: boolean } }>(
+            '/api/settings/engine/install',
+            { method: 'POST' },
+          )
       setInstallLog(res.output)
-      setNote(res.ok && res.engine.installed ? 'opencode 已安装' : '安装没有完成，看下面的输出')
-      await load()
-      await loadModels()
+      if (res.ok) {
+        setNote('opencode 已安装')
+        await load()
+        await loadModels()
+      } else {
+        setNote('安装没有完成，看下面的输出')
+      }
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const choose = async () => {
+    if (!desktopApi) return
+    setBusy('choose')
+    setNote('请选择 opencode.exe…')
+    setInstallLog('')
+    try {
+      const res = await desktopApi.chooseOpencode()
+      setInstallLog(res.output)
+      if (res.ok) {
+        setNote('已选择 opencode')
+        await load()
+        await loadModels()
+      } else {
+        setNote(res.output)
+      }
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err))
     } finally {
@@ -197,6 +227,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       <IconDownload size={13} />
                       {busy === 'install' ? '安装中…' : state.engine.ready ? '重新安装' : '安装'}
                     </button>
+                    {desktopApi && (
+                      <button className="btn-ghost" onClick={choose} disabled={busy !== null}>
+                        {busy === 'choose' ? '选择中…' : '选择 exe'}
+                      </button>
+                    )}
                   </div>
                   {installLog && <pre className="card-log">{installLog}</pre>}
                 </div>
