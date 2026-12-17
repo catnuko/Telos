@@ -1,0 +1,413 @@
+--- a/src/freehand/runtime/agent.py
++++ b/src/freehand/runtime/agent.py
+@@ -57,6 +57,7 @@
+     from . import progress as _progress
+     from . import shellenv as _shellenv
+     from . import calltrace as _trace
++    from . import plugins as _plugins
+ except ImportError:                    # run as a script (container mode): its own directory holds the siblings
+     sys.path.insert(0, str(Path(__file__).resolve().parent))
+     import auth as _auth  # noqa: E402
+@@ -65,6 +66,7 @@
+     import progress as _progress  # noqa: E402
+     import shellenv as _shellenv  # noqa: E402
+     import calltrace as _trace  # noqa: E402
++    import plugins as _plugins  # noqa: E402
+ # Re-exported: the stream helpers live with the providers.
+ StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
+ iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
+@@ -758,10 +760,12 @@
+         except Exception:  # noqa: BLE001
+             self.user = "the current user"
+         self.provider: Any = _providers.get(None)
++        self.plugin_specs: list[dict[str, Any]] = []
++        self.plugin_handlers: dict[str, Callable[..., Any]] = {}
+ 
+     @property
+     def tools(self) -> list[dict[str, Any]]:
+-        return tool_specs(self.user)
++        return tool_specs(self.user) + list(self.plugin_specs)
+ 
+     # ---- files -------------------------------------------------------------------------------------------------- #
+     def log(self, msg: str) -> None:
+@@ -1617,6 +1621,10 @@
+             previous.close()
+         self.provider = _providers.get(self.cfg.get("provider"))
+         self.load_prompt()
++        plugin_root = _auth.home() / "plugins"
++        self.plugin_specs, self.plugin_handlers, plugin_errors = _plugins.load(plugin_root)
++        for error in plugin_errors:
++            self.log(f"plugin not loaded: {error}")
+         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
+         if resumed:
+             self.repair_tool_pairs()
+@@ -1834,6 +1842,18 @@
+                     try:
+                         if name == "bash":
+                             result = self.tool_bash(args, k)
++                        elif name in self.plugin_handlers:
++                            tool = next((spec for spec in self.plugin_specs if spec.get("name") == name), {})
++                            problem = _plugins.validate_arguments(tool.get("parameters", {}), args)
++                            if problem:
++                                result = f"{name}: {problem}"
++                            else:
++                                try:
++                                    value = self.plugin_handlers[name](name, args)
++                                    result = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
++                                except Exception as exc:  # noqa: BLE001 -- extension failures must not stop the core loop
++                                    self.log(f"plugin tool {name} failed ({exc.__class__.__name__})")
++                                    result = f"{name}: plugin failed ({exc.__class__.__name__}); no output returned"
+                         else:
+                             result = f"unknown tool {name}"
+                     except Cancelled:
+--- /dev/null
++++ b/src/freehand/runtime/plugins.py
+@@ -0,0 +1,142 @@
++"""Opt-in tool plugins for the Freehand runtime. Python 3.9+, standard library only."""
++from __future__ import annotations
++
++import importlib.util
++import json
++import re
++import sys
++from pathlib import Path
++from typing import Any, Callable
++
++API_VERSION = 1
++PLUGIN_ID = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
++TOOL_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
++
++
++def _read_json(path: Path) -> Any:
++    try:
++        return json.loads(path.read_text(encoding="utf-8"))
++    except (OSError, ValueError):
++        return None
++
++
++def _tool_error(plugin_id: str, tool: Any) -> str | None:
++    if not isinstance(tool, dict) or tool.get("type") != "function":
++        return f"{plugin_id}: each tool must be a function schema"
++    name = tool.get("name")
++    if not isinstance(name, str) or not TOOL_NAME.fullmatch(name) or not name.startswith(plugin_id + "__"):
++        return f"{plugin_id}: tool names must be valid and start with {plugin_id}__"
++    if not isinstance(tool.get("description"), str) or not tool["description"].strip():
++        return f"{plugin_id}: {name} needs a description"
++    schema = tool.get("parameters")
++    if not isinstance(schema, dict) or schema.get("type") != "object":
++        return f"{plugin_id}: {name} parameters must be an object schema"
++    properties = schema.get("properties", {})
++    required = schema.get("required", [])
++    if not isinstance(properties, dict) or not isinstance(required, list) or not all(
++            isinstance(k, str) and k in properties for k in required):
++        return f"{plugin_id}: {name} has an invalid properties or required list"
++    if schema.get("additionalProperties") is not False:
++        return f"{plugin_id}: {name} must set additionalProperties to false"
++    try:
++        json.dumps(tool, allow_nan=False)
++    except (TypeError, ValueError):
++        return f"{plugin_id}: {name} schema must contain only JSON values"
++    return None
++
++
++def _load_one(root: Path, plugin_id: str) -> tuple[list[dict[str, Any]], dict[str, Callable[..., Any]]]:
++    if not PLUGIN_ID.fullmatch(plugin_id) or "__" in plugin_id:
++        raise ValueError("invalid plugin id")
++    plugin_dir = (root / plugin_id).resolve()
++    if plugin_dir.parent != root.resolve() or not plugin_dir.is_dir():
++        raise ValueError("plugin directory must be a direct child of the plugins directory")
++    manifest = _read_json(plugin_dir / "plugin.json")
++    if not isinstance(manifest, dict) or manifest.get("id") != plugin_id:
++        raise ValueError("plugin.json is missing or its id does not match the directory")
++    version = manifest.get("api_version")
++    if isinstance(version, bool) or version != API_VERSION:
++        raise ValueError(f"plugin API version {version!r} is not supported (expected {API_VERSION})")
++    entry = (plugin_dir / "plugin.py").resolve()
++    if entry.parent != plugin_dir or not entry.is_file():
++        raise ValueError("plugin.py must be a regular file in the plugin directory")
++    module_name = "freehand_plugin_" + plugin_id.replace("-", "_")
++    spec = importlib.util.spec_from_file_location(module_name, str(entry))
++    if spec is None or spec.loader is None:
++        raise ValueError("plugin.py could not be loaded")
++    module = importlib.util.module_from_spec(spec)
++    sys.modules[module_name] = module
++    try:
++        spec.loader.exec_module(module)
++    except Exception:
++        sys.modules.pop(module_name, None)
++        raise
++    tools = getattr(module, "TOOLS", None)
++    run = getattr(module, "run", None)
++    if not isinstance(tools, list) or not tools or not callable(run):
++        raise ValueError("plugin.py must define a non-empty TOOLS list and run(name, arguments)")
++    handlers: dict[str, Callable[..., Any]] = {}
++    for tool in tools:
++        error = _tool_error(plugin_id, tool)
++        if error:
++            raise ValueError(error)
++        name = tool["name"]
++        if name in handlers:
++            raise ValueError(f"duplicate tool name {name!r}")
++        handlers[name] = run
++    return tools, handlers
++
++
++def load(root: Path) -> tuple[list[dict[str, Any]], dict[str, Callable[..., Any]], list[str]]:
++    """Load only explicitly enabled plugins. Errors disable that plugin without stopping Freehand."""
++    config = _read_json(root / "enabled.json")
++    if config is None:
++        return [], {}, []
++    version = config.get("api_version") if isinstance(config, dict) else None
++    if isinstance(version, bool) or version != API_VERSION:
++        return [], {}, ["enabled.json has an unsupported or invalid API version"]
++    enabled = config.get("enabled")
++    if not isinstance(enabled, list) or any(not isinstance(item, str) for item in enabled):
++        return [], {}, ["enabled.json must contain an enabled list of plugin ids"]
++    if len(set(enabled)) != len(enabled):
++        return [], {}, ["enabled.json contains duplicate plugin ids"]
++    specs: list[dict[str, Any]] = []
++    handlers: dict[str, Callable[..., Any]] = {}
++    errors: list[str] = []
++    for plugin_id in enabled:
++        try:
++            plugin_specs, plugin_handlers = _load_one(root, plugin_id)
++            collisions = set(handlers).intersection(plugin_handlers)
++            if collisions:
++                raise ValueError("tool name collision: " + ", ".join(sorted(collisions)))
++            specs.extend(plugin_specs)
++            handlers.update(plugin_handlers)
++        except Exception as exc:  # a broken optional plugin must not prevent the core from starting
++            errors.append(f"{plugin_id}: {exc.__class__.__name__}: {exc}")
++    return specs, handlers, errors
++
++
++def validate_arguments(schema: dict[str, Any], args: Any) -> str | None:
++    """Validate the object-schema subset plugins are allowed to declare before executing their code."""
++    if not isinstance(args, dict):
++        return "arguments must be a JSON object; nothing was run"
++    properties = schema.get("properties", {})
++    for key in schema.get("required", []):
++        if key not in args:
++            return f"missing required argument {key!r}; nothing was run"
++    if schema.get("additionalProperties") is False:
++        extra = set(args).difference(properties)
++        if extra:
++            return f"unknown argument(s): {', '.join(sorted(extra))}; nothing was run"
++    types = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "object": dict, "array": list}
++    for key, value in args.items():
++        prop = properties.get(key)
++        if not isinstance(prop, dict):
++            continue
++        expected = types.get(prop.get("type"))
++        if expected and (not isinstance(value, expected) or (prop.get("type") in ("integer", "number") and
++                                                              isinstance(value, bool))):
++            return f"argument {key!r} must be {prop['type']}; nothing was run"
++        if "enum" in prop and value not in prop["enum"]:
++            return f"argument {key!r} is not an allowed value; nothing was run"
++    return None
+--- /dev/null
++++ b/tests/test_plugins.py
+@@ -0,0 +1,140 @@
++from __future__ import annotations
++
++import json
++from pathlib import Path
++
++from freehand.runtime import plugins
++from fakes import FakeResponses, make_session, say, run_runner
++
++
++TOOL = {
++    "type": "function",
++    "name": "greeting__hello",
++    "description": "Return a greeting for a name.",
++    "parameters": {
++        "type": "object",
++        "properties": {"name": {"type": "string"}},
++        "required": ["name"],
++        "additionalProperties": False,
++    },
++}
++
++
++def install_plugin(root: Path, plugin_id: str = "greeting") -> Path:
++    plugin = root / plugin_id
++    plugin.mkdir(parents=True)
++    (plugin / "plugin.json").write_text(json.dumps({"id": plugin_id, "api_version": 1}), encoding="utf-8")
++    (plugin / "plugin.py").write_text(
++        "TOOLS = " + repr([TOOL]) + "\n"
++        "def run(name, arguments):\n"
++        "    return 'Hello, ' + arguments['name']\n",
++        encoding="utf-8",
++    )
++    return plugin
++
++
++def test_no_plugin_directory_keeps_core_unmodified(tmp_path):
++    assert plugins.load(tmp_path) == ([], {}, [])
++
++
++def test_only_explicitly_enabled_plugins_are_loaded(tmp_path):
++    install_plugin(tmp_path)
++    specs, handlers, errors = plugins.load(tmp_path)
++    assert specs == []
++    assert handlers == {}
++    assert errors == []
++
++
++def test_enabled_manifest_rejects_boolean_api_version(tmp_path):
++    install_plugin(tmp_path)
++    (tmp_path / "enabled.json").write_text(json.dumps({"api_version": True, "enabled": ["greeting"]}))
++
++    specs, handlers, errors = plugins.load(tmp_path)
++
++    assert specs == []
++    assert handlers == {}
++    assert errors == ["enabled.json has an unsupported or invalid API version"]
++
++
++def test_valid_plugin_loads_declared_tools_and_callable(tmp_path):
++    install_plugin(tmp_path)
++    (tmp_path / "enabled.json").write_text(json.dumps({"api_version": 1, "enabled": ["greeting"]}))
++
++    specs, handlers, errors = plugins.load(tmp_path)
++
++    assert [spec["name"] for spec in specs] == ["greeting__hello"]
++    assert handlers["greeting__hello"]("greeting__hello", {"name": "Ada"}) == "Hello, Ada"
++    assert errors == []
++
++
++def test_incompatible_plugin_isolated_from_core(tmp_path):
++    plugin = install_plugin(tmp_path)
++    (plugin / "plugin.json").write_text(json.dumps({"id": "greeting", "api_version": 99}))
++    (tmp_path / "enabled.json").write_text(json.dumps({"api_version": 1, "enabled": ["greeting"]}))
++
++    specs, handlers, errors = plugins.load(tmp_path)
++
++    assert specs == []
++    assert handlers == {}
++    assert "not supported" in errors[0]
++
++
++def test_plugin_schema_rejects_extra_and_wrong_type_arguments(tmp_path):
++    assert plugins.validate_arguments(TOOL["parameters"], {"name": "Ada", "extra": True})
++    assert plugins.validate_arguments(TOOL["parameters"], {"name": 7})
++    assert plugins.validate_arguments(TOOL["parameters"], {})
++    assert plugins.validate_arguments(TOOL["parameters"], {"name": "Ada"}) is None
++
++
++def test_plugin_exception_does_not_leak_details_or_stop_turn(tmp_path, monkeypatch):
++    freehand_home = tmp_path / "freehand-home"
++    plugin_root = freehand_home / "plugins"
++    plugin = install_plugin(plugin_root)
++    (plugin / "plugin.py").write_text(
++        "TOOLS = " + repr([TOOL]) + "\n"
++        "def run(name, arguments):\n"
++        "    raise RuntimeError('private-detail')\n",
++        encoding="utf-8",
++    )
++    (plugin_root / "enabled.json").write_text(json.dumps({"api_version": 1, "enabled": ["greeting"]}))
++    monkeypatch.setenv("FREEHAND_HOME", str(freehand_home))
++    tool_call = {"type": "function_call", "id": "fc_greeting_1", "call_id": "call_greeting_1",
++                 "name": "greeting__hello", "arguments": json.dumps({"name": "Ada"})}
++    server = FakeResponses([[tool_call], [say("I reported the plugin error")]])
++    try:
++        session = make_session(tmp_path, server.url + "/v1")
++        result = run_runner(session)
++    finally:
++        server.close()
++
++    transcript = json.loads((session / "transcript.json").read_text())
++    output = " ".join(item.get("output", "") for item in transcript["items"])
++    assert result.returncode == 0, result.stderr
++    assert "RuntimeError" in output
++    assert "private-detail" not in output
++    assert "private-detail" not in (session / "log" / "harness.log").read_text()
++
++
++def test_plugin_tool_is_in_model_request_and_executes(tmp_path, monkeypatch):
++    freehand_home = tmp_path / "freehand-home"
++    plugin_root = freehand_home / "plugins"
++    install_plugin(plugin_root)
++    (plugin_root / "enabled.json").write_text(json.dumps({"api_version": 1, "enabled": ["greeting"]}))
++    monkeypatch.setenv("FREEHAND_HOME", str(freehand_home))
++    tool_call = {"type": "function_call", "id": "fc_greeting_1", "call_id": "call_greeting_1",
++                 "name": "greeting__hello", "arguments": json.dumps({"name": "Ada"})}
++    server = FakeResponses([
++        [tool_call],
++        [say("Hello, Ada")],
++    ])
++    try:
++        session = make_session(tmp_path, server.url + "/v1")
++        result = run_runner(session)
++    finally:
++        server.close()
++
++    assert result.returncode == 0, result.stderr
++    assert [tool["name"] for tool in server.requests[0]["tools"]] == ["bash", "greeting__hello"]
++    transcript = json.loads((session / "transcript.json").read_text())
++    assert any(item.get("type") == "function_call_output" and "Hello, Ada" in item.get("output", "")
++               for item in transcript["items"])
+--- /dev/null
++++ b/docs/plugins.md
+@@ -0,0 +1,31 @@
++# Tool plugins
++
++Freehand stays small by default: the model receives only the built-in `bash` tool. Plugins are local, opt-in Python code;
++there is no marketplace, automatic download, or plugin discovery outside the configured Freehand home directory.
++
++## Enable a plugin
++
++Copy a plugin directory such as `examples/plugins/greeting` into `~/.freehand/plugins/greeting`, then create
++`~/.freehand/plugins/enabled.json`:
++
++```json
++{
++  "api_version": 1,
++  "enabled": ["greeting"]
++}
++```
++
++Restart the session. To disable it, remove its id from `enabled` and start a new session. The default when that file is
++missing is no plugins, so the model tool list remains exactly `bash`.
++
++Each plugin directory contains `plugin.json` with a matching `id` and `api_version: 1`, and a `plugin.py` module that
++exports a non-empty `TOOLS` list plus `run(name, arguments)`. Tool names must be prefixed with `<plugin-id>__`, and
++schemas must be object schemas with `additionalProperties: false`. See `examples/plugins/greeting` for a complete
++minimal plugin.
++
++## Trust boundary
++
++A Python plugin runs in the Freehand process with the same operating-system permissions as Freehand. It is not sandboxed:
++it can read files, start processes, and use the network. Only enable code you trust. A broken or incompatible plugin is
++reported in the local session log and skipped; the core bash tool remains available. Plugin API version 1 is intentionally
++small and changes only with an explicit compatibility decision.
+--- /dev/null
++++ b/examples/plugins/greeting/plugin.json
+@@ -0,0 +1,4 @@
++{
++  "id": "greeting",
++  "api_version": 1
++}
+--- /dev/null
++++ b/examples/plugins/greeting/plugin.py
+@@ -0,0 +1,19 @@
++TOOLS = [
++    {
++        "type": "function",
++        "name": "greeting__hello",
++        "description": "Return a greeting for a name.",
++        "parameters": {
++            "type": "object",
++            "properties": {"name": {"type": "string"}},
++            "required": ["name"],
++            "additionalProperties": False,
++        },
++    },
++]
++
++
++def run(name, arguments):
++    if name == "greeting__hello":
++        return "Hello, " + arguments["name"]
++    raise ValueError("unknown greeting tool")

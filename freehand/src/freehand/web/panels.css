@@ -1,6 +1,11 @@
 /* The header's project controls, the side panel's tabs and the terminal drawer (panels.js). */
 .head-tools > .icon { width: 30px; height: 30px; flex: none; }
 .head-tools > .icon .i { width: 20px; height: 20px; }
+/* a finger is wider than a cursor: on a touch screen the header's controls grow to be hit without aiming */
+@media (hover: none), (pointer: coarse) {
+  .head-tools > .icon { width: 40px; height: 40px; }
+  .head-tools > .icon .i { width: 24px; height: 24px; }
+}
 .head-tools > .icon[aria-pressed="true"], .head-tools > .icon.open { color: var(--ink); background: var(--press); }
 .head-tools > .icon:disabled { opacity: .4; cursor: default; background: none; }
 .workspace-overview { width: 280px; }

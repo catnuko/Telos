@@ -86,6 +86,11 @@
 .draft-storage-status[hidden] { display: none; }
 :root { --user-font-size: 14px; }
 #input, #log .say, #log .user { font-size: var(--user-font-size); }
+/* a phone zooms the page in when a field is smaller than 16px, so a finger gets at least that */
+@media (pointer: coarse) {
+  #input, #log .say, #log .user { font-size: max(var(--user-font-size), 16px); }
+  #composer.shell #input { font-size: max(13px, 16px); }
+}
 :root[data-font="mono"] #input, :root[data-font="mono"] #log .say { font-family: ui-monospace, monospace; }
 :root[data-font="serif"] #input, :root[data-font="serif"] #log .say { font-family: Georgia, "Songti SC", serif; }
 :root[data-density="compact"] #sessions .row { padding-top: 3px; padding-bottom: 3px; }

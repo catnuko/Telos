@@ -115,6 +115,16 @@ pnpm package:win   # 生成 Windows x64 NSIS 安装包和便携版 ZIP
 - 打包版不要求用户安装 Node.js 或 pnpm。
 - opencode 不内置；在桌面端设置页可下载 Windows 版，或选择已有的 `opencode.exe`。
 
+## Freehand 上游与插件
+
+`freehand/` 是独立的 Microsoft FreeHand 上游快照，不与 Telos 的 TypeScript daemon 共用运行时。Freehand 核心默认只向模型提供上游的 `bash` 工具；额外工具通过本地显式启用的 Python 插件扩展，不自动下载。
+
+- 上游提交和归档校验值固定在 `freehand-upstream.lock.json`。
+- Telos 对 Freehand 的插件适配作为 `patches/freehand/` 中可审阅的补丁系列维护，不再散落修改上游快照。
+- `python3 scripts/freehand_sync.py --check` 验证锁定基线、补丁重放及工作区一致性。
+- `python3 scripts/freehand_sync.py --prepare <commit-sha>` 在临时目录预演上游更新，不覆盖当前工作区。
+- 插件只在 `~/.freehand/plugins/enabled.json` 明确列出时加载；插件与 Freehand 运行在同一权限边界，不是沙箱。详见 [`freehand/docs/plugins.md`](freehand/docs/plugins.md)。
+
 第二个终端（证明「一个 daemon，多种终端」）：
 
 ```bash

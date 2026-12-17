@@ -6345,6 +6345,34 @@ window.addEventListener("hashchange", () => {
   else if (!id && view.session) clearSession();
 });
 
+/* ---- the on-screen keyboard (a phone): the composer stays above it ----
+   The keyboard covers the bottom of the page, so the room it takes is given back to the page as padding. */
+const keyboard = {
+  inset: 0,
+  set(value) {
+    const next = Math.max(0, Math.round(Number(value) || 0));
+    if (next === this.inset) return next;
+    this.inset = next;
+    document.documentElement.style.setProperty("--kb-inset", `${next}px`);
+    if (next > 0) {                                   // what was being read stays in sight
+      const log = $("log");
+      if (log && log.scrollHeight - log.scrollTop - log.clientHeight < 80) log.scrollTop = log.scrollHeight;
+    }
+    return next;
+  },
+  measure() {
+    const viewport = window.visualViewport;
+    if (!viewport || Math.abs((viewport.scale || 1) - 1) > 0.01) return this.set(0);
+    const covered = Math.round(window.innerHeight - viewport.height - viewport.offsetTop);
+    return this.set(covered > 80 ? covered : 0);        // only a keyboard covers that much
+  },
+};
+window.freehandKeyboard = keyboard;
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", () => keyboard.measure());
+  window.visualViewport.addEventListener("scroll", () => keyboard.measure());
+}
+
 (async function start() {
   const initialLoad = sessionLoad;
   const wanted = location.hash.slice(1) || recall("freehand.lastSession", "");             // read now: a first message sent meanwhile sets the hash too

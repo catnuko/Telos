@@ -57,6 +57,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import progress as _progress
     from . import shellenv as _shellenv
     from . import calltrace as _trace
+    from . import plugins as _plugins
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
@@ -65,6 +66,7 @@ except ImportError:                    # run as a script (container mode): its o
     import progress as _progress  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
+    import plugins as _plugins  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
@@ -758,10 +760,12 @@ class Agent:
         except Exception:  # noqa: BLE001
             self.user = "the current user"
         self.provider: Any = _providers.get(None)
+        self.plugin_specs: list[dict[str, Any]] = []
+        self.plugin_handlers: dict[str, Callable[..., Any]] = {}
 
     @property
     def tools(self) -> list[dict[str, Any]]:
-        return tool_specs(self.user)
+        return tool_specs(self.user) + list(self.plugin_specs)
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -1617,6 +1621,10 @@ class Agent:
             previous.close()
         self.provider = _providers.get(self.cfg.get("provider"))
         self.load_prompt()
+        plugin_root = _auth.home() / "plugins"
+        self.plugin_specs, self.plugin_handlers, plugin_errors = _plugins.load(plugin_root)
+        for error in plugin_errors:
+            self.log(f"plugin not loaded: {error}")
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
         if resumed:
             self.repair_tool_pairs()
@@ -1834,6 +1842,18 @@ class Agent:
                     try:
                         if name == "bash":
                             result = self.tool_bash(args, k)
+                        elif name in self.plugin_handlers:
+                            tool = next((spec for spec in self.plugin_specs if spec.get("name") == name), {})
+                            problem = _plugins.validate_arguments(tool.get("parameters", {}), args)
+                            if problem:
+                                result = f"{name}: {problem}"
+                            else:
+                                try:
+                                    value = self.plugin_handlers[name](name, args)
+                                    result = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+                                except Exception as exc:  # noqa: BLE001 -- extension failures must not stop the core loop
+                                    self.log(f"plugin tool {name} failed ({exc.__class__.__name__})")
+                                    result = f"{name}: plugin failed ({exc.__class__.__name__}); no output returned"
                         else:
                             result = f"unknown tool {name}"
                     except Cancelled:
