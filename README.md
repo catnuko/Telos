@@ -204,3 +204,9 @@ docs/evolution.md         分层记忆与自我进化
 - 资源是「执行者画像」的注册表，还没有接外部 MCP / 远程设备。
 
 这些都在 `docs/design.md` 的路线图里，按优先级排列。
+
+## 许可证
+
+Telos 自身的代码采用 [Apache License 2.0](LICENSE)。
+
+`freehand/` 目录是 [Microsoft FreeHand](https://github.com/microsoft/FreeHand) 的上游快照，**不适用**上述 Apache 许可证，而是沿用它自己的 MIT 许可证（见 [`freehand/LICENSE`](freehand/LICENSE)）。Telos 对该快照的改动以可审阅的补丁序列维护在 `patches/freehand/`，这些改动属于 Telos，适用 Apache 2.0。完整说明见 [NOTICE](NOTICE)。
