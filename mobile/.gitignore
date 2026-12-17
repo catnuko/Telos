@@ -1,0 +1,5 @@
+ios/FreehandMobile.xcodeproj/
+ios/build/
+android/.gradle/
+android/build/
+android/app/build/

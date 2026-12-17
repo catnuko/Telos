@@ -125,6 +125,15 @@ pnpm package:win   # 生成 Windows x64 NSIS 安装包和便携版 ZIP
 - `python3 scripts/freehand_sync.py --prepare <commit-sha>` 在临时目录预演上游更新，不覆盖当前工作区。
 - 插件只在 `~/.freehand/plugins/enabled.json` 明确列出时加载；插件与 Freehand 运行在同一权限边界，不是沙箱。详见 [`freehand/docs/plugins.md`](freehand/docs/plugins.md)。
 
+## 移动端模拟器
+
+`mobile/` 提供复用 Freehand 原生 Web 界面的 iOS / Android 外壳，不复制 agent 执行内核。先在本机运行 `uv run freehand web --port 8765 --no-open`，再把输出的完整本机 URL（含访问 token）填入 app。当前只支持连接回环地址，面向 iOS / Android 模拟器，不开放 Freehand 服务到局域网。
+
+- iOS：`cd mobile/ios && ./build-install.sh`，生成模拟器 app 并安装启动到已启动的模拟器。
+- Android：需 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0；配置 `JAVA_HOME` / `ANDROID_HOME` 后执行 `cd mobile/android && ./build.sh`。
+- Android emulator 需运行 `adb reverse tcp:8765 tcp:8765` 将本机端口转发到宿主服务。详见 [`mobile/README.md`](mobile/README.md)。
+- 界面适配手机：安全区（刘海/home 条）、软键盘不遮挡输入框、触控热区 ≥ 40px、触屏字号 ≥ 16px，均由 `patches/freehand/0002-mobile-ui-adaptation.patch` 与两端外壳共同保证，并有浏览器回归测试 `freehand/tests/test_web_mobile.py`。
+
 第二个终端（证明「一个 daemon，多种终端」）：
 
 ```bash
