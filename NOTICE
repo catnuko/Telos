@@ -1,0 +1,13 @@
+Telos
+Copyright 2026 catnuko
+
+This product includes software developed at Telos and is licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+---
+
+Third-party components
+=======================
+
+Runtime dependencies installed separately from npm are governed by their own
+licenses.

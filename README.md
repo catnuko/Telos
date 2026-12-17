@@ -208,3 +208,7 @@ docs/evolution.md         分层记忆与自我进化
 - 资源是「执行者画像」的注册表，还没有接外部 MCP / 远程设备。
 
 这些都在 `docs/design.md` 的路线图里，按优先级排列。
+
+## 许可证
+
+Telos 自身的代码采用 [Apache License 2.0](LICENSE)，包含明确的专利授权条款。运行时依赖从 npm 单独安装，各自适用其自身许可证。完整说明见 [NOTICE](NOTICE)。
