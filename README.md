@@ -36,12 +36,12 @@ Telos 把「聊天入口 / 任务 / 资源」三件事收进一个可以被程�
 
 ## 快速开始
 
-需要 Node.js ≥ 22。
+需要 Node.js ≥ 22 和 pnpm。
 
 ```bash
-npm install
+pnpm install
 cp .env.example .env      # Windows: copy .env.example .env
-npm run dev               # 守护进程 :8787 + 前端 :5173
+pnpm dev                  # 守护进程 :8787 + 前端 :5173
 ```
 
 打开 <http://127.0.0.1:5173>。
@@ -92,8 +92,8 @@ dist/mcp-server.js  ──HTTP + 一次性 token──▶  daemon /internal/mcp/
 生产模式：
 
 ```bash
-npm run build     # 前端 -> dist/web，守护进程 -> dist/daemon.js
-npm start         # http://127.0.0.1:8787
+pnpm build     # 前端 -> dist/web，守护进程 -> dist/daemon.js
+pnpm start     # http://127.0.0.1:8787
 ```
 
 ## Windows 桌面端
@@ -137,9 +137,9 @@ pnpm package:win   # 生成 Windows x64 NSIS 安装包和便携版 ZIP
 第二个终端（证明「一个 daemon，多种终端」）：
 
 ```bash
-npm run cli -- send "看一下工作区里有什么"
-npm run cli -- tasks
-npm run cli -- status
+pnpm cli -- send "看一下工作区里有什么"
+pnpm cli -- tasks
+pnpm cli -- status
 ```
 
 ## 界面
