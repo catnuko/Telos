@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import type {
   BudgetPreset,
+  CostTier,
+  ExternalServerInput,
+  ExternalServerProbeResult,
+  McpToolSummary,
   ModelEndpointInput,
   ModelProtocol,
   ModelTestResult,
@@ -15,6 +19,7 @@ type Section = SettingsSection
 
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
   { id: 'models', label: '模型资源池', hint: 'OpenAI / Anthropic' },
+  { id: 'external', label: '外部服务与设备', hint: 'MCP / 远程电脑' },
   { id: 'workspace', label: '预算与审批', hint: '资源分配护栏' },
   { id: 'about', label: '关于与视图', hint: '模式与路径' },
 ]
@@ -79,6 +84,14 @@ interface DraftModel extends ModelEndpointInput {
   apiKeyMask?: string
 }
 
+interface DraftExternal extends ExternalServerInput {
+  keyId: string
+  hasSavedToken?: boolean
+  tokenMask?: string
+  tools?: McpToolSummary[]
+  lastError?: string | null
+}
+
 function emptyDraft(protocol: ModelProtocol = 'openai'): DraftModel {
   return {
     keyId: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -94,10 +107,29 @@ function emptyDraft(protocol: ModelProtocol = 'openai'): DraftModel {
   }
 }
 
+function emptyExternal(kind: 'mcp' | 'device'): DraftExternal {
+  return {
+    keyId: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    kind,
+    name: kind === 'device' ? '远程电脑（MCP 网关）' : '外部 MCP 服务',
+    description: kind === 'device' ? '连接另一台电脑的本地文件系统与终端命令' : '提供外部工具与数据查询能力',
+    url: '',
+    bearerToken: '',
+    costTier: 'low',
+    needsApproval: true,
+    enabled: true,
+    hasSavedToken: false,
+    tokenMask: '',
+    tools: [],
+    lastError: null,
+  }
+}
+
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<SettingsState | null>(null)
   const [section, setSection] = useState<Section>(useStore.getState().settingsSection)
   const [models, setModels] = useState<DraftModel[]>([])
+  const [externalServers, setExternalServers] = useState<DraftExternal[]>([])
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null)
   const [budgetPreset, setBudgetPreset] = useState<BudgetPreset>('balanced')
   const [approval, setApproval] = useState<'ask' | 'auto'>('ask')
@@ -131,6 +163,24 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       setDirty(false)
     }
     setModels(mapped)
+    setExternalServers(
+      (next.externalServers ?? []).map((s) => ({
+        keyId: s.id,
+        id: s.id,
+        kind: s.kind,
+        name: s.name,
+        description: s.description,
+        url: s.url,
+        bearerToken: '',
+        costTier: s.costTier,
+        needsApproval: s.needsApproval,
+        enabled: s.enabled,
+        hasSavedToken: s.hasToken,
+        tokenMask: s.tokenMask,
+        tools: s.tools ?? [],
+        lastError: s.lastError,
+      })),
+    )
     setDefaultModelId(next.defaultModelId)
     setBudgetPreset(next.budgetPreset)
     setApproval(next.approval)
@@ -188,6 +238,21 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     setDirty(true)
   }
 
+  const updateExternal = (keyId: string, patch: Partial<DraftExternal>) => {
+    setExternalServers((prev) => prev.map((s) => (s.keyId === keyId ? { ...s, ...patch } : s)))
+    setDirty(true)
+  }
+
+  const addExternal = (kind: 'mcp' | 'device') => {
+    setExternalServers((prev) => [...prev, emptyExternal(kind)])
+    setDirty(true)
+  }
+
+  const removeExternal = (keyId: string) => {
+    setExternalServers((prev) => prev.filter((s) => s.keyId !== keyId))
+    setDirty(true)
+  }
+
   const testEndpoint = async (item: DraftModel) => {
     setBusy(`test:${item.keyId}`)
     setNote(`正在测试 ${item.name}…`)
@@ -202,13 +267,40 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           model: item.model,
         }),
       })
-      if (res.ok) {
-        setNote(`连接成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`)
-      } else {
-        setNote(`测试失败：${res.error ?? '未知错误'}`)
-      }
+      if (res.ok) setNote(`连接成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`)
+      else setNote(`测试失败：${res.error ?? '未知错误'}`)
     } catch (err) {
       setNote(`测试失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const probeExternal = async (item: DraftExternal) => {
+    setBusy(`probe:${item.keyId}`)
+    setNote(`正在探测 ${item.name}…`)
+    try {
+      const res = await api<ExternalServerProbeResult>('/api/settings/external/probe', {
+        method: 'POST',
+        body: JSON.stringify({
+          serverId: item.id,
+          url: item.url,
+          bearerToken: item.bearerToken?.trim() ? item.bearerToken.trim() : undefined,
+        }),
+      })
+      if (res.ok) {
+        setExternalServers((prev) =>
+          prev.map((s) => (s.keyId === item.keyId ? { ...s, tools: res.tools, lastError: null } : s)),
+        )
+        setNote(`探测成功（${res.latencyMs}ms）：发现 ${res.tools.length} 个可用工具`)
+      } else {
+        setExternalServers((prev) =>
+          prev.map((s) => (s.keyId === item.keyId ? { ...s, lastError: res.error ?? '探测失败' } : s)),
+        )
+        setNote(`探测失败：${res.error ?? '未知错误'}`)
+      }
+    } catch (err) {
+      setNote(`探测失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setBusy(null)
     }
@@ -228,10 +320,22 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         tier: m.tier,
         enabled: m.enabled ?? true,
       }))
+      const payloadExternal: ExternalServerInput[] = externalServers.map((s) => ({
+        ...(s.id ? { id: s.id } : {}),
+        kind: s.kind,
+        name: s.name,
+        description: s.description,
+        url: s.url,
+        ...(s.bearerToken?.trim() ? { bearerToken: s.bearerToken.trim() } : s.id ? {} : { bearerToken: '' }),
+        costTier: s.costTier ?? 'low',
+        needsApproval: s.needsApproval ?? true,
+        enabled: s.enabled ?? true,
+      }))
       const next = await api<SettingsState>('/api/settings', {
         method: 'POST',
         body: JSON.stringify({
           models: payloadModels,
+          externalServers: payloadExternal,
           defaultModelId,
           budgetPreset,
           approval,
@@ -306,12 +410,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 <div className="quick-templates">
                   <span className="quick-label">快捷添加：</span>
                   {QUICK_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.label}
-                      className="chip"
-                      onClick={() => applyTemplate(tpl)}
-                      disabled={busy !== null}
-                    >
+                    <button key={tpl.label} className="chip" onClick={() => applyTemplate(tpl)} disabled={busy !== null}>
                       + {tpl.label}
                     </button>
                   ))}
@@ -429,11 +528,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     </div>
 
                     <div className="card-actions" style={{ marginTop: 10 }}>
-                      <button
-                        className="btn-ghost"
-                        onClick={() => void testEndpoint(item)}
-                        disabled={busy !== null}
-                      >
+                      <button className="btn-ghost" onClick={() => void testEndpoint(item)} disabled={busy !== null}>
                         {busy === `test:${item.keyId}` ? '测试中…' : '测试连接'}
                       </button>
                       {item.id && defaultModelId !== item.id && (
@@ -455,12 +550,146 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       >
                         {item.enabled === false ? '已停用（点击启用）' : '已启用'}
                       </button>
+                      <button className="btn-ghost" onClick={() => removeModel(item.keyId)} disabled={busy !== null}>
+                        <IconTrash size={13} /> 删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+
+            {state && section === 'external' && (
+              <>
+                <p className="pane-lead">
+                  通过标准 Streamable HTTP MCP 接入任意外部服务或另一台电脑（例如你的公司电脑 / 家中主机），接入后自动进入统一资源池由主控统一调度。
+                </p>
+
+                <div className="card" style={{ marginBottom: 14 }}>
+                  <div className="card-head">
+                    <span className="card-title">内置无头浏览器（自动探测）</span>
+                    <span className={`badge ${state.browser?.available ? 'badge-ok' : 'badge-warn'}`}>
+                      {state.browser?.available ? '已就绪' : '未检测到 Chrome/Edge'}
+                    </span>
+                  </div>
+                  <div className="card-path mono">{state.browser?.path ?? '—'}</div>
+                </div>
+
+                <div className="card-actions" style={{ marginBottom: 12 }}>
+                  <button className="btn-primary" onClick={() => addExternal('device')} disabled={busy !== null}>
+                    <IconPlus size={13} /> 连接远程设备
+                  </button>
+                  <button className="btn-ghost" onClick={() => addExternal('mcp')} disabled={busy !== null}>
+                    <IconPlus size={13} /> 连接外部 MCP 服务
+                  </button>
+                </div>
+
+                {externalServers.length === 0 && (
+                  <div className="card">
+                    <p className="pane-lead muted" style={{ margin: 0 }}>
+                      还没有接入外部 MCP 服务或远程设备。点击上方按钮填入 Streamable HTTP MCP 地址（如 `https://.../mcp`），即可把远程电脑或外部工具纳入同一资源池。
+                    </p>
+                  </div>
+                )}
+
+                {externalServers.map((item) => (
+                  <div className="card" key={item.keyId} style={{ marginBottom: 12 }}>
+                    <div className="card-head">
+                      <span className="card-title">{item.name || '未命名服务'}</span>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <span className="badge">{item.kind === 'device' ? '远程设备' : 'MCP 服务'}</span>
+                        {item.tools && item.tools.length > 0 && (
+                          <span className="badge badge-ok">{item.tools.length} 个工具</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="field-row" style={{ marginTop: 10 }}>
+                      <label className="field">
+                        <span>名称</span>
+                        <input
+                          value={item.name}
+                          placeholder="例如：公司 Windows 电脑"
+                          onChange={(e) => updateExternal(item.keyId, { name: e.target.value })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>资源类型</span>
+                        <select
+                          value={item.kind}
+                          onChange={(e) => updateExternal(item.keyId, { kind: e.target.value as 'mcp' | 'device' })}
+                        >
+                          <option value="device">远程设备（device）</option>
+                          <option value="mcp">外部服务（mcp）</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <label className="field">
+                      <span>MCP 地址（Streamable HTTP URL）</span>
+                      <input
+                        className="mono"
+                        value={item.url}
+                        placeholder="https://example.com/mcp"
+                        onChange={(e) => updateExternal(item.keyId, { url: e.target.value })}
+                      />
+                    </label>
+
+                    <div className="field-row">
+                      <label className="field">
+                        <span>Bearer Token（可选）</span>
+                        <input
+                          className="mono"
+                          type="password"
+                          value={item.bearerToken ?? ''}
+                          placeholder={item.hasSavedToken ? `已保存（${item.tokenMask}），留空保持不变` : '无鉴权可留空'}
+                          onChange={(e) => updateExternal(item.keyId, { bearerToken: e.target.value })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>成本档位</span>
+                        <select
+                          value={item.costTier ?? 'low'}
+                          onChange={(e) => updateExternal(item.keyId, { costTier: e.target.value as CostTier })}
+                        >
+                          <option value="free">免费</option>
+                          <option value="low">低成本</option>
+                          <option value="medium">均衡</option>
+                          <option value="high">高成本</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <label className="field">
+                      <span>能力描述（供主控做路由判断）</span>
+                      <input
+                        value={item.description}
+                        placeholder="例如：访问公司 Windows 电脑的文件与终端命令"
+                        onChange={(e) => updateExternal(item.keyId, { description: e.target.value })}
+                      />
+                    </label>
+
+                    {item.lastError && <p className="form-error">{item.lastError}</p>}
+
+                    <div className="card-actions" style={{ marginTop: 10 }}>
+                      <button className="btn-ghost" onClick={() => void probeExternal(item)} disabled={busy !== null || !item.url.trim()}>
+                        {busy === `probe:${item.keyId}` ? '探测中…' : '探测工具'}
+                      </button>
                       <button
                         className="btn-ghost"
-                        onClick={() => removeModel(item.keyId)}
+                        onClick={() => updateExternal(item.keyId, { needsApproval: !(item.needsApproval ?? true) })}
                         disabled={busy !== null}
-                        title="删除该模型配置"
                       >
+                        {item.needsApproval === false ? '调用免审批' : '调用需审批'}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => updateExternal(item.keyId, { enabled: !(item.enabled ?? true) })}
+                        disabled={busy !== null}
+                      >
+                        {item.enabled === false ? '已停用' : '已启用'}
+                      </button>
+                      <button className="btn-ghost" onClick={() => removeExternal(item.keyId)} disabled={busy !== null}>
                         <IconTrash size={13} /> 删除
                       </button>
                     </div>
@@ -567,9 +796,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <span className="mono">
                     {state.models.filter((m) => m.enabled).length} / {state.models.length} 启用
                   </span>
+                  <span>外部 MCP / 设备</span>
+                  <span className="mono">{state.externalServers?.length ?? 0} 个</span>
                 </div>
                 <p className="pane-lead">
-                  Telos 是可自部署的个人 AI 助手：所有数据留在你自己的电脑上，将模型、命令、技能与设备统一抽象为资源，由模型按任务复杂度动态分配。
+                  Telos 是可自部署的个人 AI 助手：所有数据留在你自己的电脑上，将模型、命令、浏览器、定时追踪、外部 MCP 与远程设备统一抽象为资源，由模型按任务复杂度动态分配。
                 </p>
                 <div className="pane-actions">
                   <a className="link" href="https://github.com/catnuko/Telos" target="_blank" rel="noreferrer">

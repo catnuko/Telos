@@ -26,7 +26,15 @@ const TOOL_LABELS: Record<string, string> = {
   fs_list: '浏览文件夹',
   fs_read: '读取文件',
   fs_write: '写入文件',
-  web_fetch: '浏览网页',
+  web_fetch: '抓取网页',
+  browser_open: '浏览器访问网页',
+  browser_screenshot: '网页截图',
+  mcp_list_tools: '查看外部工具',
+  mcp_call: '调用外部服务/设备',
+  schedule_create: '创建定时任务',
+  schedule_list: '查看定时任务',
+  schedule_update: '更新定时任务',
+  schedule_delete: '删除定时任务',
 }
 
 const BUDGET_PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
@@ -545,6 +553,24 @@ function ApprovalRow({ approval }: { approval: Approval }) {
         badge: '修改工作区文件',
         hint: '助手准备写入或覆盖以下文件：',
         approveLabel: '允许写入',
+        denyLabel: '拒绝',
+      }
+    }
+    if (approval.tool === 'mcp_call') {
+      return {
+        kind: '',
+        badge: '调用外部服务 / 远程设备',
+        hint: '助手准备通过 MCP 调用以下外部能力，请确认参数与目标：',
+        approveLabel: '允许调用',
+        denyLabel: '拒绝',
+      }
+    }
+    if (approval.tool === 'browser_screenshot') {
+      return {
+        kind: '',
+        badge: '保存网页截图',
+        hint: '助手准备使用无头浏览器打开网页并将截图保存到工作区：',
+        approveLabel: '允许截图',
         denyLabel: '拒绝',
       }
     }

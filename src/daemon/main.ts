@@ -8,6 +8,7 @@ loadSettings()
 
 const engine = new Engine()
 engine.init()
+engine.startScheduler()
 
 const app = await createServer(engine)
 
@@ -43,6 +44,7 @@ try {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    engine.stopScheduler()
     void app.close().then(() => process.exit(0))
   })
 }

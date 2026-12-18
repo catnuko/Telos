@@ -3,14 +3,16 @@ import { useStore } from '../store'
 import { IconResource, IconSpark, IconTask } from './Icons'
 import { MemoryPanel } from './MemoryPanel'
 import { ResourcePanel } from './ResourcePanel'
+import { SchedulePanel } from './SchedulePanel'
 import { TaskPanel } from './TaskPanel'
 
-type Tab = 'tasks' | 'resources' | 'memory'
+type Tab = 'tasks' | 'resources' | 'schedules' | 'memory'
 
 export function Aside() {
   const [tab, setTab] = useState<Tab>('tasks')
   const tasks = useStore((s) => s.tasks)
   const resources = useStore((s) => s.resources)
+  const schedules = useStore((s) => s.schedules)
   const collapsed = useStore((s) => s.asideCollapsed)
   const toggleAside = useStore((s) => s.toggleAside)
   const viewMode = useStore((s) => s.viewMode)
@@ -20,6 +22,11 @@ export function Aside() {
   const openTasks = useMemo(
     () => Object.values(tasks).filter((t) => t.phase === 'running' || t.phase === 'blocked' || t.phase === 'pending').length,
     [tasks],
+  )
+
+  const activeSchedules = useMemo(
+    () => Object.values(schedules).filter((sc) => sc.enabled).length,
+    [schedules],
   )
 
   return (
@@ -36,6 +43,10 @@ export function Aside() {
               <IconResource size={14} />
               {isDev ? '资源库' : '能力'}
               <em className="tab-count">{Object.keys(resources).length}</em>
+            </button>
+            <button className={`aside-tab${tab === 'schedules' ? ' is-on' : ''}`} onClick={() => setTab('schedules')}>
+              定时
+              {activeSchedules > 0 && <em className="tab-count">{activeSchedules}</em>}
             </button>
             <button className={`aside-tab${tab === 'memory' ? ' is-on' : ''}`} onClick={() => setTab('memory')}>
               <IconSpark size={14} />
@@ -60,6 +71,8 @@ export function Aside() {
         <TaskPanel />
       ) : tab === 'resources' ? (
         <ResourcePanel />
+      ) : tab === 'schedules' ? (
+        <SchedulePanel />
       ) : (
         <MemoryPanel />
       )}

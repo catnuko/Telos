@@ -7,6 +7,7 @@ import type {
   ModelProtocol,
   Resource,
   Run,
+  Schedule,
   Session,
   SettingsState,
   Task,
@@ -14,7 +15,7 @@ import type {
   WireState,
 } from '../shared/protocol'
 
-export type SettingsSection = 'models' | 'workspace' | 'about'
+export type SettingsSection = 'models' | 'external' | 'workspace' | 'about'
 export type ViewMode = 'assistant' | 'developer'
 
 export interface Toast {
@@ -52,6 +53,7 @@ interface State {
   resources: Record<string, Resource>
   runs: Record<string, Run>
   approvals: Record<string, Approval>
+  schedules: Record<string, Schedule>
   activeSessionId: string | null
   hydrated: boolean
   toasts: Toast[]
@@ -92,6 +94,7 @@ export const useStore = create<State>()((set, get) => ({
   resources: {},
   runs: {},
   approvals: {},
+  schedules: {},
   activeSessionId: null,
   hydrated: false,
   toasts: [],
@@ -150,6 +153,7 @@ export const useStore = create<State>()((set, get) => ({
       resources: keyBy(state.resources, (r) => r.id),
       runs: keyBy(state.runs, (r) => r.id),
       approvals: keyBy(state.approvals, (a) => a.id),
+      schedules: keyBy(state.schedules ?? [], (sc) => sc.id),
       activeSessionId: stillThere ? current : (sessions[0]?.id ?? null),
       hydrated: true,
     })
@@ -230,6 +234,18 @@ export const useStore = create<State>()((set, get) => ({
         set({ approvals: { ...s.approvals, [approval.id]: approval } })
         break
       }
+      case 'schedule.upsert': {
+        const schedule = ev.payload as Schedule
+        set({ schedules: { ...s.schedules, [schedule.id]: schedule } })
+        break
+      }
+      case 'schedule.removed': {
+        const { id } = ev.payload as { id: string }
+        const next = { ...s.schedules }
+        delete next[id]
+        set({ schedules: next })
+        break
+      }
       case 'notice': {
         const p = ev.payload as { level: 'info' | 'warn' | 'error'; text: string }
         const toast: Toast = { id: `toast-${ev.seq}-${Date.now()}`, level: p.level, text: p.text, at: Date.now() }
@@ -258,8 +274,6 @@ export const useStore = create<State>()((set, get) => ({
     set({ toasts: [...get().toasts.slice(-2), toast] })
   },
 }))
-
-/* ── 选择器 ─────────────────────────────────────────────── */
 
 export function sessionMessages(messages: Record<string, Message>, sessionId: string | null): Message[] {
   if (!sessionId) return []
@@ -294,4 +308,8 @@ export function resourceList(resources: Record<string, Resource>): Resource[] {
   return Object.values(resources).sort(
     (a, b) => order[a.kind] - order[b.kind] || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
   )
+}
+
+export function scheduleList(schedules: Record<string, Schedule>): Schedule[] {
+  return Object.values(schedules).sort((a, b) => Number(b.enabled) - Number(a.enabled) || b.updatedAt - a.updatedAt)
 }

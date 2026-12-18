@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { config as loadEnv } from 'dotenv'
-import type { BudgetPreset, ModelEndpointConfig, ModelTier } from '../shared/protocol'
+import type { BudgetPreset, ExternalServerConfig, ModelEndpointConfig, ModelTier } from '../shared/protocol'
 import { readPackageVersion, resolveAppRoot, resolveEnvFile, resolveHome, resolveWorkspace } from './paths'
 
 const INITIAL_HOME = resolveHome(process.env, process.cwd())
@@ -41,6 +41,7 @@ export interface AppConfig {
   workspace: string
   models: ModelEndpointConfig[]
   defaultModelId: string | null
+  externalServers: ExternalServerConfig[]
   budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
   maxSteps: number
@@ -103,6 +104,7 @@ export const config: AppConfig = {
   workspace: ensureDir(resolveWorkspace(process.env, process.cwd())),
   models: initialModels,
   defaultModelId: initialModels[0]?.id ?? null,
+  externalServers: [],
   budgetPreset: asBudgetPreset(process.env.TELOS_BUDGET_PRESET) ?? 'balanced',
   approval: process.env.TELOS_APPROVAL === 'auto' ? 'auto' : 'ask',
   maxSteps: Number(process.env.TELOS_MAX_STEPS ?? 12),

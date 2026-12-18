@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto'
 import type {
   BudgetPreset,
   CostTier,
+  ExternalServerConfig,
+  ExternalServerInput,
+  ExternalServerProbeResult,
+  ExternalServerView,
   ModelEndpointConfig,
   ModelEndpointInput,
   ModelEndpointView,
@@ -11,16 +15,13 @@ import type {
   SettingsPatch,
   SettingsState,
 } from '../shared/protocol'
+import { detectBrowser } from './browser'
 import { asBudgetPreset, config, dataFile } from './config'
 
-/**
- * 运行时可改的配置，落盘到 ~/.telos/settings.json。
- * 模型池支持同时配置多条 OpenAI 兼容 / Anthropic 兼容接口，并标注速度与成本档位，
- * 供主控按任务复杂度统一调度。
- */
 export interface PersistedSettings {
   models: ModelEndpointConfig[]
   defaultModelId: string | null
+  externalServers: ExternalServerConfig[]
   budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
   maxSteps: number
@@ -30,6 +31,7 @@ export type { SettingsPatch, SettingsState }
 
 const PROTOCOLS: ModelProtocol[] = ['openai', 'anthropic']
 const TIERS: ModelTier[] = ['fast', 'balanced', 'strong']
+const COST_TIERS: CostTier[] = ['free', 'low', 'medium', 'high']
 
 const FILE = (): string => dataFile('settings.json')
 
@@ -60,23 +62,46 @@ export function toModelView(item: ModelEndpointConfig): ModelEndpointView {
   }
 }
 
+export function toExternalView(item: ExternalServerConfig): ExternalServerView {
+  return {
+    id: item.id,
+    kind: item.kind,
+    name: item.name,
+    description: item.description,
+    url: item.url,
+    tokenMask: maskSecret(item.bearerToken),
+    hasToken: item.bearerToken.trim().length > 0,
+    costTier: item.costTier,
+    needsApproval: item.needsApproval,
+    enabled: item.enabled,
+    tools: item.tools ?? [],
+    lastProbedAt: item.lastProbedAt ?? null,
+    lastError: item.lastError ?? null,
+  }
+}
+
+function validateHttpUrl(raw: string, label: string): string {
+  const trimmed = raw?.trim()
+  if (!trimmed) throw new Error(`${label}不能为空`)
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error(`非法${label}：${trimmed}`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${label}仅支持 http / https：${trimmed}`)
+  }
+  return trimmed.replace(/\/+$/, '')
+}
+
 function normalizeEndpoint(
   input: ModelEndpointInput,
   existingById: Map<string, ModelEndpointConfig>,
 ): ModelEndpointConfig {
   const protocol = PROTOCOLS.includes(input.protocol) ? input.protocol : null
   if (!protocol) throw new Error(`不支持的接口协议：${String(input.protocol)}`)
-  const baseUrl = input.baseUrl?.trim()
-  if (!baseUrl) throw new Error('模型接口地址（baseUrl）不能为空')
-  let parsed: URL
-  try {
-    parsed = new URL(baseUrl)
-  } catch {
-    throw new Error(`非法接口地址：${baseUrl}`)
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`接口地址仅支持 http / https：${baseUrl}`)
-  }
+  const baseUrl = validateHttpUrl(input.baseUrl, '接口地址（baseUrl）')
   const model = input.model?.trim()
   if (!model) throw new Error('模型名称不能为空')
   const tier = TIERS.includes(input.tier) ? input.tier : 'balanced'
@@ -87,7 +112,7 @@ function normalizeEndpoint(
     id,
     name: input.name?.trim() || model,
     protocol,
-    baseUrl: baseUrl.replace(/\/+$/, ''),
+    baseUrl,
     apiKey,
     model,
     tier,
@@ -95,14 +120,47 @@ function normalizeEndpoint(
   }
 }
 
+function normalizeExternalServer(
+  input: ExternalServerInput,
+  existingById: Map<string, ExternalServerConfig>,
+): ExternalServerConfig {
+  const kind = input.kind === 'device' ? 'device' : 'mcp'
+  const url = validateHttpUrl(input.url, 'MCP 服务地址（url）')
+  const name = input.name?.trim()
+  if (!name) throw new Error('外部服务 / 设备名称不能为空')
+  const id = input.id?.trim() || `${kind === 'device' ? 'dev' : 'mcp'}-${randomUUID().slice(0, 8)}`
+  const prev = existingById.get(id)
+  const bearerToken = input.bearerToken !== undefined ? input.bearerToken.trim() : (prev?.bearerToken ?? '')
+  const costTier = input.costTier && COST_TIERS.includes(input.costTier) ? input.costTier : 'low'
+  return {
+    id,
+    kind,
+    name,
+    description: input.description?.trim() || `${kind === 'device' ? '远程设备' : '外部 MCP 服务'}（${url}）`,
+    url,
+    bearerToken,
+    costTier,
+    needsApproval: input.needsApproval ?? true,
+    enabled: input.enabled ?? true,
+    tools: prev?.tools ?? [],
+    lastProbedAt: prev?.lastProbedAt ?? null,
+    lastError: prev?.lastError ?? null,
+  }
+}
+
 function snapshot(): PersistedSettings {
   return {
     models: config.models,
     defaultModelId: config.defaultModelId,
+    externalServers: config.externalServers,
     budgetPreset: config.budgetPreset,
     approval: config.approval,
     maxSteps: config.maxSteps,
   }
+}
+
+function persist(): void {
+  writeFileSync(FILE(), JSON.stringify(snapshot(), null, 2), 'utf8')
 }
 
 export function loadSettings(): void {
@@ -117,10 +175,26 @@ export function loadSettings(): void {
         try {
           valid.push(normalizeEndpoint(item, emptyMap))
         } catch {
-          // 跳过损坏的单条配置，不阻断启动
+          // 跳过损坏单条
         }
       }
       config.models = valid
+    }
+    if (Array.isArray(saved.externalServers)) {
+      const validExt: ExternalServerConfig[] = []
+      const emptyExt = new Map<string, ExternalServerConfig>()
+      for (const item of saved.externalServers) {
+        try {
+          const norm = normalizeExternalServer(item, emptyExt)
+          norm.tools = Array.isArray(item.tools) ? item.tools : []
+          norm.lastProbedAt = typeof item.lastProbedAt === 'number' ? item.lastProbedAt : null
+          norm.lastError = typeof item.lastError === 'string' ? item.lastError : null
+          validExt.push(norm)
+        } catch {
+          // 跳过损坏单条
+        }
+      }
+      config.externalServers = validExt
     }
     if (typeof saved.defaultModelId === 'string' || saved.defaultModelId === null) {
       config.defaultModelId = saved.defaultModelId
@@ -133,7 +207,7 @@ export function loadSettings(): void {
     }
     ensureDefaultModelId()
   } catch {
-    // 文件损坏就当没配置过，不要因此起不来
+    // 文件损坏就当没配置过
   }
 }
 
@@ -152,6 +226,10 @@ function apply(patch: SettingsPatch): void {
   if (Array.isArray(patch.models)) {
     const existingById = new Map(config.models.map((m) => [m.id, m]))
     config.models = patch.models.map((item) => normalizeEndpoint(item, existingById))
+  }
+  if (Array.isArray(patch.externalServers)) {
+    const existingExt = new Map(config.externalServers.map((s) => [s.id, s]))
+    config.externalServers = patch.externalServers.map((item) => normalizeExternalServer(item, existingExt))
   }
   if (patch.defaultModelId !== undefined) {
     config.defaultModelId = patch.defaultModelId ? patch.defaultModelId.trim() : null
@@ -172,7 +250,7 @@ function apply(patch: SettingsPatch): void {
 
 export function saveSettings(patch: SettingsPatch): void {
   apply(patch)
-  writeFileSync(FILE(), JSON.stringify(snapshot(), null, 2), 'utf8')
+  persist()
 }
 
 export function listModelEndpoints(): ModelEndpointConfig[] {
@@ -183,9 +261,28 @@ export function getModelEndpointById(id: string): ModelEndpointConfig | null {
   return config.models.find((m) => m.id === id) ?? null
 }
 
-/**
- * 按「指定 id → 指定档位 → 最相近档位 → 默认模型」解析本次运行使用的脑力资源。
- */
+export function listExternalServers(): ExternalServerConfig[] {
+  return config.externalServers
+}
+
+export function getExternalServerById(id: string): ExternalServerConfig | null {
+  return config.externalServers.find((s) => s.id === id) ?? null
+}
+
+export function recordExternalProbe(id: string, result: ExternalServerProbeResult): ExternalServerConfig | null {
+  const target = config.externalServers.find((s) => s.id === id)
+  if (!target) return null
+  target.lastProbedAt = Date.now()
+  if (result.ok) {
+    target.tools = result.tools
+    target.lastError = null
+  } else {
+    target.lastError = result.error ?? '探测失败'
+  }
+  persist()
+  return target
+}
+
 export function resolveModelEndpoint(opts?: {
   modelId?: string | null
   tier?: ModelTier | null
@@ -229,6 +326,8 @@ export function settingsState(): SettingsState {
     workspace: config.workspace,
     models: config.models.map(toModelView),
     defaultModelId: config.defaultModelId,
+    externalServers: config.externalServers.map(toExternalView),
+    browser: detectBrowser(),
     budgetPreset: config.budgetPreset,
     approval: config.approval,
     maxSteps: config.maxSteps,

@@ -3,10 +3,10 @@
  *
  * 这一份文件同时被 daemon 与 web / cli / mobile 终端引用：
  * 它是「终端与守护进程之间唯一的契约」。任何新终端只要实现这里的 ServerMsg / ClientMsg，
- * 就自动获得同一份状态、同一条事件流与统一资源池。
+ * 就自动获得同一份状态、同一条事件流、统一资源池与后台定时任务。
  */
 
-export const PROTOCOL_VERSION = 2
+export const PROTOCOL_VERSION = 3
 
 /* ── 领域模型 ───────────────────────────────────────────── */
 
@@ -15,8 +15,8 @@ export type TaskPhase = 'pending' | 'running' | 'blocked' | 'completed' | 'cance
 export type BlockerCode = 'needs_human' | 'resource_offline' | 'budget_exhausted' | 'error'
 
 /**
- * 一切皆资源：模型（脑力）、执行者（工作流/画像）、工具、技能、MCP、设备都在同一张注册表里，
- * 由主控模型按任务目标与预算统一调度。
+ * 一切皆资源：模型（脑力）、执行者（工作流/画像）、工具（含浏览器/定时器）、技能、外部 MCP、设备
+ * 都在同一张注册表里，由主控模型按任务目标与预算统一调度。
  */
 export type ResourceKind = 'model' | 'agent' | 'tool' | 'skill' | 'mcp' | 'device'
 
@@ -30,8 +30,8 @@ export type BudgetPreset = 'saver' | 'balanced' | 'max'
 
 /**
  * 执行者画像：决定 worker 拿到的工具子集，而不只是一个标签。
- * - bash：极简单一 bash 工具，让模型自由调用系统命令与脚本完成工作流（吸收 FreeHand 的极简理念）。
- * - general / coder / researcher：按工具权限切分的结构化画像。
+ * - bash：极简单一 bash 工具，让模型自由调用系统命令与脚本完成工作流。
+ * - general / coder / researcher：按工具权限切分的结构化画像（支持浏览器与外部 MCP 资源调用）。
  */
 export type WorkerProfile = 'bash' | 'general' | 'coder' | 'researcher'
 
@@ -155,6 +155,25 @@ export interface Approval {
   createdAt: number
 }
 
+/** 后台定时 / 持续追踪任务：即使关闭桌面/网页端，守护进程也会按 cron 自动唤醒执行。 */
+export interface Schedule {
+  id: string
+  name: string
+  prompt: string
+  /** 标准 5 位 cron，例如 "0 8 * * *"（每天 8:00）或 "*\/30 * * * *"（每 30 分钟） */
+  cron: string
+  enabled: boolean
+  budgetPreset?: BudgetPreset | null
+  sessionId: string | null
+  lastRunAt: number | null
+  nextRunAt: number | null
+  lastStatus: 'idle' | 'running' | 'ok' | 'error'
+  lastError?: string | null
+  runCount: number
+  createdAt: number
+  updatedAt: number
+}
+
 /* ── 事件 ──────────────────────────────────────────────── */
 
 export type EventType =
@@ -171,6 +190,8 @@ export type EventType =
   | 'run.finished'
   | 'approval.requested'
   | 'approval.resolved'
+  | 'schedule.upsert'
+  | 'schedule.removed'
   | 'notice'
   | 'state.snapshot'
 
@@ -204,6 +225,7 @@ export interface WireState {
   resources: Resource[]
   runs: Run[]
   approvals: Approval[]
+  schedules: Schedule[]
 }
 
 export interface DaemonMeta {
@@ -218,7 +240,7 @@ export interface DaemonMeta {
   ready: boolean
 }
 
-/* ── 模型池与设置 ──────────────────────────────────────── */
+/* ── 模型池、外部 MCP / 设备与设置 ──────────────────────── */
 
 export interface ModelEndpointConfig {
   id: string
@@ -256,12 +278,72 @@ export interface ModelEndpointInput {
   enabled?: boolean
 }
 
+export interface McpToolSummary {
+  name: string
+  description: string
+  inputSchema?: Record<string, unknown>
+}
+
+/** 外部 MCP 服务或远程设备（均通过 Streamable HTTP MCP 接入并投影为统一资源）。 */
+export interface ExternalServerConfig {
+  id: string
+  kind: 'mcp' | 'device'
+  name: string
+  description: string
+  url: string
+  bearerToken: string
+  costTier: CostTier
+  needsApproval: boolean
+  enabled: boolean
+  tools?: McpToolSummary[]
+  lastProbedAt?: number | null
+  lastError?: string | null
+}
+
+export interface ExternalServerView {
+  id: string
+  kind: 'mcp' | 'device'
+  name: string
+  description: string
+  url: string
+  tokenMask: string
+  hasToken: boolean
+  costTier: CostTier
+  needsApproval: boolean
+  enabled: boolean
+  tools: McpToolSummary[]
+  lastProbedAt: number | null
+  lastError: string | null
+}
+
+export interface ExternalServerInput {
+  id?: string
+  kind: 'mcp' | 'device'
+  name: string
+  description: string
+  url: string
+  /** 编辑时留空表示保留原 Bearer Token */
+  bearerToken?: string
+  costTier?: CostTier
+  needsApproval?: boolean
+  enabled?: boolean
+}
+
+export interface ExternalServerProbeResult {
+  ok: boolean
+  latencyMs: number
+  tools: McpToolSummary[]
+  error?: string
+}
+
 export interface SettingsState {
   version: string
   home: string
   workspace: string
   models: ModelEndpointView[]
   defaultModelId: string | null
+  externalServers: ExternalServerView[]
+  browser: { available: boolean; path: string | null }
   budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
   maxSteps: number
@@ -272,6 +354,7 @@ export interface SettingsState {
 export interface SettingsPatch {
   models?: ModelEndpointInput[]
   defaultModelId?: string | null
+  externalServers?: ExternalServerInput[]
   budgetPreset?: BudgetPreset
   approval?: 'ask' | 'auto'
   maxSteps?: number
@@ -348,6 +431,22 @@ export interface CreateResourceBody {
   needsApproval?: boolean
 }
 
+export interface CreateScheduleBody {
+  name: string
+  prompt: string
+  cron: string
+  enabled?: boolean
+  budgetPreset?: BudgetPreset | null
+}
+
+export interface PatchScheduleBody {
+  name?: string
+  prompt?: string
+  cron?: string
+  enabled?: boolean
+  budgetPreset?: BudgetPreset | null
+}
+
 export interface ApprovalBody {
   decision: 'approved' | 'denied'
 }
@@ -364,4 +463,5 @@ export interface HealthBody {
   sessions: number
   tasks: number
   resources: number
+  schedules: number
 }

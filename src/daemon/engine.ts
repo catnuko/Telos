@@ -1,14 +1,17 @@
 import { BUDGET_LIMITS, TIER_RANK, config } from './config'
+import { detectBrowser } from './browser'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
 import { Memory, type Skill } from './memory'
 import type { ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
-import { listModelEndpoints, resolveModelEndpoint, tierToCost } from './settings'
+import { computeNextRun, SchedulerLoop, validateCron } from './scheduler'
+import { listExternalServers, listModelEndpoints, tierToCost } from './settings'
 import { dispatcherTools, workerTools, type DelegateInput, type ToolContext, type ToolDef } from './tools'
 import { dispatcherPrompt, workerPrompt } from './prompts'
 import type {
   Approval,
   BlockerCode,
+  BudgetPreset,
   CostTier,
   HarnessEvent,
   Message,
@@ -17,6 +20,7 @@ import type {
   ResourceKind,
   Run,
   RunAgent,
+  Schedule,
   Session,
   Task,
   TaskAllocation,
@@ -32,9 +36,9 @@ const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
 
 const PROFILE_TOOLS: Record<WorkerProfile, string[]> = {
   bash: ['bash'],
-  general: ['fs_list', 'fs_read', 'fs_write', 'bash', 'web_fetch'],
+  general: ['fs_list', 'fs_read', 'fs_write', 'bash', 'web_fetch', 'browser_open', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
   coder: ['fs_list', 'fs_read', 'fs_write', 'bash'],
-  researcher: ['fs_list', 'fs_read', 'web_fetch'],
+  researcher: ['fs_list', 'fs_read', 'web_fetch', 'browser_open', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
 }
 
 const TIER_LABEL: Record<ModelTier, string> = {
@@ -67,6 +71,7 @@ interface RunOptions {
   modelTier?: ModelTier | null
   maxSteps?: number
   maxTokens?: number
+  budgetPreset?: BudgetPreset | null
 }
 
 export class Engine {
@@ -75,9 +80,19 @@ export class Engine {
   private provider: Provider
   private readonly active = new Map<string, AbortController>()
   private readonly approvals = new Map<string, (ok: boolean) => void>()
+  private readonly scheduler: SchedulerLoop
 
   constructor(provider?: Provider) {
     this.provider = provider ?? createProvider()
+    this.scheduler = new SchedulerLoop(
+      () => Object.values(this.store.state.schedules),
+      (id) => {
+        void this.triggerSchedule(id).catch((err: unknown) => {
+          const sc = this.store.state.schedules[id]
+          if (sc?.sessionId) this.notice(sc.sessionId, 'error', `定时任务「${sc.name}」触发失败：${errorText(err)}`)
+        })
+      },
+    )
   }
 
   get state() {
@@ -92,13 +107,13 @@ export class Engine {
     return this.provider.name
   }
 
-  /** 设置变更后热替换 provider 并同步模型池到统一资源注册表。 */
+  /** 设置变更后热替换 provider，并同步模型池与外部 MCP/设备到统一资源注册表。 */
   reloadProvider(): void {
     this.provider = createProvider()
     this.syncModelResources()
+    this.syncExternalResources()
   }
 
-  /** 所有终端（web / cli / mobile / IM）共用同一条事件流。 */
   subscribe(fn: (ev: HarnessEvent) => void): () => void {
     return this.store.subscribe(fn)
   }
@@ -107,12 +122,21 @@ export class Engine {
     this.memory.load()
     this.seedResources()
     this.syncModelResources()
+    this.syncExternalResources()
     this.ensureSkillResources()
     this.reconcileCrashedRuns()
+    this.reconcileSchedules()
     this.store.compactIfNeeded()
   }
 
-  /** 记忆的快照：给 /api/memory 与 UI 的「进化」面板用。 */
+  startScheduler(): void {
+    this.scheduler.start()
+  }
+
+  stopScheduler(): void {
+    this.scheduler.stop()
+  }
+
   memorySnapshot() {
     return this.memory.snapshot()
   }
@@ -147,7 +171,7 @@ export class Engine {
     this.store.append('session.removed', { id: sessionId }, sessionId)
   }
 
-  postUserMessage(sessionId: string, text: string): Message {
+  postUserMessage(sessionId: string, text: string, opts?: { budgetPreset?: BudgetPreset | null }): Message {
     const session = this.ensureSession(sessionId)
     if (this.isBusy(sessionId)) throw new Error('该会话正在执行中，请等待当前任务结束')
     const seq = this.store.state.seq + 1
@@ -168,7 +192,7 @@ export class Engine {
       updatedAt: Date.now(),
     }
     this.store.append('session.upsert', patch)
-    void this.runDispatcher(sessionId).catch((err: unknown) => {
+    void this.runDispatcher(sessionId, opts?.budgetPreset ?? null).catch((err: unknown) => {
       this.notice(sessionId, 'error', `主控运行失败：${errorText(err)}`)
     })
     return message
@@ -226,6 +250,151 @@ export class Engine {
     this.approvals.delete(id)
     resolve(decision === 'approved')
     return true
+  }
+
+  /* ── 后台定时任务 ──────────────────────────────────────── */
+
+  listSchedules(): Schedule[] {
+    return Object.values(this.store.state.schedules).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  createSchedule(input: {
+    name: string
+    prompt: string
+    cron: string
+    enabled?: boolean
+    budgetPreset?: BudgetPreset | null
+  }): Schedule {
+    const name = input.name.trim()
+    const prompt = input.prompt.trim()
+    const cron = input.cron.trim()
+    if (!name) throw new Error('定时任务名称不能为空')
+    if (!prompt) throw new Error('定时任务指令不能为空')
+    validateCron(cron)
+    const enabled = input.enabled ?? true
+    const now = Date.now()
+    const schedule: Schedule = {
+      id: newId('sch'),
+      name,
+      prompt,
+      cron,
+      enabled,
+      budgetPreset: input.budgetPreset ?? null,
+      sessionId: null,
+      lastRunAt: null,
+      nextRunAt: enabled ? computeNextRun(cron, now) : null,
+      lastStatus: 'idle',
+      lastError: null,
+      runCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.store.append('schedule.upsert', schedule)
+    return schedule
+  }
+
+  patchSchedule(
+    id: string,
+    patch: {
+      name?: string
+      prompt?: string
+      cron?: string
+      enabled?: boolean
+      budgetPreset?: BudgetPreset | null
+    },
+  ): Schedule {
+    const current = this.store.state.schedules[id]
+    if (!current) throw new Error(`定时任务不存在：${id}`)
+    const nextCron = patch.cron !== undefined ? patch.cron.trim() : current.cron
+    if (patch.cron !== undefined) validateCron(nextCron)
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled
+    const nextName = patch.name !== undefined ? patch.name.trim() || current.name : current.name
+    const nextPrompt = patch.prompt !== undefined ? patch.prompt.trim() || current.prompt : current.prompt
+    const now = Date.now()
+    const next: Schedule = {
+      ...current,
+      name: nextName,
+      prompt: nextPrompt,
+      cron: nextCron,
+      enabled: nextEnabled,
+      budgetPreset: patch.budgetPreset !== undefined ? patch.budgetPreset : current.budgetPreset,
+      nextRunAt: nextEnabled ? computeNextRun(nextCron, now) : null,
+      updatedAt: now,
+    }
+    this.store.append('schedule.upsert', next)
+    return next
+  }
+
+  deleteSchedule(id: string): void {
+    if (!this.store.state.schedules[id]) throw new Error(`定时任务不存在：${id}`)
+    this.store.append('schedule.removed', { id })
+  }
+
+  /** 触发一次后台定时任务（可由 cron 自动触发，也可由用户点「立即运行」触发）。 */
+  async triggerSchedule(id: string): Promise<{ schedule: Schedule; sessionId: string }> {
+    const current = this.store.state.schedules[id]
+    if (!current) throw new Error(`定时任务不存在：${id}`)
+    let sessionId = current.sessionId
+    if (!sessionId || !this.store.state.sessions[sessionId]) {
+      const created = this.createSession(`定时 · ${current.name}`)
+      sessionId = created.id
+    }
+    if (this.isBusy(sessionId)) {
+      throw new Error(`定时任务「${current.name}」的会话正在执行中，已跳过本次触发`)
+    }
+
+    const now = Date.now()
+    const running: Schedule = {
+      ...current,
+      sessionId,
+      lastRunAt: now,
+      nextRunAt: current.enabled ? computeNextRun(current.cron, now) : null,
+      lastStatus: 'running',
+      lastError: null,
+      runCount: current.runCount + 1,
+      updatedAt: now,
+    }
+    this.store.append('schedule.upsert', running, sessionId)
+
+    const seq = this.store.state.seq + 1
+    const message: Message = {
+      id: newId('msg'),
+      seq,
+      sessionId,
+      runId: null,
+      role: 'user',
+      agent: null,
+      text: `[定时任务 · ${current.name}]\n${current.prompt}`,
+      createdAt: Date.now(),
+    }
+    this.store.append('message.upsert', message, sessionId)
+    this.touchSession(sessionId)
+
+    void this.runDispatcher(sessionId, current.budgetPreset ?? null)
+      .then(() => {
+        const latest = this.store.state.schedules[id]
+        if (!latest) return
+        this.store.append('schedule.upsert', {
+          ...latest,
+          lastStatus: 'ok',
+          lastError: null,
+          updatedAt: Date.now(),
+        })
+      })
+      .catch((err: unknown) => {
+        const latest = this.store.state.schedules[id]
+        if (latest) {
+          this.store.append('schedule.upsert', {
+            ...latest,
+            lastStatus: 'error',
+            lastError: errorText(err),
+            updatedAt: Date.now(),
+          })
+        }
+        this.notice(sessionId, 'error', `定时任务「${current.name}」执行失败：${errorText(err)}`)
+      })
+
+    return { schedule: running, sessionId }
   }
 
   /* ── 任务 ─────────────────────────────────────────────── */
@@ -364,18 +533,20 @@ export class Engine {
 
   /* ── 主控 / worker 运行 ───────────────────────────────── */
 
-  private async runDispatcher(sessionId: string): Promise<void> {
+  private async runDispatcher(sessionId: string, budgetPreset: BudgetPreset | null = null): Promise<void> {
     await this.runAgent({
       sessionId,
       agent: 'dispatcher',
       profile: 'general',
       tools: dispatcherTools,
       maxSteps: config.maxSteps,
+      budgetPreset,
     })
   }
 
-  private budgetSummary(): string {
-    const preset = BUDGET_LIMITS[config.budgetPreset]
+  private budgetSummary(presetOverride?: BudgetPreset | null): string {
+    const activePreset = presetOverride ?? config.budgetPreset
+    const preset = BUDGET_LIMITS[activePreset]
     const models = listModelEndpoints().filter((m) => m.enabled)
     const tiers = models.length
       ? models.map((m) => `${m.id}(${m.tier}/${m.protocol}/${m.model})`).join(', ')
@@ -417,7 +588,7 @@ export class Engine {
         ? [
             {
               role: 'system',
-              content: dispatcherPrompt(config.workspace, this.memory.promptBlock(), this.budgetSummary()),
+              content: dispatcherPrompt(config.workspace, this.memory.promptBlock(), this.budgetSummary(opts.budgetPreset)),
             },
             ...this.historyFor(opts.sessionId),
           ]
@@ -528,6 +699,7 @@ export class Engine {
           const result = await this.execTool(tool, call, {
             sessionId: opts.sessionId,
             runId,
+            budgetPreset: opts.budgetPreset ?? null,
           })
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result })
         }
@@ -599,7 +771,7 @@ export class Engine {
   private async execTool(
     tool: ToolDef,
     call: ToolCall,
-    scope: { sessionId: string; runId: string },
+    scope: { sessionId: string; runId: string; budgetPreset: BudgetPreset | null },
   ): Promise<string> {
     return (await this.execToolDetailed(tool, call, scope)).text
   }
@@ -607,7 +779,7 @@ export class Engine {
   private async execToolDetailed(
     tool: ToolDef,
     call: ToolCall,
-    scope: { sessionId: string; runId: string },
+    scope: { sessionId: string; runId: string; budgetPreset: BudgetPreset | null },
   ): Promise<{ text: string; ok: boolean }> {
     const seq = this.store.state.seq + 1
     const record = {
@@ -659,7 +831,11 @@ export class Engine {
             online: r.online,
           })),
       readSkill: (id) => this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`,
-      delegate: (input) => this.delegate(scope.sessionId, scope.runId, input),
+      delegate: (input) => this.delegate(scope.sessionId, scope.runId, input, scope.budgetPreset),
+      listSchedules: () => this.listSchedules(),
+      createSchedule: (input) => this.createSchedule(input),
+      updateSchedule: (id, patch) => this.patchSchedule(id, patch),
+      deleteSchedule: (id) => this.deleteSchedule(id),
     }
 
     try {
@@ -694,26 +870,25 @@ export class Engine {
     }
   }
 
-  /**
-   * 资源分配与派发核心：
-   * 1. 根据主控申请的 modelTier / modelId / maxSteps / maxTokens 与用户 budgetPreset 核对护栏；
-   * 2. 超出用户默认预算档位时弹出可读审批卡，拒绝则回退到当前档位上限；
-   * 3. 按分配方案启动独立 worker，并把消耗写回任务账本。
-   */
-  private async delegate(sessionId: string, parentRunId: string, input: DelegateInput): Promise<string> {
+  private async delegate(
+    sessionId: string,
+    parentRunId: string,
+    input: DelegateInput,
+    presetOverride: BudgetPreset | null = null,
+  ): Promise<string> {
     const task = this.store.state.tasks[input.taskId]
     if (!task) throw new Error(`任务不存在：${input.taskId}`)
     const resource = this.store.state.resources[input.resourceId]
     if (!resource) throw new Error(`资源不存在：${input.resourceId}`)
     if (!resource.online) throw new Error(`资源离线：${resource.name}`)
 
-    const preset = BUDGET_LIMITS[config.budgetPreset]
+    const activePreset = presetOverride ?? config.budgetPreset
+    const preset = BUDGET_LIMITS[activePreset]
     let modelTier: ModelTier = input.modelTier ?? preset.maxTier
     let maxSteps = Math.max(1, Math.min(30, input.maxSteps ?? Math.min(preset.maxSteps, config.maxSteps)))
     let maxTokens = input.maxTokens ?? preset.maxTokens
     let modelId: string | null = input.modelId ?? null
 
-    // 若指定了某条 modelId，以其实际档位为准参与预算校验
     if (modelId) {
       const chosen = listModelEndpoints().find((m) => m.id === modelId && m.enabled)
       if (chosen) modelTier = chosen.tier
@@ -874,7 +1049,6 @@ export class Engine {
     )
   }
 
-  /** 将 settings 里的模型池投影为统一资源池中的 kind='model' 资源。 */
   private syncModelResources(): void {
     const configured = listModelEndpoints()
     const validIds = new Set(configured.map((m) => m.id))
@@ -899,6 +1073,49 @@ export class Engine {
         meta: { protocol: m.protocol, model: m.model, tier: m.tier, baseUrl: m.baseUrl },
         needsApproval: false,
         online: m.enabled,
+        createdAt: prev?.createdAt ?? now,
+        updatedAt: now,
+      }
+      this.store.append('resource.upsert', resource)
+    }
+  }
+
+  /** 将已配置的外部 MCP 服务与远程设备同步到统一资源池。 */
+  private syncExternalResources(): void {
+    const configured = listExternalServers()
+    const validIds = new Set(configured.map((s) => s.id))
+
+    for (const existing of Object.values(this.store.state.resources)) {
+      if (existing.meta?.managedExternal === true && !validIds.has(existing.id)) {
+        this.store.append('resource.removed', { id: existing.id })
+      }
+    }
+
+    const now = Date.now()
+    for (const srv of configured) {
+      const prev = this.store.state.resources[srv.id]
+      const toolCount = srv.tools?.length ?? 0
+      const toolSummary = toolCount > 0 ? `（已发现 ${toolCount} 个工具）` : '（尚未探测工具）'
+      const resource: Resource = {
+        id: srv.id,
+        kind: srv.kind,
+        name: srv.name,
+        description: `${srv.description}${toolSummary}`,
+        tags: [
+          srv.kind === 'device' ? '远程设备' : 'MCP',
+          ...(toolCount > 0 ? [`${toolCount} 工具`] : []),
+          ...(srv.tools?.slice(0, 3).map((t) => t.name) ?? []),
+        ],
+        profile: null,
+        costTier: srv.costTier,
+        meta: {
+          managedExternal: true,
+          url: srv.url,
+          toolCount,
+          lastError: srv.lastError ?? null,
+        },
+        needsApproval: srv.needsApproval,
+        online: srv.enabled && !srv.lastError,
         createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       }
@@ -975,8 +1192,6 @@ export class Engine {
     })
   }
 
-  /* ── 内部工具 ─────────────────────────────────────────── */
-
   private touchSession(sessionId: string): void {
     const session = this.store.state.sessions[sessionId]
     if (!session) return
@@ -988,6 +1203,7 @@ export class Engine {
   }
 
   private seedResources(): void {
+    const browser = detectBrowser()
     const seeds: Array<{
       id: string
       kind: ResourceKind
@@ -997,6 +1213,7 @@ export class Engine {
       profile: WorkerProfile | null
       costTier: CostTier
       needsApproval: boolean
+      online: boolean
     }> = [
       {
         id: 'res-bash',
@@ -1007,16 +1224,18 @@ export class Engine {
         profile: 'bash',
         costTier: 'low',
         needsApproval: true,
+        online: true,
       },
       {
         id: 'res-worker',
         kind: 'agent',
         name: '通用执行者',
-        description: '能读写文件、执行命令、检索网页，适合综合性任务。',
-        tags: ['通用', '文件', '命令', '调研'],
+        description: '能读写文件、执行命令、用真实浏览器浏览动态网页与截图，并调用外部 MCP 与远程设备。',
+        tags: ['通用', '文件', '命令', '浏览器', 'MCP'],
         profile: 'general',
         costTier: 'medium',
         needsApproval: true,
+        online: true,
       },
       {
         id: 'res-coder',
@@ -1027,16 +1246,42 @@ export class Engine {
         profile: 'coder',
         costTier: 'medium',
         needsApproval: true,
+        online: true,
       },
       {
         id: 'res-researcher',
         kind: 'agent',
         name: '调研执行者',
-        description: '只读资料与网页并整理结论；不能写文件、不能执行命令。',
-        tags: ['调研', '网页', '资料', '摘要'],
+        description: '只读资料、用真实浏览器浏览网页与截图，并查询外部 MCP 服务。',
+        tags: ['调研', '浏览器', '网页', '摘要'],
         profile: 'researcher',
         costTier: 'low',
         needsApproval: false,
+        online: true,
+      },
+      {
+        id: 'res-browser',
+        kind: 'tool',
+        name: '无头浏览器',
+        description: browser.available
+          ? '已检测到系统浏览器，支持渲染动态 JS 网页并保存网页截图。'
+          : '未检测到系统 Chrome / Chromium / Edge，动态网页浏览当前离线。',
+        tags: ['浏览器', '网页渲染', '截图'],
+        profile: null,
+        costTier: 'low',
+        needsApproval: false,
+        online: browser.available,
+      },
+      {
+        id: 'res-scheduler',
+        kind: 'tool',
+        name: '后台定时追踪器',
+        description: '支持按 Cron 周期自动唤醒助手执行早报、巡检与持续追踪任务，关掉界面照样运行。',
+        tags: ['定时', '后台追踪', 'cron'],
+        profile: null,
+        costTier: 'free',
+        needsApproval: false,
+        online: true,
       },
       {
         id: 'res-device-local',
@@ -1047,16 +1292,18 @@ export class Engine {
         profile: null,
         costTier: 'free',
         needsApproval: true,
+        online: true,
       },
     ]
 
     const existing = this.store.state.resources
     const isFresh = Object.keys(existing).length === 0
+    const alwaysSyncIds = new Set(['res-bash', 'res-browser', 'res-scheduler', 'res-device-local'])
     seeds.forEach((seed, index) => {
-      // 全新初始化写入全部内置资源；已有旧日志时至少补齐新增的 res-bash 与 res-device-local
-      if (!isFresh && existing[seed.id]) return
-      if (!isFresh && seed.id !== 'res-bash' && seed.id !== 'res-device-local') return
+      if (!isFresh && existing[seed.id] && seed.id !== 'res-browser') return
+      if (!isFresh && !alwaysSyncIds.has(seed.id)) return
       const now = Date.now() + index
+      const prev = existing[seed.id]
       const resource: Resource = {
         id: seed.id,
         kind: seed.kind,
@@ -1066,17 +1313,15 @@ export class Engine {
         profile: seed.profile,
         costTier: seed.costTier,
         needsApproval: seed.needsApproval,
-        online: true,
-        createdAt: now,
+        online: seed.online,
+        createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       }
       this.store.append('resource.upsert', resource)
     })
   }
 
-  /** 进程被强杀时，running 状态的 run 永远等不到 finished —— 启动时统一收尸。 */
   private reconcileCrashedRuns(): void {
-    let changed = false
     for (const run of Object.values(this.store.state.runs)) {
       if (run.status !== 'running') continue
       this.store.append(
@@ -1089,7 +1334,6 @@ export class Engine {
         },
         run.sessionId,
       )
-      changed = true
     }
     for (const task of Object.values(this.store.state.tasks)) {
       if (task.phase !== 'running') continue
@@ -1105,10 +1349,22 @@ export class Engine {
         },
         task.sessionId,
       )
-      changed = true
     }
-    if (changed) {
-      void changed
+  }
+
+  private reconcileSchedules(): void {
+    const now = Date.now()
+    for (const sc of Object.values(this.store.state.schedules)) {
+      const needsFixStatus = sc.lastStatus === 'running'
+      const nextRunAt = sc.enabled ? computeNextRun(sc.cron, now) : null
+      if (needsFixStatus || sc.nextRunAt !== nextRunAt) {
+        this.store.append('schedule.upsert', {
+          ...sc,
+          lastStatus: needsFixStatus ? 'idle' : sc.lastStatus,
+          nextRunAt,
+          updatedAt: now,
+        })
+      }
     }
   }
 }

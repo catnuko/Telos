@@ -7,6 +7,7 @@ import type {
   Message,
   Resource,
   Run,
+  Schedule,
   Session,
   Task,
   ToolCallRecord,
@@ -23,6 +24,7 @@ export interface State {
   resources: Record<string, Resource>
   runs: Record<string, Run>
   approvals: Record<string, Approval>
+  schedules: Record<string, Schedule>
 }
 
 export function emptyState(): State {
@@ -35,6 +37,7 @@ export function emptyState(): State {
     resources: {},
     runs: {},
     approvals: {},
+    schedules: {},
   }
 }
 
@@ -58,12 +61,14 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
     case 'session.removed': {
       const { id } = p as { id: string }
       delete state.sessions[id]
-      // 级联清理：会话的从属数据跟着走，否则重启重放后会留下一堆孤儿消息与任务
       for (const m of Object.values(state.messages)) if (m.sessionId === id) delete state.messages[m.id]
       for (const t of Object.values(state.tools)) if (t.sessionId === id) delete state.tools[t.callId]
       for (const t of Object.values(state.tasks)) if (t.sessionId === id) delete state.tasks[t.id]
       for (const r of Object.values(state.runs)) if (r.sessionId === id) delete state.runs[r.id]
       for (const a of Object.values(state.approvals)) if (a.sessionId === id) delete state.approvals[a.id]
+      for (const sc of Object.values(state.schedules)) {
+        if (sc.sessionId === id) state.schedules[sc.id] = { ...sc, sessionId: null }
+      }
       break
     }
     case 'message.upsert': {
@@ -104,9 +109,28 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       state.approvals[a.id] = a
       break
     }
+    case 'schedule.upsert': {
+      const sc = p as Schedule
+      state.schedules[sc.id] = sc
+      break
+    }
+    case 'schedule.removed': {
+      const { id } = p as { id: string }
+      delete state.schedules[id]
+      break
+    }
     case 'state.snapshot': {
-      const snap = p as Omit<State, 'seq'>
-      Object.assign(state, snap)
+      const snap = p as Partial<Omit<State, 'seq'>>
+      Object.assign(state, {
+        sessions: snap.sessions ?? {},
+        messages: snap.messages ?? {},
+        tools: snap.tools ?? {},
+        tasks: snap.tasks ?? {},
+        resources: snap.resources ?? {},
+        runs: snap.runs ?? {},
+        approvals: snap.approvals ?? {},
+        schedules: snap.schedules ?? {},
+      })
       break
     }
     case 'notice':
@@ -127,16 +151,12 @@ export function toWireState(state: State): WireState {
     resources: Object.values(state.resources).sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)),
     runs: Object.values(state.runs).sort((a, b) => a.startedAt - b.startedAt),
     approvals: Object.values(state.approvals).sort((a, b) => a.seq - b.seq),
+    schedules: Object.values(state.schedules).sort((a, b) => b.updatedAt - a.updatedAt),
   }
 }
 
 type Listener = (ev: HarnessEvent) => void
 
-/**
- * 追加写事件日志 + 同步投影。
- * 事件日志是唯一真相：进程重启后靠重放恢复全部状态；
- * 快照事件用于压缩日志，语义与重放完全一致。
- */
 export class EventStore {
   readonly state: State = emptyState()
   private readonly listeners = new Set<Listener>()
@@ -170,7 +190,6 @@ export class EventStore {
     this.state.seq = Math.max(this.state.seq, applied)
   }
 
-  /** 日志过长时折叠成一条快照事件，避免启动重放无限增长。 */
   compactIfNeeded(maxLines = 5000): void {
     if (this.lines < maxLines) return
     const snap: Omit<State, 'seq'> = {
@@ -181,6 +200,7 @@ export class EventStore {
       resources: this.state.resources,
       runs: this.state.runs,
       approvals: this.state.approvals,
+      schedules: this.state.schedules,
     }
     const ev: HarnessEvent = {
       seq: this.state.seq + 1,
@@ -210,7 +230,6 @@ export class EventStore {
     return ev
   }
 
-  /** 只广播、不落盘：用于 token 级流式增量。 */
   broadcast(ev: HarnessEvent): void {
     for (const fn of this.listeners) {
       try {

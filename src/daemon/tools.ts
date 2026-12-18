@@ -4,14 +4,19 @@ import { mkdirSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type {
   BlockerCode,
+  BudgetPreset,
   CostTier,
   ModelTier,
   ResourceKind,
+  Schedule,
   Task,
   TaskAllocation,
   TaskPhase,
 } from '../shared/protocol'
+import { browserOpen, browserScreenshot } from './browser'
+import { callExternalTool, probeExternalServer } from './mcp-client'
 import type { ToolSchema } from './provider'
+import { getExternalServerById, recordExternalProbe } from './settings'
 
 export interface ToolResult {
   text: string
@@ -60,9 +65,21 @@ export interface ToolContext {
     costTier?: CostTier
     online: boolean
   }>
-  /** 读技能正文：索引里只有一行，细节按需展开，避免主控上下文被 SOP 撑爆。 */
   readSkill(id: string): string
   delegate(input: DelegateInput): Promise<string>
+  listSchedules(): Schedule[]
+  createSchedule(input: {
+    name: string
+    prompt: string
+    cron: string
+    enabled?: boolean
+    budgetPreset?: BudgetPreset | null
+  }): Schedule
+  updateSchedule(
+    id: string,
+    patch: { name?: string; prompt?: string; cron?: string; enabled?: boolean; budgetPreset?: BudgetPreset | null },
+  ): Schedule
+  deleteSchedule(id: string): void
 }
 
 export interface ToolDef extends ToolSchema {
@@ -74,6 +91,7 @@ const TASK_PHASES: TaskPhase[] = ['pending', 'running', 'blocked', 'completed', 
 const BLOCKERS: BlockerCode[] = ['needs_human', 'resource_offline', 'budget_exhausted', 'error']
 const RESOURCE_KINDS: ResourceKind[] = ['model', 'agent', 'tool', 'skill', 'mcp', 'device']
 const MODEL_TIERS: ModelTier[] = ['fast', 'balanced', 'strong']
+const BUDGET_PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
 
 function schema(props: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
   return { type: 'object', properties: props, required, additionalProperties: false }
@@ -84,7 +102,6 @@ function str(v: unknown, field: string, required = true): string {
   return v
 }
 
-/** 所有文件与命令工作目录都被限制在工作区之内，越界直接拒绝，而不是“尽量解析”。 */
 function safePath(workspace: string, input: string): string {
   const target = isAbsolute(input) ? resolve(input) : resolve(workspace, input)
   const rel = relative(workspace, target)
@@ -178,7 +195,7 @@ export const dispatcherTools: ToolDef[] = [
   {
     name: 'resource_list',
     description:
-      '列出统一资源池里的全部资源（模型脑力、执行者、工具、技能、MCP、设备），含成本档位与在线状态。派发前用它决定给任务分配哪些资源。',
+      '列出统一资源池里的全部资源（模型脑力、执行者、浏览器/定时工具、技能、外部 MCP 服务、本机与远程设备），含成本档位与在线状态。',
     effect: 'read',
     parameters: schema({ kind: { type: 'string', enum: RESOURCE_KINDS } }),
     async run(args, ctx) {
@@ -207,7 +224,7 @@ export const dispatcherTools: ToolDef[] = [
           description: '选中的执行者或技能资源 id（如 res-bash / res-worker / res-coder / res-researcher / skl-*）',
         },
         objective: { type: 'string', description: '自包含的目标与验收标准' },
-        context: { type: 'string', description: '必要背景、约束、输入路径' },
+        context: { type: 'string', description: '必要背景、约束、输入路径或要调用的外部 MCP/设备资源 id' },
         modelTier: {
           type: 'string',
           enum: MODEL_TIERS,
@@ -219,7 +236,7 @@ export const dispatcherTools: ToolDef[] = [
         resourceIds: {
           type: 'array',
           items: { type: 'string' },
-          description: '可选：本次任务额外绑定的资源 id 列表（如技能、设备、工具）',
+          description: '可选：本次任务额外绑定的资源 id 列表（如浏览器、外部 MCP、远程设备）',
         },
         rationale: { type: 'string', description: '简短说明为什么给该任务分配这套资源与预算' },
       },
@@ -254,6 +271,94 @@ export const dispatcherTools: ToolDef[] = [
         rationale: typeof args.rationale === 'string' && args.rationale.trim() ? args.rationale.trim() : undefined,
       })
       return { text: `已按分配方案执行完成，回报如下：\n${summary}` }
+    },
+  },
+  {
+    name: 'schedule_list',
+    description: '列出所有后台定时 / 持续追踪任务（含 cron、开关、下次触发时间与上次结果）。',
+    effect: 'read',
+    parameters: schema({}),
+    async run(_args, ctx) {
+      const list = ctx.listSchedules()
+      if (!list.length) return { text: '当前没有定时任务。' }
+      return {
+        text: list
+          .map(
+            (s) =>
+              `- ${s.id} | ${s.enabled ? '启用' : '暂停'} | cron="${s.cron}" | ${s.name} | 已跑 ${s.runCount} 次 (${s.lastStatus})`,
+          )
+          .join('\n'),
+      }
+    },
+  },
+  {
+    name: 'schedule_create',
+    description: '创建一个持久化后台定时 / 追踪任务（标准 5 位 cron，例如 "0 8 * * *" 每天 8 点，"*/30 * * * *" 每 30 分钟）。',
+    effect: 'write',
+    parameters: schema(
+      {
+        name: { type: 'string', description: '定时任务名称，如「每日早报」' },
+        prompt: { type: 'string', description: '每次触发时要交给助手执行的完整自包含指令' },
+        cron: { type: 'string', description: '标准 5 位 cron 表达式（分 时 日 月 周）' },
+        budgetPreset: { type: 'string', enum: BUDGET_PRESETS, description: '可选：该定时任务专用预算档位' },
+        enabled: { type: 'boolean', description: '是否立即启用，默认 true' },
+      },
+      ['name', 'prompt', 'cron'],
+    ),
+    async run(args, ctx) {
+      const preset =
+        typeof args.budgetPreset === 'string' && BUDGET_PRESETS.includes(args.budgetPreset as BudgetPreset)
+          ? (args.budgetPreset as BudgetPreset)
+          : null
+      const sc = ctx.createSchedule({
+        name: str(args.name, 'name'),
+        prompt: str(args.prompt, 'prompt'),
+        cron: str(args.cron, 'cron'),
+        enabled: typeof args.enabled === 'boolean' ? args.enabled : true,
+        budgetPreset: preset,
+      })
+      return {
+        text: `已创建定时任务 ${sc.id}「${sc.name}」（cron: ${sc.cron}，下次执行：${sc.nextRunAt ? new Date(sc.nextRunAt).toLocaleString('zh-CN') : '—'}）`,
+      }
+    },
+  },
+  {
+    name: 'schedule_update',
+    description: '暂停、启用或修改某条后台定时任务。',
+    effect: 'write',
+    parameters: schema(
+      {
+        id: { type: 'string', description: '定时任务 id' },
+        name: { type: 'string' },
+        prompt: { type: 'string' },
+        cron: { type: 'string' },
+        enabled: { type: 'boolean' },
+        budgetPreset: { type: 'string', enum: BUDGET_PRESETS },
+      },
+      ['id'],
+    ),
+    async run(args, ctx) {
+      const sc = ctx.updateSchedule(str(args.id, 'id'), {
+        ...(typeof args.name === 'string' ? { name: args.name } : {}),
+        ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+        ...(typeof args.cron === 'string' ? { cron: args.cron } : {}),
+        ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+        ...(typeof args.budgetPreset === 'string' && BUDGET_PRESETS.includes(args.budgetPreset as BudgetPreset)
+          ? { budgetPreset: args.budgetPreset as BudgetPreset }
+          : {}),
+      })
+      return { text: `已更新定时任务 ${sc.id}「${sc.name}」（${sc.enabled ? '启用' : '暂停'}，cron: ${sc.cron}）` }
+    },
+  },
+  {
+    name: 'schedule_delete',
+    description: '删除一条后台定时任务。',
+    effect: 'write',
+    parameters: schema({ id: { type: 'string', description: '定时任务 id' } }, ['id']),
+    async run(args, ctx) {
+      const id = str(args.id, 'id')
+      ctx.deleteSchedule(id)
+      return { text: `已删除定时任务 ${id}` }
     },
   },
 ]
@@ -377,7 +482,7 @@ export const workerTools: ToolDef[] = [
   },
   {
     name: 'web_fetch',
-    description: '抓取一个公开网页并返回纯文本（最多 12KB）。',
+    description: '快速抓取一个公开静态网页并返回纯文本（最多 12KB）。遇到需要 JS 渲染的动态页面请用 browser_open。',
     effect: 'read',
     parameters: schema({ url: { type: 'string' } }, ['url']),
     async run(args) {
@@ -404,6 +509,106 @@ export const workerTools: ToolDef[] = [
         .replace(/\s+/g, ' ')
         .trim()
       return { text: plain.slice(0, 12_000) || '(页面无文本内容)' }
+    },
+  },
+  {
+    name: 'browser_open',
+    description: '用真实无头浏览器打开并渲染网页（支持 JS 动态内容、SPA、比价与资讯页），提取页面标题与正文文本。',
+    effect: 'read',
+    parameters: schema({ url: { type: 'string', description: '完整 http/https 网页地址' } }, ['url']),
+    async run(args) {
+      const text = await browserOpen(str(args.url, 'url'))
+      return { text }
+    },
+  },
+  {
+    name: 'browser_screenshot',
+    description: '用真实无头浏览器打开网页并截取 PNG 截图保存到工作区指定路径。需要人工批准。',
+    effect: 'write',
+    parameters: schema(
+      {
+        url: { type: 'string', description: '完整 http/https 网页地址' },
+        path: { type: 'string', description: '相对工作区的输出路径，如 screenshots/page.png' },
+        width: { type: 'number', description: '可选：视口宽度，默认 1440' },
+        height: { type: 'number', description: '可选：视口高度，默认 900' },
+      },
+      ['url', 'path'],
+    ),
+    async run(args, ctx) {
+      const url = str(args.url, 'url')
+      const target = safePath(ctx.workspace, str(args.path, 'path'))
+      const ok = await ctx.requestApproval({
+        tool: 'browser_screenshot',
+        title: `网页截图到 ${relative(ctx.workspace, target)}`,
+        detail: `URL: ${url}\n输出：${target}`,
+      })
+      if (!ok) throw new Error('用户拒绝网页截图')
+      await browserScreenshot(
+        url,
+        target,
+        typeof args.width === 'number' ? args.width : 1440,
+        typeof args.height === 'number' ? args.height : 900,
+      )
+      return { text: `已保存网页截图：${relative(ctx.workspace, target)}` }
+    },
+  },
+  {
+    name: 'mcp_list_tools',
+    description: '查看某个已连接的外部 MCP 服务或远程设备资源上有哪些可调用工具。',
+    effect: 'read',
+    parameters: schema({ resourceId: { type: 'string', description: '外部 MCP 或远程设备的资源 id（如 mcp-xxxx / dev-xxxx）' } }, ['resourceId']),
+    async run(args) {
+      const id = str(args.resourceId, 'resourceId')
+      const server = getExternalServerById(id)
+      if (!server) throw new Error(`未找到外部服务 / 设备：${id}`)
+      if (!server.enabled) throw new Error(`该资源已停用：${server.name}`)
+      let tools = server.tools ?? []
+      if (!tools.length) {
+        const probe = await probeExternalServer(server)
+        recordExternalProbe(id, probe)
+        if (!probe.ok) throw new Error(probe.error ?? '探测失败')
+        tools = probe.tools
+      }
+      if (!tools.length) return { text: `${server.name} 在线，但未暴露任何工具。` }
+      return {
+        text: `${server.name}（${tools.length} 个工具）：\n${tools
+          .map((t) => `- ${t.name}${t.description ? `：${t.description.slice(0, 120)}` : ''}`)
+          .join('\n')}`,
+      }
+    },
+  },
+  {
+    name: 'mcp_call',
+    description: '调用已连接的外部 MCP 服务或远程设备资源上的指定工具（先用 mcp_list_tools 查清工具名与参数）。',
+    effect: 'write',
+    parameters: schema(
+      {
+        resourceId: { type: 'string', description: '外部 MCP 或远程设备的资源 id' },
+        toolName: { type: 'string', description: '工具名称' },
+        arguments: { type: 'object', description: '传给该工具的 JSON 参数对象' },
+      },
+      ['resourceId', 'toolName'],
+    ),
+    async run(args, ctx) {
+      const id = str(args.resourceId, 'resourceId')
+      const toolName = str(args.toolName, 'toolName')
+      const server = getExternalServerById(id)
+      if (!server) throw new Error(`未找到外部服务 / 设备：${id}`)
+      if (!server.enabled) throw new Error(`该资源已停用：${server.name}`)
+      const toolArgs =
+        args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+          ? (args.arguments as Record<string, unknown>)
+          : {}
+      if (server.needsApproval) {
+        const ok = await ctx.requestApproval({
+          tool: 'mcp_call',
+          title: `调用外部资源「${server.name}」的 ${toolName}`,
+          detail: `目标：${server.url}\n工具：${toolName}\n参数：${JSON.stringify(toolArgs, null, 2)}`,
+        })
+        if (!ok) throw new Error('用户拒绝调用外部资源')
+      }
+      const text = await callExternalTool(server, toolName, toolArgs)
+      return { text }
     },
   },
 ]

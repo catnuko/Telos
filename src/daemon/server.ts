@@ -6,19 +6,30 @@ import fastifyStatic from '@fastify/static'
 import type {
   ApprovalBody,
   CreateResourceBody,
+  CreateScheduleBody,
   CreateTaskBody,
   DaemonMeta,
   HealthBody,
   ModelTestBody,
   PatchResourceBody,
+  PatchScheduleBody,
   PatchTaskBody,
   SendMessageBody,
   ServerMsg,
 } from '../shared/protocol'
 import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
+import { probeExternalServer } from './mcp-client'
 import { testModelEndpoint } from './provider'
-import { getModelEndpointById, hasReadyModel, saveSettings, settingsState, type SettingsPatch } from './settings'
+import {
+  getExternalServerById,
+  getModelEndpointById,
+  hasReadyModel,
+  recordExternalProbe,
+  saveSettings,
+  settingsState,
+  type SettingsPatch,
+} from './settings'
 import { toWireState } from './store'
 
 export async function createServer(engine: Engine): Promise<FastifyInstance> {
@@ -51,13 +62,11 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     sessions: Object.keys(engine.state.sessions).length,
     tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
+    schedules: Object.keys(engine.state.schedules).length,
   }))
 
   app.get('/api/bootstrap', async () => toWireState(engine.state))
   app.get('/api/sessions', async () => engine.listSessions())
-
-  /* ── 记忆：技能树 / 习惯 / 归档 ───────────────────────── */
-
   app.get('/api/memory', async () => engine.memorySnapshot())
 
   app.post('/api/sessions', async (request, reply) => {
@@ -162,6 +171,50 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     }
   })
 
+  /* ── 后台定时 / 持续追踪任务 ───────────────────────────── */
+
+  app.get('/api/schedules', async () => engine.listSchedules())
+
+  app.post('/api/schedules', async (request, reply) => {
+    const body = (request.body ?? {}) as CreateScheduleBody
+    if (!body.name?.trim() || !body.prompt?.trim() || !body.cron?.trim()) {
+      return reply.code(400).send({ error: 'name / prompt / cron 必填' })
+    }
+    try {
+      return reply.code(201).send(engine.createSchedule(body))
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.patch('/api/schedules/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    try {
+      return engine.patchSchedule(id, (request.body ?? {}) as PatchScheduleBody)
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.delete('/api/schedules/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    try {
+      engine.deleteSchedule(id)
+      return reply.code(204).send()
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.post('/api/schedules/:id/run', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    try {
+      return reply.code(202).send(await engine.triggerSchedule(id))
+    } catch (err) {
+      return reply.code(409).send({ error: errText(err) })
+    }
+  })
+
   app.post('/api/approvals/:id', async (request, reply) => {
     const { id } = request.params as { id: string }
     const body = (request.body ?? {}) as ApprovalBody
@@ -173,7 +226,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     return reply.code(202).send({ ok: true })
   })
 
-  /* ── 设置：模型资源池 / 预算档位 / 工作区与审批 ────────── */
+  /* ── 设置：模型资源池 / 外部 MCP 与设备 / 预算与审批 ────── */
 
   app.get('/api/settings', async () => settingsState())
 
@@ -188,7 +241,6 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     }
   })
 
-  /** 测试某条 OpenAI / Anthropic 兼容接口是否可用 */
   app.post('/api/settings/models/test', async (request, reply) => {
     const body = (request.body ?? {}) as ModelTestBody
     if ((body.protocol !== 'openai' && body.protocol !== 'anthropic') || !body.baseUrl?.trim() || !body.model?.trim()) {
@@ -208,7 +260,28 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     })
   })
 
-  /* ── SSE：给 CLI / 脚本 / 其它终端用，与 WS 等价 ─────── */
+  /** 探测外部 MCP 服务或远程设备并同步工具清单到统一资源池 */
+  app.post('/api/settings/external/probe', async (request, reply) => {
+    const body = (request.body ?? {}) as { serverId?: string; url?: string; bearerToken?: string }
+    const existing = body.serverId ? getExternalServerById(body.serverId) : null
+    const url = body.url?.trim() || existing?.url
+    if (!url) {
+      return reply.code(400).send({ ok: false, latencyMs: 0, tools: [], error: '缺少服务地址 url' })
+    }
+    const bearerToken =
+      body.bearerToken !== undefined && body.bearerToken.trim().length > 0
+        ? body.bearerToken.trim()
+        : (existing?.bearerToken ?? '')
+
+    const result = await probeExternalServer({ url, bearerToken })
+    if (existing) {
+      recordExternalProbe(existing.id, result)
+      engine.reloadProvider()
+    }
+    return result
+  })
+
+  /* ── SSE & WebSocket ──────────────────────────────────── */
 
   app.get('/api/stream', async (request, reply) => {
     reply.hijack()
@@ -236,8 +309,6 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     raw.on('error', cleanup)
   })
 
-  /* ── WebSocket：web 终端的主通道 ─────────────────────── */
-
   app.get('/ws', { websocket: true }, (socket) => {
     const send = (msg: ServerMsg) => {
       if (socket.readyState === 1) socket.send(JSON.stringify(msg))
@@ -256,8 +327,6 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     socket.on('close', off)
     socket.on('error', off)
   })
-
-  /* ── 生产环境静态资源 ─────────────────────────────────── */
 
   const webDir = join(APP_ROOT, 'dist', 'web')
   if (existsSync(webDir)) {
