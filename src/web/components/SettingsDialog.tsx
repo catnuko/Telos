@@ -167,7 +167,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const choose = async () => {
     if (!desktopApi) return
     setBusy('choose')
-    setNote('请选择 opencode.exe…')
+    setNote('请选择 opencode 可执行文件…')
     setInstallLog('')
     try {
       const res = await desktopApi.chooseOpencode()
@@ -257,7 +257,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     </button>
                     {desktopApi && (
                       <button className="btn-ghost" onClick={choose} disabled={busy !== null}>
-                        {busy === 'choose' ? '选择中…' : '选择 exe'}
+                        {busy === 'choose' ? '选择中…' : '选择文件'}
                       </button>
                     )}
                   </div>

@@ -18,6 +18,7 @@
     "dev:desktop": "concurrently -k -n daemon,web,desktop,electron -c yellow,cyan,magenta,green \"pnpm dev:daemon\" \"pnpm dev:web\" \"node scripts/build-desktop.mjs --watch\" \"node scripts/run-electron.mjs\"",
     "build:desktop": "pnpm build:web && pnpm build:daemon && node scripts/build-desktop.mjs",
     "package:win": "pnpm build:desktop && node scripts/package-win.mjs",
+    "package:mac": "pnpm build:desktop && node scripts/package-mac.mjs",
     "start": "node dist/daemon.js",
     "cli": "tsx src/cli/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

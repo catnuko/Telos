@@ -96,6 +96,29 @@ pnpm build     # 前端 -> dist/web，守护进程 -> dist/daemon.js
 pnpm start     # http://127.0.0.1:8787
 ```
 
+## macOS 桌面端（未签名 DMG）
+
+需要 macOS、Node.js ≥ 22 和 pnpm：
+
+```bash
+pnpm install
+pnpm package:mac
+```
+
+默认构建当前 Mac 架构的 DMG（Apple Silicon 为 arm64，Intel 为 x64）。Intel 版本需在 Intel Mac 上执行同一条命令。
+
+产物位于 `release/Telos-0.1.0-arm64.dmg` 或 `release/Telos-0.1.0-x64.dmg`。
+未签名，也不做公证，不需要 Apple Developer 证书。由于系统 Gatekeeper 会拦截未签名应用，安装后若提示“已损坏/无法验证开发者”，请在终端执行：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Telos.app
+```
+
+然后再打开应用。也可以先在「系统设置 → 隐私与安全性」中选择「仍要打开」。仅对从可信来源取得的安装包这样做。
+
+应用把数据放在 `~/Library/Application Support/Telos/`，默认工作区是 `~/Documents/Telos/`。
+opencode 不内置；首次在设置页点击「安装」，桌面端会下载对应架构的 macOS 版本并校验 SHA256。
+
 ## Windows 桌面端
 
 需要 Node.js ≥ 22 和 pnpm。桌面端使用 Electron，本地打包，不依赖 GitHub Actions。

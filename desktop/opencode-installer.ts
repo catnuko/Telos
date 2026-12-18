@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { app, dialog } from 'electron'
 import extractZip from 'extract-zip'
-import { pickWindowsOpencodeAsset, type ReleaseAsset } from './desktop-helpers'
+import { pickMacOpencodeAsset, pickWindowsOpencodeAsset, type ReleaseAsset } from './desktop-helpers'
 
 export interface InstallResult {
   ok: boolean
@@ -22,6 +22,10 @@ interface Release {
 
 export function opencodeTarget(): string {
   return join(app.getPath('userData'), 'bin', process.platform === 'win32' ? 'opencode.exe' : 'opencode')
+}
+
+export function opencodeExecutableName(): string {
+  return process.platform === 'win32' ? 'opencode.exe' : 'opencode'
 }
 
 async function download(url: string, destination: string, progress: Progress): Promise<void> {
@@ -59,7 +63,7 @@ function expectedHash(sums: string, filename: string): string {
 async function findOpencode(dir: string): Promise<string | null> {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
-    if (entry.isFile() && entry.name.toLowerCase() === 'opencode.exe') return path
+    if (entry.isFile() && entry.name.toLowerCase() === opencodeExecutableName()) return path
     if (entry.isDirectory()) {
       const found = await findOpencode(path)
       if (found) return found
@@ -80,6 +84,7 @@ async function replaceOpencode(source: string): Promise<string> {
   const backup = `${target}.bak`
   await mkdir(dirname(target), { recursive: true })
   await copyFile(source, staging)
+  await chmod(staging, 0o755)
   const version = verifyOpencode(staging)
   await rm(backup, { force: true })
   if (existsSync(target)) await rename(target, backup)
@@ -106,25 +111,28 @@ export async function installOpencode(progress: Progress = () => undefined): Pro
   try {
     progress('正在获取 opencode 版本…')
     const release = await latestRelease()
-    const asset = pickWindowsOpencodeAsset(release.assets)
+    const mac = process.platform === 'darwin'
+    const asset = mac ? pickMacOpencodeAsset(release.assets) : pickWindowsOpencodeAsset(release.assets)
     const sums = release.assets.find((item) => item.name === 'SHA256SUMS')
-    if (!asset || !sums) throw new Error('最新 release 缺少 Windows x64 安装包或 SHA256SUMS')
+    if (!asset || !sums) {
+      throw new Error(`最新 release 缺少 ${mac ? `macOS ${process.arch}` : 'Windows x64'} 安装包或 SHA256SUMS`)
+    }
 
     await mkdir(temp, { recursive: true })
-    const zip = join(temp, asset.name)
+    const archive = join(temp, asset.name)
     const sumsFile = join(temp, sums.name)
-    await download(asset.browser_download_url, zip, progress)
+    await download(asset.browser_download_url, archive, progress)
     await download(sums.browser_download_url, sumsFile, () => undefined)
-    const actual = await sha256(zip)
+    const actual = await sha256(archive)
     const expected = expectedHash(await readFile(sumsFile, 'utf8'), asset.name)
     if (actual !== expected) throw new Error('opencode 安装包 SHA256 校验失败')
 
     progress('正在解压 opencode…', 100)
     const extracted = join(temp, 'extracted')
     await mkdir(extracted, { recursive: true })
-    await extractZip(zip, { dir: extracted })
+    await extractZip(archive, { dir: extracted })
     const executable = await findOpencode(extracted)
-    if (!executable) throw new Error('安装包中没有找到 opencode.exe')
+    if (!executable) throw new Error(`安装包中没有找到 ${opencodeExecutableName()}`)
     const version = await replaceOpencode(executable)
     return { ok: true, output: `已安装 opencode ${version}` }
   } catch (error) {
@@ -136,9 +144,11 @@ export async function installOpencode(progress: Progress = () => undefined): Pro
 
 export async function chooseOpencode(): Promise<InstallResult> {
   const result = await dialog.showOpenDialog({
-    title: '选择 opencode.exe',
+    title: '选择 opencode',
     properties: ['openFile'],
-    filters: [{ name: 'opencode', extensions: ['exe'] }],
+    filters: process.platform === 'win32'
+      ? [{ name: 'opencode', extensions: ['exe'] }]
+      : [{ name: 'opencode', extensions: ['*'] }],
   })
   if (result.canceled || !result.filePaths[0]) return { ok: false, output: '已取消选择' }
   try {

@@ -11,6 +11,7 @@ test('desktop scripts are registered', () => {
   assert.match(pkg.scripts?.['dev:desktop'] ?? '', /scripts\/run-electron\.mjs/)
   assert.equal(pkg.scripts?.['build:desktop'], 'pnpm build:web && pnpm build:daemon && node scripts/build-desktop.mjs')
   assert.equal(pkg.scripts?.['package:win'], 'pnpm build:desktop && node scripts/package-win.mjs')
+  assert.equal(pkg.scripts?.['package:mac'], 'pnpm build:desktop && node scripts/package-mac.mjs')
 })
 
 test('electron development launcher exists', () => {
@@ -24,6 +25,14 @@ test('windows packaging launcher exists', () => {
 test('electron launcher clears node-only mode', () => {
   const source = readFileSync('scripts/run-electron.mjs', 'utf8')
   assert.match(source, /delete env\.ELECTRON_RUN_AS_NODE/)
+})
+
+test('macOS packaging launcher exists and disables automatic signing', () => {
+  assert.equal(existsSync('scripts/package-mac.mjs'), true)
+  const source = readFileSync('scripts/package-mac.mjs', 'utf8')
+  assert.match(source, /--mac', 'dir/)
+  assert.match(source, /CSC_IDENTITY_AUTO_DISCOVERY: 'false'/)
+  assert.match(source, /hdiutil/)
 })
 
 test('windows packaging also creates a portable zip', () => {
