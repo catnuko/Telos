@@ -95,7 +95,7 @@ function createWindow(dev: boolean, port: number): void {
     minWidth: 680,
     minHeight: 560,
     title: 'Telos',
-    backgroundColor: '#0b0e13',
+    backgroundColor: '#111114',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),

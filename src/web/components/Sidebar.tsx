@@ -1,9 +1,22 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BudgetPreset, Session } from '../../shared/protocol'
 import { api, timeAgo } from '../api'
-import { useStore } from '../store'
+import { useStore, type ActiveSpace } from '../store'
 import { applyTheme, getTheme, type Theme } from '../theme'
-import { IconDeer, IconMoon, IconPlus, IconSun, IconTrash, IconX } from './Icons'
+import {
+  IconChat,
+  IconClock,
+  IconMoon,
+  IconPlus,
+  IconResource,
+  IconSettings,
+  IconSpark,
+  IconSun,
+  IconTask,
+  IconTrash,
+  IconX,
+  TelosOrb,
+} from './Icons'
 
 const PRESET_LABEL: Record<BudgetPreset, string> = {
   saver: '省钱档',
@@ -14,11 +27,18 @@ const PRESET_LABEL: Record<BudgetPreset, string> = {
 export function Sidebar() {
   const sessions = useStore((s) => s.sessions)
   const active = useStore((s) => s.activeSessionId)
+  const activeSpace = useStore((s) => s.activeSpace)
   const setActive = useStore((s) => s.setActive)
+  const setActiveSpace = useStore((s) => s.setActiveSpace)
   const connected = useStore((s) => s.connected)
   const meta = useStore((s) => s.meta)
   const settings = useStore((s) => s.settings)
+  const tasks = useStore((s) => s.tasks)
+  const approvals = useStore((s) => s.approvals)
+  const resources = useStore((s) => s.resources)
+  const schedules = useStore((s) => s.schedules)
   const viewMode = useStore((s) => s.viewMode)
+  const toggleViewMode = useStore((s) => s.toggleViewMode)
   const openSettings = useStore((s) => s.openSettings)
   const setMobileDrawer = useStore((s) => s.setMobileDrawer)
   const notify = useStore((s) => s.notify)
@@ -31,6 +51,19 @@ export function Sidebar() {
 
   const isDev = viewMode === 'developer'
   const enabledModels = settings ? settings.models.filter((m) => m.enabled).length : 0
+
+  const pendingApprovals = useMemo(
+    () => Object.values(approvals).filter((a) => a.status === 'pending').length,
+    [approvals],
+  )
+  const openTasks = useMemo(
+    () => Object.values(tasks).filter((t) => t.phase === 'running' || t.phase === 'blocked' || t.phase === 'pending').length,
+    [tasks],
+  )
+  const activeSchedules = useMemo(
+    () => Object.values(schedules).filter((sc) => sc.enabled).length,
+    [schedules],
+  )
 
   useEffect(() => {
     if (!confirming) return
@@ -70,6 +103,9 @@ export function Sidebar() {
   function toggleTheme() {
     const next: Theme = theme === 'dark' ? 'light' : 'dark'
     applyTheme(next)
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', next === 'light' ? '#faf8f5' : '#111114')
     setTheme(next)
   }
 
@@ -86,10 +122,40 @@ export function Sidebar() {
     }
   }
 
+  const spaces: Array<{
+    id: ActiveSpace
+    label: string
+    icon: typeof IconChat
+    badge?: number
+    urgent?: boolean
+  }> = [
+    { id: 'chat', label: '对话', icon: IconChat },
+    {
+      id: 'goals',
+      label: isDev ? '任务库' : '目标与事务',
+      icon: IconTask,
+      badge: pendingApprovals > 0 ? pendingApprovals : openTasks || undefined,
+      urgent: pendingApprovals > 0,
+    },
+    {
+      id: 'automations',
+      label: '后台定时',
+      icon: IconClock,
+      badge: activeSchedules || undefined,
+    },
+    {
+      id: 'capabilities',
+      label: isDev ? '资源库' : '能力与连接',
+      icon: IconResource,
+      badge: Object.keys(resources).length || undefined,
+    },
+    { id: 'memory', label: '记忆', icon: IconSpark },
+  ]
+
   const cardSubtitle = (() => {
     if (!meta) return '连接中…'
     if (isDev) return `${meta.provider} · ${meta.model}`
-    if (!meta.ready) return '待连接模型 · 点击去设置'
+    if (!meta.ready) return '待连接模型 · 点击配置'
     const preset = PRESET_LABEL[meta.budgetPreset ?? 'balanced']
     return enabledModels > 0 ? `${preset} · ${enabledModels} 个模型在线` : `${preset} · ${meta.model}`
   })()
@@ -97,49 +163,69 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <span className="brand-mark">
-          <IconDeer size={20} />
+        <span className="brand-orb">
+          <TelosOrb size={30} />
         </span>
         <span className="brand-text">
           <strong>Telos</strong>
-          <em>{isDev ? 'agent harness' : '个人 AI 助手'}</em>
+          <em>{connected ? (meta?.ready ? '个人 AI 代理' : '等待接入大脑') : '重连中…'}</em>
         </span>
         <button
           className="theme-toggle"
           onClick={toggleTheme}
-          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          title={theme === 'dark' ? '切换到暖白浅色主题' : '切换到曜石深色主题'}
+          aria-label={theme === 'dark' ? '切换到暖白浅色主题' : '切换到曜石深色主题'}
         >
           {theme === 'dark' ? <IconSun size={15} /> : <IconMoon size={15} />}
         </button>
         <button
           className="mobile-close-btn"
           onClick={() => setMobileDrawer('none')}
-          title="关闭对话列表"
-          aria-label="关闭对话列表"
+          title="关闭导航"
+          aria-label="关闭导航"
         >
           <IconX size={15} />
         </button>
       </div>
 
-      <button className="new-session" onClick={createSession} disabled={busy}>
-        <IconPlus size={15} />
-        {isDev ? '新建会话' : '开启新对话'}
-      </button>
+      <nav className="space-nav" aria-label="工作空间">
+        {spaces.map((sp) => {
+          const Icon = sp.icon
+          const on = activeSpace === sp.id
+          return (
+            <button
+              key={sp.id}
+              className={`space-item${on ? ' is-on' : ''}`}
+              onClick={() => setActiveSpace(sp.id)}
+            >
+              <Icon size={15} />
+              <span className="space-label">{sp.label}</span>
+              {sp.badge !== undefined && (
+                <em className={`space-badge${sp.urgent ? ' is-urgent' : ''}`}>{sp.badge}</em>
+              )}
+            </button>
+          )
+        })}
+      </nav>
 
-      <div className="side-label">
-        <span>{isDev ? '会话' : '最近对话'}</span>
-        <span className="side-count">{sessions.length}</span>
+      <div className="side-divider" />
+
+      <div className="side-head-row">
+        <span className="side-label-text">{isDev ? '会话列表' : '对话线程'}</span>
+        <button className="new-session-mini" onClick={createSession} disabled={busy} title="开启新对话">
+          <IconPlus size={13} />
+          新对话
+        </button>
       </div>
 
       <div className="session-list">
-        {sessions.length === 0 && <p className="side-empty">还没有对话。点上方按钮开始交代第一件事。</p>}
+        {sessions.length === 0 && <p className="side-empty">还没有对话，点右上角开始。</p>}
         {sessions.map((s) => (
           <div
             key={s.id}
             role="button"
             tabIndex={0}
-            className={`session-item${s.id === active ? ' is-active' : ''}`}
+            className={`session-item${s.id === active && activeSpace === 'chat' ? ' is-active' : ''}`}
             onClick={() => setActive(s.id)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -173,13 +259,28 @@ export function Sidebar() {
         ))}
       </div>
 
-      <button className="daemon-card daemon-card-btn" onClick={() => openSettings('models')} title="打开模型与预算设置">
-        <span className={`dot ${connected ? (meta?.ready ? 'dot-on' : 'dot-warn') : 'dot-off'}`} />
-        <div className="daemon-meta">
-          <strong>{connected ? (isDev ? 'daemon 在线' : meta?.ready ? '助手在线' : '待连接模型') : '服务已断开'}</strong>
-          <span>{cardSubtitle}</span>
+      <div className="side-footer">
+        <button className="daemon-card daemon-card-btn" onClick={() => openSettings('models')} title="打开设置（⌘,）">
+          <span className={`dot ${connected ? (meta?.ready ? 'dot-on' : 'dot-warn') : 'dot-off'}`} />
+          <div className="daemon-meta">
+            <strong>{connected ? (meta?.ready ? '本机运行中' : '连接模型') : '服务已断开'}</strong>
+            <span>{cardSubtitle}</span>
+          </div>
+          <IconSettings size={14} className="daemon-gear" />
+        </button>
+        <div className="side-foot-links">
+          <button className="side-foot-pill" onClick={() => openSettings('workspace')}>
+            手机扫码 / 局域网
+          </button>
+          <button
+            className={`side-foot-pill${isDev ? ' is-dev' : ''}`}
+            onClick={toggleViewMode}
+            title="切换普通助手视图与开发者视图"
+          >
+            {isDev ? '开发者视图' : '助手视图'}
+          </button>
         </div>
-      </button>
+      </div>
     </aside>
   )
 }

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0b0e13" />
+    <meta name="theme-color" content="#111114" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -20,7 +20,7 @@
         if (saved === 'light' || saved === 'dark') {
           document.documentElement.dataset.theme = saved
           document.querySelector('meta[name="color-scheme"]').setAttribute('content', saved)
-          document.querySelector('meta[name="theme-color"]').setAttribute('content', saved === 'light' ? '#f3f5f8' : '#0b0e13')
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', saved === 'light' ? '#faf8f5' : '#111114')
         }
       } catch (e) {}
     </script>

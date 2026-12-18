@@ -19,6 +19,7 @@ export type SettingsSection = 'models' | 'external' | 'workspace' | 'about'
 export type ViewMode = 'assistant' | 'developer'
 export type MobileDrawer = 'none' | 'sidebar' | 'aside'
 export type AuthStatus = 'checking' | 'ok' | 'locked'
+export type ActiveSpace = 'chat' | 'goals' | 'automations' | 'capabilities' | 'memory'
 
 export interface Toast {
   id: string
@@ -67,6 +68,7 @@ interface State {
   settings: SettingsState | null
   asideCollapsed: boolean
   mobileDrawer: MobileDrawer
+  activeSpace: ActiveSpace
   viewMode: ViewMode
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
@@ -82,6 +84,7 @@ interface State {
   toggleAside(): void
   setMobileDrawer(drawer: MobileDrawer): void
   toggleMobileDrawer(drawer: Exclude<MobileDrawer, 'none'>): void
+  setActiveSpace(space: ActiveSpace): void
   setViewMode(mode: ViewMode): void
   toggleViewMode(): void
 }
@@ -114,6 +117,7 @@ export const useStore = create<State>()((set, get) => ({
   settings: null,
   asideCollapsed: false,
   mobileDrawer: 'none',
+  activeSpace: 'chat',
   viewMode: loadViewMode(),
 
   setSettingsOpen(v) {
@@ -147,6 +151,10 @@ export const useStore = create<State>()((set, get) => ({
 
   toggleMobileDrawer(drawer) {
     set({ mobileDrawer: get().mobileDrawer === drawer ? 'none' : drawer })
+  },
+
+  setActiveSpace(space) {
+    set({ activeSpace: space, mobileDrawer: 'none' })
   },
 
   setViewMode(mode) {
@@ -290,7 +298,7 @@ export const useStore = create<State>()((set, get) => ({
   },
 
   setActive(id) {
-    set({ activeSessionId: id, mobileDrawer: 'none' })
+    set({ activeSessionId: id, activeSpace: 'chat', mobileDrawer: 'none' })
   },
 
   dismissToast(id) {

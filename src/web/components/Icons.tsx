@@ -1,3 +1,5 @@
+import { useId } from 'react'
+
 interface IconProps {
   size?: number
   className?: string
@@ -174,6 +176,73 @@ export function IconQr({ size = 15, className }: IconProps) {
       <rect x="14" y="3" width="7" height="7" rx="1" />
       <rect x="3" y="14" width="7" height="7" rx="1" />
       <path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 19h2" />
+    </svg>
+  )
+}
+
+export function IconChat({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M5 18.5 3.5 21l4.2-1.2A8.5 8.5 0 1 0 5 18.5Z" />
+    </svg>
+  )
+}
+
+export function IconClock({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </svg>
+  )
+}
+
+export function IconSettings({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+    </svg>
+  )
+}
+
+export function IconMenu({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M4 7h16M4 12h16M4 17h11" />
+    </svg>
+  )
+}
+
+/** 标志性 Telos Orb 品牌徽标：暖琥珀-珊瑚光球 + 四芒星标（τέλος：目的与方向）。 */
+export function TelosOrb({ size = 28, className }: IconProps) {
+  const uid = useId().replace(/:/g, '')
+  const orbId = `telosOrbGrad-${uid}`
+  const shineId = `telosOrbShine-${uid}`
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <radialGradient id={orbId} cx="36%" cy="30%" r="70%">
+          <stop offset="0%" stopColor="#fff3de" />
+          <stop offset="30%" stopColor="#f8be78" />
+          <stop offset="70%" stopColor="#e27a56" />
+          <stop offset="100%" stopColor="#8b3d5c" />
+        </radialGradient>
+        <radialGradient id={shineId} cx="34%" cy="26%" r="44%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.7" />
+          <stop offset="60%" stopColor="#ffffff" stopOpacity="0.1" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <circle cx="32" cy="32" r="29" stroke="#f0a868" strokeOpacity="0.28" strokeWidth="1.2" />
+      <circle cx="32" cy="32" r="24" fill={`url(#${orbId})`} />
+      <circle cx="32" cy="32" r="24" fill={`url(#${shineId})`} />
+      <path
+        d="M32 16.5 C33 26 38 31 47.5 32 C38 33 33 38 32 47.5 C31 38 26 33 16.5 32 C26 31 31 26 32 16.5 Z"
+        fill="#17141d"
+        fillOpacity="0.82"
+      />
+      <circle cx="32" cy="32" r="2.8" fill="#fff4e3" />
     </svg>
   )
 }

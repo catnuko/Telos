@@ -1,9 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#0b0e13"/>
-  <rect x="4" y="4" width="56" height="56" rx="11" stroke="#e0a458" stroke-opacity="0.28" stroke-width="1.5"/>
-  <g transform="translate(8,8) scale(2)">
-    <path d="M12 21v-6.2M12 14.8c-1.1-2.6-3-4.2-5.4-4.7M12 14.8c1.1-2.6 3-4.2 5.4-4.7" stroke="#e0a458" stroke-width="1.7" stroke-linecap="round"/>
-    <path d="M6.6 10.1C4.9 8.4 4.4 6.2 5.2 4.2c1.6.7 2.6 2 2.9 3.7M17.4 10.1c1.7-1.7 2.2-3.9 1.4-5.9-1.6.7-2.6 2-2.9 3.7" stroke="#e0a458" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="12" cy="13.6" r="1.7" fill="#f5c680"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f1d26"/>
+      <stop offset="55%" stop-color="#141319"/>
+      <stop offset="100%" stop-color="#0d0c11"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#ffba7a" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#e87a5d" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#e87a5d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#fff2dc"/>
+      <stop offset="28%" stop-color="#f8be78"/>
+      <stop offset="68%" stop-color="#e27a56"/>
+      <stop offset="100%" stop-color="#8b3d5c"/>
+    </radialGradient>
+    <radialGradient id="shine" cx="36%" cy="28%" r="42%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="120" y1="90" x2="392" y2="422" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffe4c4" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#f09c67" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#c46b84" stop-opacity="0.28"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect x="8" y="8" width="496" height="496" rx="108" stroke="#ffffff" stroke-opacity="0.07" stroke-width="2"/>
+  <circle cx="256" cy="248" r="210" fill="url(#halo)"/>
+  <circle cx="256" cy="256" r="158" stroke="url(#ring)" stroke-width="3" fill="none"/>
+  <circle cx="256" cy="256" r="126" fill="url(#orb)"/>
+  <circle cx="256" cy="256" r="126" fill="url(#shine)"/>
+  <!-- Telos 4-point guiding star (τέλος: purpose & direction) -->
+  <path d="M256 174 C261 224 288 251 338 256 C288 261 261 288 256 338 C251 288 224 261 174 256 C224 251 251 224 256 174 Z" fill="#17141d" fill-opacity="0.82"/>
+  <circle cx="256" cy="256" r="15" fill="#fff3e0"/>
 </svg>

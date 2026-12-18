@@ -12,7 +12,7 @@ import type {
 } from '../../shared/protocol'
 import { api, clock } from '../api'
 import { useStore } from '../store'
-import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconPaperclip, IconResource, IconSend, IconSpark, IconStop, IconTask, IconX } from './Icons'
+import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconMenu, IconPaperclip, IconSend, IconSettings, IconStop, IconX, TelosOrb } from './Icons'
 import { Markdown } from './Markdown'
 
 const TOOL_LABELS: Record<string, string> = {
@@ -66,8 +66,8 @@ export function ChatPanel() {
   const settings = useStore((s) => s.settings)
   const meta = useStore((s) => s.meta)
   const viewMode = useStore((s) => s.viewMode)
-  const tasks = useStore((s) => s.tasks)
   const openSettings = useStore((s) => s.openSettings)
+  const setActiveSpace = useStore((s) => s.setActiveSpace)
   const toggleMobileDrawer = useStore((s) => s.toggleMobileDrawer)
   const notify = useStore((s) => s.notify)
 
@@ -86,9 +86,9 @@ export function ChatPanel() {
 
   const isDev = viewMode === 'developer'
   const session = sessions.find((s) => s.id === sessionId) ?? null
-  const openTasks = useMemo(
-    () => Object.values(tasks).filter((t) => t.phase === 'running' || t.phase === 'blocked' || t.phase === 'pending').length,
-    [tasks],
+  const pendingApprovals = useMemo(
+    () => Object.values(approvals).filter((a) => a.status === 'pending').length,
+    [approvals],
   )
   const currentPreset: BudgetPreset = settings?.budgetPreset ?? meta?.budgetPreset ?? 'balanced'
   const needsSetup = Boolean(settings && !settings.ready)
@@ -258,21 +258,20 @@ export function ChatPanel() {
         <button
           className="mobile-nav-btn mobile-nav-left"
           onClick={() => toggleMobileDrawer('sidebar')}
-          title="打开对话列表"
-          aria-label="打开对话列表"
+          title="切换对话线程"
+          aria-label="切换对话线程"
         >
-          <IconTask size={15} />
-          <span>对话</span>
+          <IconMenu size={16} />
         </button>
         <div className="main-title">
           <h1>{session?.title ?? '新对话'}</h1>
           <div className="main-sub">
             {activeRun ? (
               <span className="run-chip is-live">
-                <span className="pulse" /> {isDev ? activeRun.title : '助手正在处理'} · 第 {activeRun.stepCount || 1} 步
+                <span className="pulse" /> {isDev ? activeRun.title : '正在推进目标'} · 第 {activeRun.stepCount || 1} 步
               </span>
             ) : (
-              <span className="run-chip">{needsSetup ? '等待连接模型' : '随时待命'}</span>
+              <span className="run-chip">{needsSetup ? '等待接入大脑' : '随时待命'}</span>
             )}
             {isDev && (
               <>
@@ -283,20 +282,23 @@ export function ChatPanel() {
           </div>
         </div>
         <div className="main-head-actions">
+          {pendingApprovals > 0 && (
+            <button className="approval-pill-btn" onClick={() => setActiveSpace('goals')}>
+              待你确认 · {pendingApprovals}
+            </button>
+          )}
           {activeRun && (
             <button className="ghost-btn" onClick={cancelRun}>
               <IconStop size={12} /> 停止
             </button>
           )}
           <button
-            className="mobile-nav-btn mobile-nav-right"
-            onClick={() => toggleMobileDrawer('aside')}
-            title="打开事务、能力与定时面板"
-            aria-label="打开事务、能力与定时面板"
+            className={`status-pill-btn${needsSetup ? ' is-attn' : ''}`}
+            onClick={() => openSettings('models')}
+            title="打开设置（⌘,）"
           >
-            <IconResource size={15} />
-            <span>{isDev ? '面板' : '能力'}</span>
-            {openTasks > 0 && <em className="tab-badge">{openTasks}</em>}
+            <IconSettings size={14} />
+            <span className="hide-mobile">{needsSetup ? '连接模型' : '设置'}</span>
           </button>
         </div>
       </header>
@@ -330,8 +332,8 @@ export function ChatPanel() {
         })}
         {showThinking && (
           <div className="thinking-row" aria-live="polite">
-            <span className="agent-mark">◈</span>
-            <span>{isDev ? '主控正在调度' : '助手正在规划资源'}</span>
+            <TelosOrb size={18} />
+            <span>{isDev ? '主控正在调度' : '正在思考并规划资源'}</span>
             <span className="thinking-dots" aria-hidden="true">
               <i />
               <i />
@@ -498,29 +500,50 @@ function EmptyState({
   onPick: (text: string) => void
   onConnect: (protocol: ModelProtocol) => void
 }) {
-  const examples = [
-    '帮我整理工作区里的文件，按类型列一份清晰清单',
-    '用脚本统计当前目录里最近改动过的文件，并总结重点',
-    '把工作区里的说明文档改写成三步上手指南',
+  const starters = [
+    {
+      icon: '🗂',
+      title: '整理工作区文件',
+      desc: '扫描目录结构、归类文档并给出整理方案',
+      prompt: '帮我整理工作区里的文件，按类型和最近修改时间列一份清晰清单并给出整理建议',
+    },
+    {
+      icon: '⚡',
+      title: '运行脚本分析数据',
+      desc: '交给极简 Bash 执行者自动统计与提炼重点',
+      prompt: '写个简短脚本统计工作区里最近改动过的文件，并总结核心变化',
+    },
+    {
+      icon: '🌐',
+      title: '网页调研与对比',
+      desc: '调用本机无头浏览器浏览网页并汇总结论',
+      prompt: '用无头浏览器帮我调研今天值得关注的 AI 工具动态，整理成 5 条简报',
+    },
+    {
+      icon: '⏰',
+      title: '设置后台定时早报',
+      desc: '关掉应用也能按 Cron 周期自动在后台运行',
+      prompt: '帮我创建一个每天早上 9 点的定时任务：检查工作区待办清单并给我生成一份简洁晨报',
+    },
   ]
   return (
-    <div className="empty">
-      <div className="empty-mark">
-        <IconSpark size={22} />
+    <div className="empty muse-welcome">
+      <div className="welcome-orb-wrap">
+        <TelosOrb size={62} />
       </div>
-      <h2>告诉我你想办什么事</h2>
+      <h2>嗨，今天想把什么事交给我？</h2>
       <p>
-        所有数据留在你自己电脑上。日常问答直接秒回；复杂事务会自动拆解，按难度分配合适的模型与工具去执行，敏感操作前会先征求你的同意。
+        说出你的目标就行——数据 100% 留在你自己的电脑上。简单问题秒回，复杂事务我会自己分配合适的模型与工具去跑，涉及改动或超预算前一定会先问你。
       </p>
 
       {needsSetup ? (
         <div className="onboarding-card">
           <div className="onboarding-head">
-            <span className="badge badge-warn">首次使用 · 仅需 1 步</span>
-            <strong>先给助手接上大脑</strong>
+            <span className="badge badge-warn">首次启程 · 1 分钟接通</span>
+            <strong>先为 Telos 接上大脑</strong>
           </div>
           <p className="onboarding-desc">
-            支持任意 OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）与 Anthropic 兼容接口。可以同时放多个不同档位模型，由助手按任务自动调度。
+            支持任意 OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）与 Anthropic 兼容接口，密钥通过系统钥匙串加密保存。你可以同时放入快/强多档模型，由 Telos 按任务难度自动调度。
           </p>
           <div className="onboarding-actions">
             <button className="btn-primary" onClick={() => onConnect('openai')}>
@@ -532,10 +555,14 @@ function EmptyState({
           </div>
         </div>
       ) : (
-        <div className="examples">
-          {examples.map((e) => (
-            <button key={e} className="example" onClick={() => onPick(e)}>
-              {e}
+        <div className="starter-grid">
+          {starters.map((item) => (
+            <button key={item.title} className="starter-card" onClick={() => onPick(item.prompt)}>
+              <span className="starter-icon">{item.icon}</span>
+              <span className="starter-body">
+                <strong>{item.title}</strong>
+                <em>{item.desc}</em>
+              </span>
             </button>
           ))}
         </div>
@@ -566,8 +593,8 @@ function MessageRow({ message, streaming, isDev }: { message: Message; streaming
           <span>你</span>
         ) : (
           <>
-            <span className="agent-mark">◈</span>
-            <span>{isWorker ? (isDev ? '执行者' : '执行回报') : isDev ? '主控' : 'Telos 助手'}</span>
+            <TelosOrb size={18} />
+            <span>{isWorker ? (isDev ? '执行者' : '执行回报') : isDev ? '主控' : 'Telos'}</span>
           </>
         )}
         <span className="msg-time">{clock(message.createdAt)}</span>

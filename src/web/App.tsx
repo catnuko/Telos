@@ -2,12 +2,12 @@ import { useEffect, useRef } from 'react'
 import type { AuthStatusBody, ServerMsg, Session, SettingsState } from '../shared/protocol'
 import { api, setUnauthorizedHandler } from './api'
 import { useStore } from './store'
-import { Aside } from './components/Aside'
 import { AuthGate } from './components/AuthGate'
 import { ChatPanel } from './components/Chat'
+import { MobileTabBar } from './components/MobileTabBar'
 import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
-import { StatusBar } from './components/StatusBar'
+import { SpaceCanvas } from './components/SpaceCanvas'
 import { Toasts } from './components/Toasts'
 
 function useSocket(enabled: boolean) {
@@ -66,12 +66,11 @@ export function App() {
   const connected = useStore((s) => s.connected)
   const hydrated = useStore((s) => s.hydrated)
   const sessions = useStore((s) => s.sessions)
+  const activeSpace = useStore((s) => s.activeSpace)
   const setActive = useStore((s) => s.setActive)
   const settingsOpen = useStore((s) => s.settingsOpen)
   const setSettingsOpen = useStore((s) => s.setSettingsOpen)
   const setSettings = useStore((s) => s.setSettings)
-  const asideCollapsed = useStore((s) => s.asideCollapsed)
-  const toggleAside = useStore((s) => s.toggleAside)
   const mobileDrawer = useStore((s) => s.mobileDrawer)
   const setMobileDrawer = useStore((s) => s.setMobileDrawer)
   const bootstrapped = useRef(false)
@@ -89,7 +88,6 @@ export function App() {
         setAuth(res.required && !res.authenticated ? 'locked' : 'ok', res.required)
       })
       .catch(() => {
-        // 断网或启动中先放行，待后续请求/重连再同步
         if (active) setAuth('ok', false)
       })
     return () => {
@@ -107,18 +105,12 @@ export function App() {
       if (e.key === ',') {
         e.preventDefault()
         setSettingsOpen(!useStore.getState().settingsOpen)
-      } else if (e.key.toLowerCase() === 'b' && !e.shiftKey) {
-        const tag = (e.target as HTMLElement | null)?.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-        e.preventDefault()
-        toggleAside()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [setSettingsOpen, toggleAside, setMobileDrawer])
+  }, [setSettingsOpen, setMobileDrawer])
 
-  // 启动后拉取一次完整设置，让提示条明确告知是否缺少可用的模型资源
   useEffect(() => {
     if (!connected || authStatus !== 'ok') return
     void api<SettingsState>('/api/settings')
@@ -127,7 +119,6 @@ export function App() {
   }, [connected, authStatus, setSettings])
 
   useEffect(() => {
-    // 必须等 ready 快照落下来再判断，否则 socket 刚连上、会话还没到，会凭空建一个空会话
     if (!connected || !hydrated || authStatus !== 'ok' || bootstrapped.current) return
     bootstrapped.current = true
     if (useStore.getState().sessions.length === 0) {
@@ -138,7 +129,7 @@ export function App() {
   if (authStatus === 'checking') {
     return (
       <div className="auth-gate">
-        <div className="auth-checking">正在连接 Telos…</div>
+        <div className="auth-checking">正在唤醒 Telos…</div>
       </div>
     )
   }
@@ -148,16 +139,13 @@ export function App() {
   }
 
   return (
-    <div
-      className={`app${asideCollapsed ? ' is-aside-collapsed' : ''}${mobileDrawer !== 'none' ? ` mobile-drawer-${mobileDrawer}` : ''}`}
-    >
+    <div className={`app muse-shell${mobileDrawer !== 'none' ? ` mobile-drawer-${mobileDrawer}` : ''}`}>
       <Sidebar />
-      <ChatPanel />
-      <Aside />
+      {activeSpace === 'chat' ? <ChatPanel /> : <SpaceCanvas />}
       {mobileDrawer !== 'none' && (
         <div className="drawer-backdrop" onClick={() => setMobileDrawer('none')} aria-hidden="true" />
       )}
-      <StatusBar />
+      <MobileTabBar />
       <Toasts />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
