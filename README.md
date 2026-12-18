@@ -1,14 +1,14 @@
 <div align="center">
-  <img src="public/icon.svg" width="104" height="104" alt="Telos Mascot Logo" />
+  <img src="public/icon-512.png" width="112" height="112" alt="Telos Mascot Logo" />
   <h1>Telos</h1>
   <p><strong>开源、可自托管的个人 AI 代理 · 把目标交给它，把数据留在你自己手里</strong></p>
   <p><em>An Open-Source, Self-Hosted Personal AI Agent — Inspired by Muse, Built for Sovereignty.</em></p>
 
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-f0a868?style=flat-square" alt="Apache 2.0" /></a>
-    <img src="https://img.shields.io/badge/Node-%E2%89%A522-5bc493?style=flat-square" alt="Node 22+" />
-    <img src="https://img.shields.io/badge/Models-OpenAI%20%7C%20Anthropic%20%7C%20Ollama-8aa4f8?style=flat-square" alt="Multi-Model" />
-    <img src="https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20PWA%20%7C%20Docker-e27a56?style=flat-square" alt="Cross-Platform" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-5b9bd5?style=flat-square" alt="Apache 2.0" /></a>
+    <img src="https://img.shields.io/badge/Node-%E2%89%A522-4ea88a?style=flat-square" alt="Node 22+" />
+    <img src="https://img.shields.io/badge/Models-OpenAI%20%7C%20Anthropic%20%7C%20Ollama-6b8fd4?style=flat-square" alt="Multi-Model" />
+    <img src="https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20PWA%20%7C%20Docker-4a8fd0?style=flat-square" alt="Cross-Platform" />
   </p>
 
   <p>
@@ -43,17 +43,17 @@
 
 ## 界面预览
 
-> 遵循 **「对妈妈和工程师用同一块屏幕」** 的克制设计：暖曜石深色 / 暖白浅色双主题，用五大清晰空间（**对话 · 目标与事务 · 后台定时 · 能力与连接 · 记忆**）替代冰冷的开发者控制台。
+> 遵循 **「对妈妈和工程师用同一块屏幕」** 的克制设计：低饱和冷调 **晴空雾蓝浅色（Mist Porcelain）** 与 **深海雾蓝暗色（Ocean Slate）** 双主题，搭配温柔轻盈的陶瓷质感小白鲸形象，用五大清晰空间（**对话 · 目标与事务 · 后台定时 · 能力与连接 · 记忆**）替代冰冷的开发者控制台。
 
 <p align="center">
-  <img src="docs/images/telos-desktop-dark.png" alt="Telos 桌面端（暖曜石深色主题）" width="100%" />
+  <img src="docs/images/telos-desktop-light.png" alt="Telos 桌面端（晴空雾蓝浅色主题）" width="100%" />
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/telos-desktop-light.png" alt="暖白浅色主题" />
-      <br /><sub><b>暖白浅色主题（Alabaster Silk）</b> · 像聊微信一样自然交代目标</sub>
+      <img src="docs/images/telos-desktop-dark.png" alt="深海雾蓝暗色主题" />
+      <br /><sub><b>深海雾蓝暗色主题（Ocean Slate）</b> · 夜间专注不刺眼</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/images/telos-capabilities-space.png" alt="能力与连接统一资源池" />
@@ -63,7 +63,7 @@
 </table>
 
 <p align="center">
-  <img src="docs/images/telos-mobile-dark.png" alt="Telos iPhone PWA 移动端" width="320" />
+  <img src="docs/images/telos-mobile-light.png" alt="Telos iPhone PWA 移动端" width="320" />
   <br /><sub><b>移动端自适应体验（iPhone 免自签全屏 PWA）</b> · 原生质感底部导航栏 + 一键扫码配对</sub>
 </p>
 
@@ -102,7 +102,7 @@ pnpm install
 pnpm dev
 
 # 或直接打包原生桌面安装包
-pnpm package:mac    # -> release/Telos-0.1.0-arm64.dmg（内置极简卡通伴侣图标）
+pnpm package:mac    # -> release/Telos-0.1.0-arm64.dmg（内置晴空小白鲸原生图标）
 pnpm package:win    # -> release/Telos-0.1.0-setup.exe & 便携版 ZIP
 ```
 
@@ -168,7 +168,7 @@ pnpm cli -- status
 
 Telos 坚持 **「极简内核 + 极致体验 + 数据归己」** 的工程哲学：不引入臃肿黑盒框架，全部核心代码可读、可审计、可由个人完全掌控。
 
-- **已完成**：双协议多模型池、统一资源调度与预算护栏、极简 `bash` 执行者、无头浏览器、Cron 后台定时、Streamable HTTP 外部 MCP / 远程设备、多模态附件与视觉、加密凭证库、一键局域网与手机扫码配对、iOS PWA、Docker 一键部署、Muse 风格五空间界面与双主题。
+- **已完成**：双协议多模型池、统一资源调度与预算护栏、极简 `bash` 执行者、无头浏览器、Cron 后台定时、Streamable HTTP 外部 MCP / 远程设备、多模态附件与视觉、加密凭证库、一键局域网与手机扫码配对、iOS PWA、Docker 一键部署、Muse 风格五空间界面与晴空/深海雾蓝双主题。
 - **下一步欢迎一起共建**：今日/本月 Token 与花费账单面板、高危命令二次风控提示、Telegram / 飞书 / 企微等主动推送通道、语音交互与 Artifact 富结果预览。
 
 欢迎提 Issue、PR 或 Star 支持！

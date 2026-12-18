@@ -105,7 +105,7 @@ export function Sidebar() {
     applyTheme(next)
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', next === 'light' ? '#faf8f5' : '#111114')
+      ?.setAttribute('content', next === 'light' ? '#f4f8fc' : '#0f151e')
     setTheme(next)
   }
 
@@ -173,8 +173,8 @@ export function Sidebar() {
         <button
           className="theme-toggle"
           onClick={toggleTheme}
-          title={theme === 'dark' ? '切换到暖白浅色主题' : '切换到曜石深色主题'}
-          aria-label={theme === 'dark' ? '切换到暖白浅色主题' : '切换到曜石深色主题'}
+          title={theme === 'dark' ? '切换到晴空雾蓝浅色主题' : '切换到深海雾蓝暗色主题'}
+          aria-label={theme === 'dark' ? '切换到晴空雾蓝浅色主题' : '切换到深海雾蓝暗色主题'}
         >
           {theme === 'dark' ? <IconSun size={15} /> : <IconMoon size={15} />}
         </button>

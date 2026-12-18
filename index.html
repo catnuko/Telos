@@ -1,27 +1,26 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#111114" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#f4f8fc" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Telos" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" href="/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Telos · 个人 AI 助手</title>
     <script>
-      // 在样式加载前定主题，避免亮色用户第一次进入时闪一下暗色
+      // 在样式加载前定主题，避免深色用户第一次进入时闪一下浅色
       try {
         var saved = localStorage.getItem('telos-theme')
-        if (saved === 'light' || saved === 'dark') {
-          document.documentElement.dataset.theme = saved
-          document.querySelector('meta[name="color-scheme"]').setAttribute('content', saved)
-          document.querySelector('meta[name="theme-color"]').setAttribute('content', saved === 'light' ? '#faf8f5' : '#111114')
-        }
+        var theme = saved === 'dark' ? 'dark' : 'light'
+        document.documentElement.dataset.theme = theme
+        document.querySelector('meta[name="color-scheme"]').setAttribute('content', theme)
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', theme === 'light' ? '#f4f8fc' : '#0f151e')
       } catch (e) {}
     </script>
   </head>

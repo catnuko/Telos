@@ -7,15 +7,17 @@ export function getTheme(): Theme {
     const saved = localStorage.getItem(KEY)
     if (saved === 'light' || saved === 'dark') return saved
   } catch {
-    // 隐私模式下 localStorage 可能不可用，退回默认暗色
+    // 隐私模式下 localStorage 可能不可用，退回默认晴空浅色
   }
-  return 'dark'
+  return 'light'
 }
 
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme
   const meta = document.querySelector('meta[name="color-scheme"]')
   if (meta) meta.setAttribute('content', theme)
+  const themeColor = document.querySelector('meta[name="theme-color"]')
+  if (themeColor) themeColor.setAttribute('content', theme === 'light' ? '#f4f8fc' : '#0f151e')
   try {
     localStorage.setItem(KEY, theme)
   } catch {
