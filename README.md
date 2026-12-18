@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="public/icon.svg" width="96" height="96" alt="Telos Logo" />
+  <img src="public/icon-512.png" width="112" height="112" alt="Telos Plush Mascot Logo" />
   <h1>Telos</h1>
   <p><strong>开源、可自托管的个人 AI 代理 · 把目标交给它，把数据留在你自己手里</strong></p>
   <p><em>An Open-Source, Self-Hosted Personal AI Agent — Inspired by Muse, Built for Sovereignty.</em></p>
@@ -102,7 +102,7 @@ pnpm install
 pnpm dev
 
 # 或直接打包原生桌面安装包
-pnpm package:mac    # -> release/Telos-0.1.0-arm64.dmg（内置 Telos Orb 图标）
+pnpm package:mac    # -> release/Telos-0.1.0-arm64.dmg（内置卡通毛绒吉祥物图标）
 pnpm package:win    # -> release/Telos-0.1.0-setup.exe & 便携版 ZIP
 ```
 

@@ -1,5 +1,3 @@
-import { useId } from 'react'
-
 interface IconProps {
   size?: number
   className?: string
@@ -214,36 +212,17 @@ export function IconMenu({ size = 16, className }: IconProps) {
   )
 }
 
-/** 标志性 Telos Orb 品牌徽标：暖琥珀-珊瑚光球 + 四芒星标（τέλος：目的与方向）。 */
+/** Telos 卡通毛绒吉祥物头像（透明抠图，自适应深/浅双主题）。 */
 export function TelosOrb({ size = 28, className }: IconProps) {
-  const uid = useId().replace(/:/g, '')
-  const orbId = `telosOrbGrad-${uid}`
-  const shineId = `telosOrbShine-${uid}`
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
-      <defs>
-        <radialGradient id={orbId} cx="36%" cy="30%" r="70%">
-          <stop offset="0%" stopColor="#fff3de" />
-          <stop offset="30%" stopColor="#f8be78" />
-          <stop offset="70%" stopColor="#e27a56" />
-          <stop offset="100%" stopColor="#8b3d5c" />
-        </radialGradient>
-        <radialGradient id={shineId} cx="34%" cy="26%" r="44%">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.7" />
-          <stop offset="60%" stopColor="#ffffff" stopOpacity="0.1" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <circle cx="32" cy="32" r="29" stroke="#f0a868" strokeOpacity="0.28" strokeWidth="1.2" />
-      <circle cx="32" cy="32" r="24" fill={`url(#${orbId})`} />
-      <circle cx="32" cy="32" r="24" fill={`url(#${shineId})`} />
-      <path
-        d="M32 16.5 C33 26 38 31 47.5 32 C38 33 33 38 32 47.5 C31 38 26 33 16.5 32 C26 31 31 26 32 16.5 Z"
-        fill="#17141d"
-        fillOpacity="0.82"
-      />
-      <circle cx="32" cy="32" r="2.8" fill="#fff4e3" />
-    </svg>
+    <img
+      src="/mascot.png"
+      alt="Telos"
+      width={size}
+      height={size}
+      draggable={false}
+      className={className ? `telos-mascot-img ${className}` : 'telos-mascot-img'}
+    />
   )
 }
 

@@ -31,7 +31,7 @@ export function AuthGate({ onUnlocked }: { onUnlocked: () => void }) {
       <div className="auth-card">
         <div className="auth-brand">
           <span className="brand-orb">
-            <TelosOrb size={40} />
+            <TelosOrb size={54} />
           </span>
           <div>
             <h1>解锁 Telos</h1>

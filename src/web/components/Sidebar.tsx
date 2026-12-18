@@ -164,7 +164,7 @@ export function Sidebar() {
     <aside className="sidebar">
       <div className="brand">
         <span className="brand-orb">
-          <TelosOrb size={30} />
+          <TelosOrb size={36} />
         </span>
         <span className="brand-text">
           <strong>Telos</strong>

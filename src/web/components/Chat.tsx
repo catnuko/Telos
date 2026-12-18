@@ -332,7 +332,7 @@ export function ChatPanel() {
         })}
         {showThinking && (
           <div className="thinking-row" aria-live="polite">
-            <TelosOrb size={18} />
+            <TelosOrb size={22} />
             <span>{isDev ? '主控正在调度' : '正在思考并规划资源'}</span>
             <span className="thinking-dots" aria-hidden="true">
               <i />
@@ -529,7 +529,7 @@ function EmptyState({
   return (
     <div className="empty muse-welcome">
       <div className="welcome-orb-wrap">
-        <TelosOrb size={62} />
+        <TelosOrb size={92} />
       </div>
       <h2>嗨，今天想把什么事交给我？</h2>
       <p>
@@ -593,7 +593,7 @@ function MessageRow({ message, streaming, isDev }: { message: Message; streaming
           <span>你</span>
         ) : (
           <>
-            <TelosOrb size={18} />
+            <TelosOrb size={24} />
             <span>{isWorker ? (isDev ? '执行者' : '执行回报') : isDev ? '主控' : 'Telos'}</span>
           </>
         )}
