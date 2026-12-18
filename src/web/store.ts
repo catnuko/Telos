@@ -18,6 +18,7 @@ import type {
 export type SettingsSection = 'models' | 'external' | 'workspace' | 'about'
 export type ViewMode = 'assistant' | 'developer'
 export type MobileDrawer = 'none' | 'sidebar' | 'aside'
+export type AuthStatus = 'checking' | 'ok' | 'locked'
 
 export interface Toast {
   id: string
@@ -45,6 +46,8 @@ function persistViewMode(mode: ViewMode): void {
 }
 
 interface State {
+  authStatus: AuthStatus
+  authRequired: boolean
   connected: boolean
   meta: DaemonMeta | null
   sessions: Session[]
@@ -67,6 +70,7 @@ interface State {
   viewMode: ViewMode
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
+  setAuth(status: AuthStatus, required?: boolean): void
   setConnected(v: boolean): void
   setActive(id: string): void
   dismissToast(id: string): void
@@ -89,6 +93,8 @@ function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
 }
 
 export const useStore = create<State>()((set, get) => ({
+  authStatus: 'checking',
+  authRequired: false,
   connected: false,
   meta: null,
   sessions: [],
@@ -269,6 +275,14 @@ export const useStore = create<State>()((set, get) => ({
       default:
         break
     }
+  },
+
+  setAuth(status, required) {
+    set((prev) => ({
+      authStatus: status,
+      authRequired: required ?? prev.authRequired,
+      ...(status === 'locked' ? { connected: false, settingsOpen: false } : {}),
+    }))
   },
 
   setConnected(v) {

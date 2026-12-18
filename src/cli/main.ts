@@ -10,10 +10,15 @@ import type { HarnessEvent, Message, ServerMsg, Session, Task, WireState } from 
 
 const base = process.env.TELOS_URL ?? `http://127.0.0.1:${process.env.TELOS_PORT ?? 8787}`
 
+const authHeaders = (): Record<string, string> => {
+  const token = (process.env.TELOS_ACCESS_TOKEN ?? '').trim()
+  return token ? { authorization: `Bearer ${token}` } : {}
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${base}${path}`, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    headers: { 'content-type': 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
   })
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
   if (res.status === 204) return undefined as T
@@ -54,7 +59,7 @@ async function send(text: string): Promise<void> {
   const session = await ensureSession()
   const abort = new AbortController()
 
-  const stream = await fetch(`${base}/api/stream`, { signal: abort.signal })
+  const stream = await fetch(`${base}/api/stream`, { signal: abort.signal, headers: authHeaders() })
   await api<Message>(`/api/sessions/${session.id}/messages`, {
     method: 'POST',
     body: JSON.stringify({ text }),

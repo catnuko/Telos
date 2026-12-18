@@ -25,6 +25,7 @@ export interface PersistedSettings {
   budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
   maxSteps: number
+  accessToken?: string
 }
 
 export type { SettingsPatch, SettingsState }
@@ -156,6 +157,7 @@ function snapshot(): PersistedSettings {
     budgetPreset: config.budgetPreset,
     approval: config.approval,
     maxSteps: config.maxSteps,
+    accessToken: config.accessToken,
   }
 }
 
@@ -205,6 +207,9 @@ export function loadSettings(): void {
     if (typeof saved.maxSteps === 'number' && saved.maxSteps > 0) {
       config.maxSteps = Math.min(40, Math.round(saved.maxSteps))
     }
+    if (typeof saved.accessToken === 'string') {
+      config.accessToken = saved.accessToken.trim()
+    }
     ensureDefaultModelId()
   } catch {
     // 文件损坏就当没配置过
@@ -244,6 +249,9 @@ function apply(patch: SettingsPatch): void {
   }
   if (typeof patch.maxSteps === 'number' && Number.isFinite(patch.maxSteps) && patch.maxSteps > 0) {
     config.maxSteps = Math.min(40, Math.round(patch.maxSteps))
+  }
+  if (patch.accessToken !== undefined) {
+    config.accessToken = patch.accessToken.trim()
   }
   ensureDefaultModelId()
 }
@@ -331,6 +339,10 @@ export function settingsState(): SettingsState {
     budgetPreset: config.budgetPreset,
     approval: config.approval,
     maxSteps: config.maxSteps,
+    accessTokenEnabled: config.accessToken.trim().length > 0,
+    accessTokenMask: maskSecret(config.accessToken),
+    listenHost: config.host,
+    listenPort: config.port,
     missing: ready ? [] : ['model'],
     ready,
   }

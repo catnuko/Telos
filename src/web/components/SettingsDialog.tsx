@@ -134,6 +134,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [budgetPreset, setBudgetPreset] = useState<BudgetPreset>('balanced')
   const [approval, setApproval] = useState<'ask' | 'auto'>('ask')
   const [maxSteps, setMaxSteps] = useState<number>(12)
+  const [accessTokenDraft, setAccessTokenDraft] = useState('')
+  const [clearAccessToken, setClearAccessToken] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -185,6 +187,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     setBudgetPreset(next.budgetPreset)
     setApproval(next.approval)
     setMaxSteps(next.maxSteps)
+    setAccessTokenDraft('')
+    setClearAccessToken(false)
   }
 
   useEffect(() => {
@@ -340,6 +344,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           budgetPreset,
           approval,
           maxSteps,
+          ...(clearAccessToken
+            ? { accessToken: '' }
+            : accessTokenDraft.trim()
+              ? { accessToken: accessTokenDraft.trim() }
+              : {}),
         }),
       })
       syncFromState(next, null)
@@ -761,6 +770,61 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <input className="mono" value={state.workspace} readOnly />
                   <em>所有文件与终端命令默认限定在此目录内执行。</em>
                 </label>
+
+                <div className="card" style={{ marginTop: 14 }}>
+                  <div className="card-head">
+                    <div className="card-title">
+                      <span>手机 / 远程访问保护</span>
+                      <span className={`badge ${state.accessTokenEnabled && !clearAccessToken ? 'badge-ok' : 'badge-warn'}`}>
+                        {clearAccessToken
+                          ? '保存后关闭口令'
+                          : state.accessTokenEnabled
+                            ? `已开启（${state.accessTokenMask}）`
+                            : '本机免密'}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="card-note" style={{ marginTop: 6, marginBottom: 10 }}>
+                    当前监听 <code className="mono">{state.listenHost}:{state.listenPort}</code>。在 iPhone 上用 Safari 打开地址后点「分享 → 添加到主屏幕」即可免自签全屏使用；若放开局域网（<code className="mono">TELOS_HOST=0.0.0.0</code>）或挂公网域名，强烈建议设置访问口令。
+                  </p>
+                  <label className="field" style={{ marginBottom: 8 }}>
+                    <span>{state.accessTokenEnabled ? '更换访问口令（留空保持不变）' : '设置访问口令（TELOS_ACCESS_TOKEN）'}</span>
+                    <input
+                      type="password"
+                      placeholder={state.accessTokenEnabled ? '输入新口令以覆盖当前口令' : '输入任意自定义口令，保存立即生效'}
+                      value={accessTokenDraft}
+                      onChange={(e) => {
+                        setAccessTokenDraft(e.target.value)
+                        setClearAccessToken(false)
+                        setDirty(true)
+                      }}
+                    />
+                  </label>
+                  {state.accessTokenEnabled && (
+                    <div className="card-actions" style={{ marginTop: 8 }}>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => {
+                          setAccessTokenDraft('')
+                          setClearAccessToken((v) => !v)
+                          setDirty(true)
+                        }}
+                      >
+                        {clearAccessToken ? '撤销关闭口令' : '关闭口令保护'}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => {
+                          void api('/api/auth/logout', { method: 'POST' }).then(() => {
+                            useStore.getState().setAuth('locked', true)
+                          })
+                        }}
+                      >
+                        立即锁定此设备
+                      </button>
+                    </div>
+                  )}
+                </div>
               </>
             )}
 

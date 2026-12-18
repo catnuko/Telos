@@ -1,20 +1,25 @@
 import { useEffect, useRef } from 'react'
-import type { ServerMsg, Session, SettingsState } from '../shared/protocol'
-import { api } from './api'
+import type { AuthStatusBody, ServerMsg, Session, SettingsState } from '../shared/protocol'
+import { api, setUnauthorizedHandler } from './api'
 import { useStore } from './store'
 import { Aside } from './components/Aside'
+import { AuthGate } from './components/AuthGate'
 import { ChatPanel } from './components/Chat'
 import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { Toasts } from './components/Toasts'
 
-function useSocket() {
+function useSocket(enabled: boolean) {
   const hydrate = useStore((s) => s.hydrate)
   const apply = useStore((s) => s.apply)
   const setConnected = useStore((s) => s.setConnected)
 
   useEffect(() => {
+    if (!enabled) {
+      setConnected(false)
+      return
+    }
     let socket: WebSocket | null = null
     let retry: number | undefined
     let disposed = false
@@ -50,11 +55,14 @@ function useSocket() {
       window.clearTimeout(retry)
       socket?.close()
     }
-  }, [hydrate, apply, setConnected])
+  }, [enabled, hydrate, apply, setConnected])
 }
 
 export function App() {
-  useSocket()
+  const authStatus = useStore((s) => s.authStatus)
+  const setAuth = useStore((s) => s.setAuth)
+  useSocket(authStatus === 'ok')
+
   const connected = useStore((s) => s.connected)
   const hydrated = useStore((s) => s.hydrated)
   const sessions = useStore((s) => s.sessions)
@@ -67,6 +75,27 @@ export function App() {
   const mobileDrawer = useStore((s) => s.mobileDrawer)
   const setMobileDrawer = useStore((s) => s.setMobileDrawer)
   const bootstrapped = useRef(false)
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuth('locked', true))
+    return () => setUnauthorizedHandler(null)
+  }, [setAuth])
+
+  useEffect(() => {
+    let active = true
+    void api<AuthStatusBody>('/api/auth/status')
+      .then((res) => {
+        if (!active) return
+        setAuth(res.required && !res.authenticated ? 'locked' : 'ok', res.required)
+      })
+      .catch(() => {
+        // 断网或启动中先放行，待后续请求/重连再同步
+        if (active) setAuth('ok', false)
+      })
+    return () => {
+      active = false
+    }
+  }, [setAuth])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -91,20 +120,32 @@ export function App() {
 
   // 启动后拉取一次完整设置，让提示条明确告知是否缺少可用的模型资源
   useEffect(() => {
-    if (!connected) return
+    if (!connected || authStatus !== 'ok') return
     void api<SettingsState>('/api/settings')
       .then(setSettings)
       .catch(() => undefined)
-  }, [connected, setSettings])
+  }, [connected, authStatus, setSettings])
 
   useEffect(() => {
     // 必须等 ready 快照落下来再判断，否则 socket 刚连上、会话还没到，会凭空建一个空会话
-    if (!connected || !hydrated || bootstrapped.current) return
+    if (!connected || !hydrated || authStatus !== 'ok' || bootstrapped.current) return
     bootstrapped.current = true
     if (useStore.getState().sessions.length === 0) {
       void api<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({}) }).then((s) => setActive(s.id))
     }
-  }, [connected, hydrated, sessions, setActive])
+  }, [connected, hydrated, authStatus, sessions, setActive])
+
+  if (authStatus === 'checking') {
+    return (
+      <div className="auth-gate">
+        <div className="auth-checking">正在连接 Telos…</div>
+      </div>
+    )
+  }
+
+  if (authStatus === 'locked') {
+    return <AuthGate onUnlocked={() => setAuth('ok', true)} />
+  }
 
   return (
     <div

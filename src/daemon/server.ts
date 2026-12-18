@@ -5,6 +5,7 @@ import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
 import type {
   ApprovalBody,
+  AuthStatusBody,
   CreateResourceBody,
   CreateScheduleBody,
   CreateTaskBody,
@@ -17,6 +18,13 @@ import type {
   SendMessageBody,
   ServerMsg,
 } from '../shared/protocol'
+import {
+  buildClearSessionCookie,
+  buildSessionCookie,
+  isRequestAuthorized,
+  isSecureRequest,
+  verifyAccessToken,
+} from './auth'
 import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
 import { probeExternalServer } from './mcp-client'
@@ -39,6 +47,17 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   const startedAt = Date.now()
   const ready = (): boolean => hasReadyModel()
 
+  const PUBLIC_API_PATHS = new Set(['/api/health', '/api/auth/status', '/api/auth/login', '/api/auth/logout'])
+  app.addHook('onRequest', async (request, reply) => {
+    const token = config.accessToken.trim()
+    if (!token) return
+    const urlPath = (request.raw.url ?? '/').split('?')[0]
+    if (!urlPath.startsWith('/api') && urlPath !== '/ws') return
+    if (PUBLIC_API_PATHS.has(urlPath)) return
+    if (isRequestAuthorized(request, token)) return
+    return reply.code(401).send({ error: '需要访问口令验证', code: 'auth_required' })
+  })
+
   const meta = (): DaemonMeta => ({
     version: config.version,
     provider: engine.providerName,
@@ -59,11 +78,36 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     approval: config.approval,
     budgetPreset: config.budgetPreset,
     ready: ready(),
+    authRequired: config.accessToken.trim().length > 0,
     sessions: Object.keys(engine.state.sessions).length,
     tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
     schedules: Object.keys(engine.state.schedules).length,
   }))
+
+  app.get('/api/auth/status', async (request): Promise<AuthStatusBody> => {
+    const required = config.accessToken.trim().length > 0
+    return {
+      required,
+      authenticated: !required || isRequestAuthorized(request, config.accessToken),
+    }
+  })
+
+  app.post('/api/auth/login', async (request, reply) => {
+    const required = config.accessToken.trim()
+    if (!required) return { ok: true }
+    const body = (request.body ?? {}) as { token?: string }
+    if (!verifyAccessToken(String(body.token ?? ''), required)) {
+      return reply.code(401).send({ error: '访问口令不正确' })
+    }
+    reply.header('Set-Cookie', buildSessionCookie(required, isSecureRequest(request)))
+    return { ok: true }
+  })
+
+  app.post('/api/auth/logout', async (_request, reply) => {
+    reply.header('Set-Cookie', buildClearSessionCookie())
+    return { ok: true }
+  })
 
   app.get('/api/bootstrap', async () => toWireState(engine.state))
   app.get('/api/sessions', async () => engine.listSessions())
@@ -235,6 +279,13 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     try {
       saveSettings(body)
       engine.reloadProvider()
+      if (body.accessToken !== undefined) {
+        const nextToken = config.accessToken.trim()
+        reply.header(
+          'Set-Cookie',
+          nextToken ? buildSessionCookie(nextToken, isSecureRequest(request)) : buildClearSessionCookie(),
+        )
+      }
       return settingsState()
     } catch (err) {
       return reply.code(400).send({ error: errText(err) })

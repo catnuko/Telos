@@ -1,8 +1,15 @@
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase()
   // Fastify 对没有 content-type 的 POST/PATCH 一律 415，所以空 body 也要显式给一个 {}
   const body = init?.body ?? (method === 'POST' || method === 'PATCH' || method === 'PUT' ? '{}' : undefined)
   const res = await fetch(path, {
+    credentials: 'same-origin',
     ...init,
     body,
     headers: {
@@ -11,6 +18,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     },
   })
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      unauthorizedHandler?.()
+    }
     const text = await res.text().catch(() => '')
     let message = text
     try {

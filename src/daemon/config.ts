@@ -46,6 +46,7 @@ export interface AppConfig {
   approval: 'ask' | 'auto'
   maxSteps: number
   historyMessages: number
+  accessToken: string
 }
 
 const PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
@@ -109,6 +110,7 @@ export const config: AppConfig = {
   approval: process.env.TELOS_APPROVAL === 'auto' ? 'auto' : 'ask',
   maxSteps: Number(process.env.TELOS_MAX_STEPS ?? 12),
   historyMessages: Number(process.env.TELOS_HISTORY ?? 24),
+  accessToken: (process.env.TELOS_ACCESS_TOKEN ?? '').trim(),
 }
 
 export function dataFile(name: string): string {
@@ -134,6 +136,10 @@ TELOS_BUDGET_PRESET=balanced
 
 # ask：写文件 / 执行命令前需要人工批准；auto：全部放行
 TELOS_APPROVAL=ask
+
+# 可选：若需手机局域网或远程访问，可放开监听并配置访问口令（也可在设置页开启）
+# TELOS_HOST=0.0.0.0
+# TELOS_ACCESS_TOKEN=
 `
   writeFileSync(file, template, 'utf8')
 }

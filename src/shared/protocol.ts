@@ -347,6 +347,10 @@ export interface SettingsState {
   budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
   maxSteps: number
+  accessTokenEnabled: boolean
+  accessTokenMask: string
+  listenHost: string
+  listenPort: number
   missing: Array<'model'>
   ready: boolean
 }
@@ -358,6 +362,13 @@ export interface SettingsPatch {
   budgetPreset?: BudgetPreset
   approval?: 'ask' | 'auto'
   maxSteps?: number
+  /** 留 undefined 保持不变；传空字符串清除口令；传非空字符串设置/更换远程访问口令 */
+  accessToken?: string
+}
+
+export interface AuthStatusBody {
+  required: boolean
+  authenticated: boolean
 }
 
 export interface ModelTestBody {
@@ -460,6 +471,7 @@ export interface HealthBody {
   approval: string
   budgetPreset: BudgetPreset
   ready: boolean
+  authRequired: boolean
   sessions: number
   tasks: number
   resources: number
