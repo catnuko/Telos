@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import type { Task, TaskPhase } from '../../shared/protocol'
+import type { ModelTier, Task, TaskPhase } from '../../shared/protocol'
 import { api, timeAgo } from '../api'
 import { taskList, useStore } from '../store'
 import { IconCheck, IconChevron, IconTask, IconX } from './Icons'
@@ -10,6 +10,12 @@ const PHASE_LABEL: Record<TaskPhase, string> = {
   blocked: '阻塞',
   completed: '已完成',
   cancelled: '已取消',
+}
+
+const TIER_LABEL: Record<ModelTier, string> = {
+  fast: '快速档',
+  balanced: '均衡档',
+  strong: '强力档',
 }
 
 const FILTERS: Array<{ key: TaskPhase | 'all'; label: string }> = [
@@ -67,11 +73,15 @@ export function TaskPanel() {
         {visible.length === 0 && (
           <div className="panel-empty">
             <IconTask size={18} />
-            <p>还没有任务。跟主控说一件有明确目标的事，它会建一条。</p>
+            <p>还没有任务。跟主控说一件有明确目标的事，它会自动分配资源并建一条。</p>
           </div>
         )}
         {visible.map((task) => (
-          <TaskCard key={task.id} task={task} resourceName={task.resourceId ? resources[task.resourceId]?.name ?? task.resourceId : null} />
+          <TaskCard
+            key={task.id}
+            task={task}
+            resourceName={task.resourceId ? (resources[task.resourceId]?.name ?? task.resourceId) : null}
+          />
         ))}
       </div>
     </div>
@@ -116,6 +126,8 @@ function TaskCard({ task, resourceName }: { task: Task; resourceName: string | n
     }
   }
 
+  const totalTokens = (task.usage?.tokenIn ?? 0) + (task.usage?.tokenOut ?? 0)
+
   return (
     <div className={`task-card phase-${task.phase}`}>
       <button className="task-main" onClick={() => setOpen((v) => !v)}>
@@ -128,6 +140,11 @@ function TaskCard({ task, resourceName }: { task: Task; resourceName: string | n
         <span className="task-meta">
           <span className="mono">{task.id}</span>
           {resourceName && <span className="meta-chip">→ {resourceName}</span>}
+          {task.allocation && (
+            <span className="meta-chip">
+              {TIER_LABEL[task.allocation.modelTier]} · {task.allocation.maxSteps}步
+            </span>
+          )}
           <span className="meta-time">{timeAgo(task.updatedAt)}</span>
           <IconChevron size={12} className={open ? 'rot' : ''} />
         </span>
@@ -144,6 +161,24 @@ function TaskCard({ task, resourceName }: { task: Task; resourceName: string | n
           <dl className="kv">
             <dt>完成标准</dt>
             <dd>{task.objective}</dd>
+            {task.allocation && (
+              <>
+                <dt>资源分配</dt>
+                <dd>
+                  {TIER_LABEL[task.allocation.modelTier]} · 上限 {task.allocation.maxSteps} 步
+                  {task.allocation.maxTokens ? ` / ${task.allocation.maxTokens} tok` : ''}
+                  {task.allocation.rationale ? `（${task.allocation.rationale}）` : ''}
+                </dd>
+              </>
+            )}
+            {task.usage && task.usage.runs > 0 && (
+              <>
+                <dt>已消耗</dt>
+                <dd className="mono">
+                  {task.usage.steps} 步 · {totalTokens} tokens（{task.usage.runs} 次运行）
+                </dd>
+              </>
+            )}
             <dt>所属会话</dt>
             <dd>
               <button className="link-btn mono" onClick={() => setActive(task.sessionId)} title="跳转到该会话">

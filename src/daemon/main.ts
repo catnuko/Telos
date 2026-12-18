@@ -1,6 +1,5 @@
 import { config, ensureEnvFile } from './config'
 import { Engine } from './engine'
-import { shutdownOpencode } from './opencode'
 import { createServer } from './server'
 import { loadSettings } from './settings'
 
@@ -20,7 +19,8 @@ try {
   console.log(`     终端入口   ${url}`)
   console.log(`     数据目录   ${config.home}`)
   console.log(`     工作区     ${config.workspace}`)
-  console.log(`     模型       ${engine.providerName} / ${engine.model}`)
+  console.log(`     默认模型   ${engine.providerName} / ${engine.model}`)
+  console.log(`     预算档位   ${config.budgetPreset}`)
   console.log(`     批准策略   ${config.approval === 'ask' ? '写操作需人工批准' : '全部放行'}`)
   console.log('')
 } catch (err) {
@@ -43,9 +43,6 @@ try {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    void shutdownOpencode()
-      .catch(() => undefined)
-      .then(() => app.close())
-      .then(() => process.exit(0))
+    void app.close().then(() => process.exit(0))
   })
 }

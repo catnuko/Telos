@@ -1,12 +1,12 @@
 /**
  * Telos protocol.
  *
- * 这一份文件同时被 daemon 与 web / cli 终端引用：
- * 它是「终端与守护进程之间唯一的契约」。任何新终端（CLI、TUI、IM bot、手机）
- * 只要实现这里的 ServerMsg / ClientMsg，就自动获得同一份状态与同一条事件流。
+ * 这一份文件同时被 daemon 与 web / cli / mobile 终端引用：
+ * 它是「终端与守护进程之间唯一的契约」。任何新终端只要实现这里的 ServerMsg / ClientMsg，
+ * 就自动获得同一份状态、同一条事件流与统一资源池。
  */
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 /* ── 领域模型 ───────────────────────────────────────────── */
 
@@ -14,10 +14,26 @@ export type TaskPhase = 'pending' | 'running' | 'blocked' | 'completed' | 'cance
 
 export type BlockerCode = 'needs_human' | 'resource_offline' | 'budget_exhausted' | 'error'
 
-export type ResourceKind = 'agent' | 'skill' | 'mcp' | 'device'
+/**
+ * 一切皆资源：模型（脑力）、执行者（工作流/画像）、工具、技能、MCP、设备都在同一张注册表里，
+ * 由主控模型按任务目标与预算统一调度。
+ */
+export type ResourceKind = 'model' | 'agent' | 'tool' | 'skill' | 'mcp' | 'device'
 
-/** 执行者画像：决定 worker 拿到的工具子集，而不只是一个标签。 */
-export type WorkerProfile = 'general' | 'coder' | 'researcher'
+export type CostTier = 'free' | 'low' | 'medium' | 'high'
+
+export type ModelTier = 'fast' | 'balanced' | 'strong'
+
+export type ModelProtocol = 'openai' | 'anthropic'
+
+export type BudgetPreset = 'saver' | 'balanced' | 'max'
+
+/**
+ * 执行者画像：决定 worker 拿到的工具子集，而不只是一个标签。
+ * - bash：极简单一 bash 工具，让模型自由调用系统命令与脚本完成工作流（吸收 FreeHand 的极简理念）。
+ * - general / coder / researcher：按工具权限切分的结构化画像。
+ */
+export type WorkerProfile = 'bash' | 'general' | 'coder' | 'researcher'
 
 export type RunAgent = 'dispatcher' | 'worker'
 
@@ -56,6 +72,24 @@ export interface ToolCallRecord {
   durationMs?: number
 }
 
+/** 主控为某个任务动态分配的资源与预算方案。 */
+export interface TaskAllocation {
+  modelId?: string | null
+  modelTier: ModelTier
+  resourceIds: string[]
+  maxSteps: number
+  maxTokens?: number
+  rationale?: string
+}
+
+/** 任务累计消耗（随每次 worker run 累加，用于预算护栏与可视化透明展示）。 */
+export interface TaskUsage {
+  steps: number
+  tokenIn: number
+  tokenOut: number
+  runs: number
+}
+
 export interface Task {
   id: string
   sessionId: string
@@ -67,6 +101,8 @@ export interface Task {
   runId: string | null
   blockerCode: BlockerCode | null
   blockerNote: string | null
+  allocation?: TaskAllocation | null
+  usage?: TaskUsage
   createdAt: number
   updatedAt: number
   revision: number
@@ -79,6 +115,8 @@ export interface Resource {
   description: string
   tags: string[]
   profile: WorkerProfile | null
+  costTier?: CostTier
+  meta?: Record<string, unknown>
   needsApproval: boolean
   online: boolean
   createdAt: number
@@ -92,6 +130,10 @@ export interface Run {
   parentRunId: string | null
   title: string
   status: RunStatus
+  modelId?: string
+  model?: string
+  protocol?: ModelProtocol
+  maxSteps?: number
   startedAt: number
   endedAt?: number
   error?: string
@@ -169,49 +211,84 @@ export interface DaemonMeta {
   provider: string
   model: string
   approval: string
+  budgetPreset: BudgetPreset
   workspace: string
   startedAt: number
-  /** 模型服务与执行内核都就绪，才允许发任务 */
+  /** 至少有一个可用的模型资源，才允许开工 */
   ready: boolean
 }
 
-/* ── 设置 ─────────────────────────────────────────────── */
+/* ── 模型池与设置 ──────────────────────────────────────── */
 
-export type EnginePermission = 'approve-reads' | 'approve-all' | 'deny-all'
+export interface ModelEndpointConfig {
+  id: string
+  name: string
+  protocol: ModelProtocol
+  baseUrl: string
+  apiKey: string
+  model: string
+  tier: ModelTier
+  enabled: boolean
+}
+
+/** 返回给前端的模型视图：隐藏原始 API Key，仅保留掩码。 */
+export interface ModelEndpointView {
+  id: string
+  name: string
+  protocol: ModelProtocol
+  baseUrl: string
+  apiKeyMask: string
+  hasApiKey: boolean
+  model: string
+  tier: ModelTier
+  enabled: boolean
+}
+
+export interface ModelEndpointInput {
+  id?: string
+  name: string
+  protocol: ModelProtocol
+  baseUrl: string
+  /** 编辑时留空表示保留原密钥 */
+  apiKey?: string
+  model: string
+  tier: ModelTier
+  enabled?: boolean
+}
 
 export interface SettingsState {
   version: string
   home: string
   workspace: string
-  /** 只有执行内核这一套模型：主控与 worker 都跑在它上面 */
-  engine: {
-    state: 'installed' | 'missing'
-    path: string | null
-    version: string | null
-    model: string
-    proxy: string
-    permission: EnginePermission
-    ready: boolean
-  }
+  models: ModelEndpointView[]
+  defaultModelId: string | null
+  budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
   maxSteps: number
-  /** 还缺什么才能开工（目前只可能是执行内核） */
-  missing: Array<'engine'>
+  missing: Array<'model'>
   ready: boolean
 }
 
 export interface SettingsPatch {
-  opencodeModel?: string
-  opencodeProxy?: string
-  enginePermission?: string
-  approval?: string
+  models?: ModelEndpointInput[]
+  defaultModelId?: string | null
+  budgetPreset?: BudgetPreset
+  approval?: 'ask' | 'auto'
   maxSteps?: number
 }
 
-/** 执行内核自己报的可用模型（下拉框的数据源） */
-export interface EngineModelsBody {
-  models: string[]
-  current: string
+export interface ModelTestBody {
+  protocol: ModelProtocol
+  baseUrl: string
+  apiKey?: string
+  endpointId?: string
+  model: string
+}
+
+export interface ModelTestResult {
+  ok: boolean
+  latencyMs: number
+  reply?: string
   error?: string
 }
 
@@ -238,6 +315,7 @@ export interface CreateTaskBody {
   sessionId?: string
   parentId?: string | null
   resourceId?: string | null
+  allocation?: TaskAllocation | null
 }
 
 export interface PatchResourceBody {
@@ -245,6 +323,7 @@ export interface PatchResourceBody {
   description?: string
   tags?: string[]
   profile?: WorkerProfile | null
+  costTier?: CostTier
   needsApproval?: boolean
   online?: boolean
 }
@@ -252,6 +331,7 @@ export interface PatchResourceBody {
 export interface PatchTaskBody {
   phase?: TaskPhase
   resourceId?: string | null
+  allocation?: TaskAllocation | null
   blockerCode?: BlockerCode | null
   blockerNote?: string | null
   title?: string
@@ -264,6 +344,7 @@ export interface CreateResourceBody {
   description: string
   tags?: string[]
   profile?: WorkerProfile | null
+  costTier?: CostTier
   needsApproval?: boolean
 }
 
@@ -278,6 +359,7 @@ export interface HealthBody {
   provider: string
   model: string
   approval: string
+  budgetPreset: BudgetPreset
   ready: boolean
   sessions: number
   tasks: number

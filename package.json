@@ -4,7 +4,7 @@
   "private": true,
   "main": "dist/desktop/main.cjs",
   "type": "module",
-  "description": "Telos - a local-first agent harness: one daemon, many terminals.",
+  "description": "Telos - a self-hosted personal AI assistant with unified resource scheduling.",
   "engines": {
     "node": ">=22"
   },
@@ -27,10 +27,8 @@
   "dependencies": {
     "@fastify/static": "^8.0.4",
     "@fastify/websocket": "^11.0.2",
-    "acpx": "^0.23.0",
     "dompurify": "^3.2.4",
     "dotenv": "^16.4.7",
-    "extract-zip": "^2.0.1",
     "fastify": "^5.2.1",
     "marked": "^15.0.6",
     "react": "^19.0.0",
@@ -46,7 +44,6 @@
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.24.2",
-    "opencode-ai": "^1.19.6",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
     "vite": "^6.0.7"

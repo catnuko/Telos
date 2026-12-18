@@ -3,36 +3,3 @@ Copyright 2026 catnuko
 
 This product includes software developed at Telos and is licensed under the
 Apache License, Version 2.0 (see LICENSE).
-
----
-
-Third-party components
-=======================
-
-This repository redistributes a snapshot of Microsoft FreeHand under the
-`freehand/` directory. That snapshot is NOT covered by the Apache License,
-Version 2.0 that governs the rest of this repository.
-
-  Microsoft FreeHand
-  Source: https://github.com/microsoft/FreeHand
-  License: MIT License — see `freehand/LICENSE`
-  Copyright (c) Microsoft Corporation.
-
-The upstream revision that the snapshot was taken from is pinned in
-`freehand-upstream.lock.json` (commit and archive SHA-256). Telos-specific
-changes to that snapshot are maintained as a reviewable patch series under
-`patches/freehand/`, and are applied on top of the pinned upstream base:
-
-  0001-optional-tool-plugins.patch
-  0002-mobile-ui-adaptation.patch
-
-Those local modifications are part of Telos and are covered by the Apache
-License, Version 2.0. The upstream code they modify remains under its
-original MIT License.
-
-Additional third-party notices for components vendored inside the FreeHand
-snapshot (such as `@lobehub/icons-static-svg` and the `models.dev` catalog)
-are reproduced in `freehand/THIRD_PARTY_NOTICES.md`.
-
-Runtime dependencies installed separately from PyPI or npm are governed by
-their own licenses.

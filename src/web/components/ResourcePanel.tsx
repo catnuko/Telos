@@ -1,24 +1,34 @@
 import { useMemo, useState } from 'react'
-import type { Resource, ResourceKind, WorkerProfile } from '../../shared/protocol'
+import type { CostTier, Resource, ResourceKind, WorkerProfile } from '../../shared/protocol'
 import { api } from '../api'
 import { resourceList, useStore } from '../store'
 import { IconLock, IconPlus, IconResource, IconX } from './Icons'
 
 const KIND_LABEL: Record<ResourceKind, string> = {
+  model: '模型脑力',
   agent: '执行者',
+  tool: '工具',
   skill: '技能',
   mcp: 'MCP 服务',
   device: '设备',
 }
 
 const PROFILE_LABEL: Record<WorkerProfile, string> = {
+  bash: '极简 Bash',
   general: '通用',
   coder: '编码',
   researcher: '调研',
 }
 
-const KINDS: ResourceKind[] = ['agent', 'skill', 'mcp', 'device']
-const PROFILES: WorkerProfile[] = ['general', 'coder', 'researcher']
+const COST_LABEL: Record<CostTier, string> = {
+  free: '免费',
+  low: '低成本',
+  medium: '均衡',
+  high: '高算力',
+}
+
+const KINDS: ResourceKind[] = ['agent', 'tool', 'skill', 'mcp', 'device']
+const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
 
 export function ResourcePanel() {
   const resources = useStore((s) => s.resources)
@@ -54,7 +64,7 @@ export function ResourcePanel() {
         {all.length === 0 && (
           <div className="panel-empty">
             <IconResource size={18} />
-            <p>没有资源。执行者是能被派活的能力单元，先加一个。</p>
+            <p>没有资源。一切能力都抽象为资源，先添加一个吧。</p>
           </div>
         )}
         {groups.map(([kind, list]) => (
@@ -77,6 +87,7 @@ function ResourceCard({ resource }: { resource: Resource }) {
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const notify = useStore((s) => s.notify)
+  const openSettings = useStore((s) => s.openSettings)
 
   async function toggle() {
     setBusy(true)
@@ -114,6 +125,7 @@ function ResourceCard({ resource }: { resource: Resource }) {
         <span className={`dot ${resource.online ? 'dot-on' : 'dot-off'}`} />
         <span className="res-name">{resource.name}</span>
         {resource.profile && <span className="profile-tag">{PROFILE_LABEL[resource.profile]}</span>}
+        {resource.costTier && <span className="profile-tag">{COST_LABEL[resource.costTier]}</span>}
         {resource.needsApproval && (
           <span className="lock" title="写操作需要人工批准">
             <IconLock size={11} />
@@ -132,22 +144,34 @@ function ResourceCard({ resource }: { resource: Resource }) {
         </div>
       )}
       <div className="res-foot">
-        <button className="link-btn" onClick={() => void toggle()} disabled={busy}>
-          {resource.online ? '停用' : '启用'}
-        </button>
-        <button
-          className={`link-btn danger${confirming ? ' is-confirming' : ''}`}
-          onClick={() => void remove()}
-          onBlur={() => setConfirming(false)}
-          disabled={busy}
-          title={confirming ? '再点一次确认删除' : '删除资源'}
-        >
-          {confirming ? '确认删除' : '删除'}
-        </button>
-        {confirming && (
-          <button className="link-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => setConfirming(false)}>
-            取消
+        {resource.kind === 'model' ? (
+          <button className="link-btn" onClick={() => openSettings('models')}>
+            在设置中管理
           </button>
+        ) : (
+          <>
+            <button className="link-btn" onClick={() => void toggle()} disabled={busy}>
+              {resource.online ? '停用' : '启用'}
+            </button>
+            <button
+              className={`link-btn danger${confirming ? ' is-confirming' : ''}`}
+              onClick={() => void remove()}
+              onBlur={() => setConfirming(false)}
+              disabled={busy}
+              title={confirming ? '再点一次确认删除' : '删除资源'}
+            >
+              {confirming ? '确认删除' : '删除'}
+            </button>
+            {confirming && (
+              <button
+                className="link-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setConfirming(false)}
+              >
+                取消
+              </button>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -159,7 +183,7 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [tags, setTags] = useState('')
-  const [profile, setProfile] = useState<WorkerProfile>('general')
+  const [profile, setProfile] = useState<WorkerProfile>('bash')
   const [error, setError] = useState('')
 
   async function submit() {
@@ -198,7 +222,7 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
       </div>
       <div className="form-row">
         <label>名称</label>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：编码执行者" />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：极简脚本执行者" />
       </div>
       <div className="form-row">
         <label>能力</label>
@@ -206,12 +230,12 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           rows={2}
-          placeholder="一句话说明它能做什么，主控靠这段描述做路由"
+          placeholder="一句话说明它能做什么，主控靠这段描述做资源分配"
         />
       </div>
       <div className="form-row">
         <label>标签</label>
-        <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="编码, 脚本, 重构" />
+        <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="bash, 脚本, 整理" />
       </div>
       {kind === 'agent' && (
         <div className="form-row">
@@ -219,7 +243,15 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
           <select value={profile} onChange={(e) => setProfile(e.target.value as WorkerProfile)}>
             {PROFILES.map((p) => (
               <option key={p} value={p}>
-                {PROFILE_LABEL[p]}（{p === 'general' ? '文件+命令+网页' : p === 'coder' ? '文件+命令' : '文件+网页'}）
+                {PROFILE_LABEL[p]}（
+                {p === 'bash'
+                  ? '仅单一 bash'
+                  : p === 'general'
+                    ? '文件+bash+网页'
+                    : p === 'coder'
+                      ? '文件+bash'
+                      : '只读文件+网页'}
+                ）
               </option>
             ))}
           </select>

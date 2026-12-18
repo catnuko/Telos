@@ -1,74 +1,98 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { EngineModelsBody, EnginePermission, SettingsPatch, SettingsState } from '../../shared/protocol'
+import { useEffect, useState } from 'react'
+import type {
+  BudgetPreset,
+  ModelEndpointInput,
+  ModelProtocol,
+  ModelTestResult,
+  ModelTier,
+  SettingsState,
+} from '../../shared/protocol'
 import { api } from '../api'
-import { getDesktopApi } from '../desktop'
 import { useStore, type SettingsSection } from '../store'
-import { IconDownload, IconTerminal, IconX } from './Icons'
-
-/**
- * 设置面板：左侧分区，右侧是卡片。
- * 只有一套模型 —— 主控和执行者都跑在 opencode 上，所以这里没有"模型服务"分区，
- * 也没有 API Key：模型是执行内核自己报的列表里选一个。
- */
-
-const PERMISSION_OPTIONS: Array<{ value: EnginePermission; label: string; hint: string }> = [
-  { value: 'approve-reads', label: '只读自动，写操作问我', hint: '推荐：读文件不问，改文件/执行命令弹审批卡片' },
-  { value: 'approve-all', label: '全部放行', hint: '不再弹卡片，风险自负' },
-  { value: 'deny-all', label: '只读之外一律拒绝', hint: '最保守，只让它看，不让它动' },
-]
+import { IconPlus, IconTerminal, IconTrash, IconX } from './Icons'
 
 type Section = SettingsSection
 
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
-  { id: 'engine', label: '执行内核', hint: 'opencode / 模型' },
-  { id: 'workspace', label: '工作区与审批', hint: '它能碰什么' },
+  { id: 'models', label: '模型资源池', hint: 'OpenAI / Anthropic' },
+  { id: 'workspace', label: '预算与审批', hint: '资源分配护栏' },
   { id: 'about', label: '关于', hint: '版本与路径' },
 ]
+
+const PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
+  { value: 'saver', label: '省钱', hint: '优先快速低成本模型，默认最多 6 步；超额时先问你' },
+  { value: 'balanced', label: '均衡', hint: '推荐：日常用均衡档，最多 12 步；申请强力模型时弹窗确认' },
+  { value: 'max', label: '全力', hint: '允许模型按需直接动用强力档与最多 24 步' },
+]
+
+const TIER_OPTIONS: Array<{ value: ModelTier; label: string }> = [
+  { value: 'fast', label: '快速 / 省钱' },
+  { value: 'balanced', label: '均衡' },
+  { value: 'strong', label: '强力 / 深度推理' },
+]
+
+interface DraftModel extends ModelEndpointInput {
+  keyId: string
+  hasSavedKey?: boolean
+  apiKeyMask?: string
+}
+
+function emptyDraft(protocol: ModelProtocol = 'openai'): DraftModel {
+  return {
+    keyId: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: protocol === 'anthropic' ? 'Claude / Anthropic' : 'OpenAI 兼容',
+    protocol,
+    baseUrl: protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1',
+    apiKey: '',
+    model: protocol === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini',
+    tier: protocol === 'anthropic' ? 'strong' : 'balanced',
+    enabled: true,
+    hasSavedKey: false,
+    apiKeyMask: '',
+  }
+}
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<SettingsState | null>(null)
   const [section, setSection] = useState<Section>(useStore.getState().settingsSection)
-  const [draft, setDraft] = useState<SettingsPatch>({})
-  const [models, setModels] = useState<EngineModelsBody | null>(null)
+  const [models, setModels] = useState<DraftModel[]>([])
+  const [defaultModelId, setDefaultModelId] = useState<string | null>(null)
+  const [budgetPreset, setBudgetPreset] = useState<BudgetPreset>('balanced')
+  const [approval, setApproval] = useState<'ask' | 'auto'>('ask')
+  const [maxSteps, setMaxSteps] = useState<number>(12)
+  const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState('')
-  const [busy, setBusy] = useState<'save' | 'probe' | 'install' | 'choose' | 'models' | null>(null)
-  const [installLog, setInstallLog] = useState('')
-  const desktopApi = getDesktopApi()
+  const [busy, setBusy] = useState<string | null>(null)
 
-  const load = async () => {
-    try {
-      const next = await api<SettingsState>('/api/settings')
-      setState(next)
-      useStore.getState().setSettings(next)
-      setDraft({
-        opencodeModel: next.engine.model,
-        opencodeProxy: next.engine.proxy,
-        enginePermission: next.engine.permission,
-        approval: next.approval,
-        maxSteps: next.maxSteps,
-      })
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const loadModels = async (force = false) => {
-    setBusy('models')
-    try {
-      const res = await api<EngineModelsBody>(force ? '/api/settings/models?force=1' : '/api/settings/models')
-      setModels(res)
-      if (res.error) setNote(`取模型列表失败：${res.error}`)
-      else if (force) setNote(`执行内核报了 ${res.models.length} 个模型`)
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(null)
-    }
+  const syncFromState = (next: SettingsState) => {
+    setState(next)
+    useStore.getState().setSettings(next)
+    setModels(
+      next.models.map((m) => ({
+        keyId: m.id,
+        id: m.id,
+        name: m.name,
+        protocol: m.protocol,
+        baseUrl: m.baseUrl,
+        apiKey: '',
+        model: m.model,
+        tier: m.tier,
+        enabled: m.enabled,
+        hasSavedKey: m.hasApiKey,
+        apiKeyMask: m.apiKeyMask,
+      })),
+    )
+    setDefaultModelId(next.defaultModelId)
+    setBudgetPreset(next.budgetPreset)
+    setApproval(next.approval)
+    setMaxSteps(next.maxSteps)
+    setDirty(false)
   }
 
   useEffect(() => {
-    void load()
-    void loadModels()
+    void api<SettingsState>('/api/settings')
+      .then(syncFromState)
+      .catch((err) => setNote(err instanceof Error ? err.message : String(err)))
   }, [])
 
   useEffect(() => {
@@ -79,121 +103,96 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [busy, onClose])
 
-  useEffect(() => {
-    const off = desktopApi?.onOpencodeProgress?.(({ message, percent }) => {
-      setNote(percent != null ? `${message} (${percent}%)` : message)
-    })
-    return () => off?.()
-  }, [desktopApi])
+  const updateModel = (keyId: string, patch: Partial<DraftModel>) => {
+    setModels((prev) => prev.map((m) => (m.keyId === keyId ? { ...m, ...patch } : m)))
+    setDirty(true)
+  }
 
-  /** 下拉框的选项：内核报的清单打底，当前值不在里面也要能显示出来 */
-  const options = useMemo(() => {
-    const list = models?.models ?? []
-    const current = draft.opencodeModel ?? state?.engine.model ?? ''
-    if (current && !list.includes(current)) return [current, ...list]
-    return list
-  }, [models, draft.opencodeModel, state?.engine.model])
+  const addModel = (protocol: ModelProtocol) => {
+    const created = emptyDraft(protocol)
+    setModels((prev) => [...prev, created])
+    if (!defaultModelId) setDefaultModelId(created.id ?? null)
+    setDirty(true)
+  }
 
-  const patchLocal = (patch: SettingsPatch) => setDraft((prev) => ({ ...prev, ...patch }))
+  const removeModel = (keyId: string) => {
+    setModels((prev) => prev.filter((m) => m.keyId !== keyId))
+    if (defaultModelId === keyId) setDefaultModelId(null)
+    setDirty(true)
+  }
+
+  const testEndpoint = async (item: DraftModel) => {
+    setBusy(`test:${item.keyId}`)
+    setNote(`正在测试 ${item.name}…`)
+    try {
+      const res = await api<ModelTestResult>('/api/settings/models/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          protocol: item.protocol,
+          baseUrl: item.baseUrl,
+          apiKey: item.apiKey?.trim() ? item.apiKey.trim() : undefined,
+          endpointId: item.id,
+          model: item.model,
+        }),
+      })
+      if (res.ok) {
+        setNote(`连接成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`)
+      } else {
+        setNote(`测试失败：${res.error ?? '未知错误'}`)
+      }
+    } catch (err) {
+      setNote(`测试失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
 
   const save = async () => {
     setBusy('save')
     setNote('')
     try {
+      const payloadModels: ModelEndpointInput[] = models.map((m) => ({
+        ...(m.id ? { id: m.id } : {}),
+        name: m.name,
+        protocol: m.protocol,
+        baseUrl: m.baseUrl,
+        ...(m.apiKey?.trim() ? { apiKey: m.apiKey.trim() } : m.id ? {} : { apiKey: '' }),
+        model: m.model,
+        tier: m.tier,
+        enabled: m.enabled ?? true,
+      }))
       const next = await api<SettingsState>('/api/settings', {
         method: 'POST',
-        body: JSON.stringify(draft),
+        body: JSON.stringify({
+          models: payloadModels,
+          defaultModelId,
+          budgetPreset,
+          approval,
+          maxSteps,
+        }),
       })
-      setState(next)
-      useStore.getState().setSettings(next)
+      syncFromState(next)
       const meta = useStore.getState().meta
+      const primary = next.models.find((m) => m.id === next.defaultModelId) ?? next.models.find((m) => m.enabled)
       if (meta) {
         useStore.setState({
-          meta: { ...meta, model: next.engine.model, approval: next.approval, ready: next.ready },
+          meta: {
+            ...meta,
+            provider: primary?.protocol ?? 'unconfigured',
+            model: primary?.model ?? '未配置',
+            approval: next.approval,
+            budgetPreset: next.budgetPreset,
+            ready: next.ready,
+          },
         })
       }
-      setNote('已保存')
+      setNote('已保存并同步到资源池')
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(null)
     }
   }
-
-  const probe = async () => {
-    setBusy('probe')
-    setNote('')
-    try {
-      const res = await api<{ installed: boolean; version: string | null; path: string | null }>(
-        '/api/settings/engine/probe',
-        { method: 'POST' },
-      )
-      setNote(res.installed ? `已找到 opencode ${res.version ?? ''}`.trim() : '没有找到 opencode')
-      await load()
-      await loadModels()
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const install = async () => {
-    setBusy('install')
-    setNote(desktopApi ? '正在下载并安装 opencode…' : '正在安装 opencode（首次要下平台包，可能要几分钟）…')
-    setInstallLog('')
-    try {
-      const res = desktopApi
-        ? await desktopApi.installOpencode()
-        : await api<{ ok: boolean; output: string; engine: { installed: boolean } }>(
-            '/api/settings/engine/install',
-            { method: 'POST' },
-          )
-      setInstallLog(res.output)
-      if (res.ok) {
-        setNote('opencode 已安装')
-        await load()
-        await loadModels()
-      } else {
-        setNote('安装没有完成，看下面的输出')
-      }
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const choose = async () => {
-    if (!desktopApi) return
-    setBusy('choose')
-    setNote('请选择 opencode 可执行文件…')
-    setInstallLog('')
-    try {
-      const res = await desktopApi.chooseOpencode()
-      setInstallLog(res.output)
-      if (res.ok) {
-        setNote('已选择 opencode')
-        await load()
-        await loadModels()
-      } else {
-        setNote(res.output)
-      }
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const isDirty = Boolean(
-    state &&
-      ((draft.opencodeModel ?? state.engine.model) !== state.engine.model ||
-        (draft.opencodeProxy ?? state.engine.proxy) !== state.engine.proxy ||
-        (draft.enginePermission ?? state.engine.permission) !== state.engine.permission ||
-        (draft.approval ?? state.approval) !== state.approval ||
-        (draft.maxSteps ?? state.maxSteps) !== state.maxSteps),
-  )
 
   return (
     <div className="settings-mask" onClick={onClose}>
@@ -220,8 +219,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               >
                 <span className="rail-label">{item.label}</span>
                 <span className="rail-hint">{item.hint}</span>
-                {item.id === 'engine' && state && (
-                  <span className={`rail-dot ${state.engine.ready ? 'ok' : 'warn'}`} />
+                {item.id === 'models' && state && (
+                  <span className={`rail-dot ${state.ready ? 'ok' : 'warn'}`} />
                 )}
               </button>
             ))}
@@ -230,137 +229,230 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <div className="settings-pane">
             {!state && <div className="settings-loading">读取中…</div>}
 
-            {state && section === 'engine' && (
+            {state && section === 'models' && (
               <>
                 <p className="pane-lead">
-                  执行内核是唯一的模型来源：主控在上面做调度，它派出的执行者也在上面干活。
-                  Telos 通过 ACP 驱动本地 <span className="mono">opencode acp</span>，所以它必须先装上。
+                  支持同时添加多条 OpenAI 兼容与 Anthropic 兼容接口，并标注速度与成本档位。
+                  主控会把它们纳入统一资源池，按任务复杂度动态分配。
                 </p>
 
-                <div className="card">
-                  <div className="card-head">
-                    <span className="card-title">
-                      <IconTerminal size={14} /> opencode
-                    </span>
-                    <span className={`badge ${state.engine.ready ? 'badge-ok' : 'badge-warn'}`}>
-                      {state.engine.ready ? `已安装 ${state.engine.version ?? ''}` : '未安装'}
-                    </span>
+                <div className="card-actions" style={{ marginBottom: 12 }}>
+                  <button className="btn-primary" onClick={() => addModel('openai')} disabled={busy !== null}>
+                    <IconPlus size={13} /> 添加 OpenAI 兼容
+                  </button>
+                  <button className="btn-ghost" onClick={() => addModel('anthropic')} disabled={busy !== null}>
+                    <IconPlus size={13} /> 添加 Anthropic 兼容
+                  </button>
+                </div>
+
+                {models.length === 0 && (
+                  <div className="card">
+                    <div className="card-head">
+                      <span className="card-title">
+                        <IconTerminal size={14} /> 尚未配置模型资源
+                      </span>
+                    </div>
+                    <p className="pane-lead muted" style={{ margin: '8px 0 0' }}>
+                      点击上方按钮添加任意 OpenAI 兼容（如 OpenAI / DeepSeek / OpenRouter / 本地 Ollama）或 Anthropic 兼容接口即可开工。
+                    </p>
                   </div>
-                  <div className="card-path mono">{state.engine.path ?? '—'}</div>
-                  <div className="card-actions">
-                    <button className="btn-ghost" onClick={probe} disabled={busy !== null}>
-                      {busy === 'probe' ? '检测中…' : '检测'}
-                    </button>
-                    <button className="btn-primary" onClick={install} disabled={busy !== null}>
-                      <IconDownload size={13} />
-                      {busy === 'install' ? '安装中…' : state.engine.ready ? '重新安装' : '安装'}
-                    </button>
-                    {desktopApi && (
-                      <button className="btn-ghost" onClick={choose} disabled={busy !== null}>
-                        {busy === 'choose' ? '选择中…' : '选择文件'}
+                )}
+
+                {models.map((item) => (
+                  <div className="card" key={item.keyId} style={{ marginBottom: 12 }}>
+                    <div className="card-head">
+                      <span className="card-title">
+                        <IconTerminal size={14} />
+                        {item.name || item.model || '未命名模型'}
+                      </span>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        <span className="badge">{item.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'}</span>
+                        {item.id && defaultModelId === item.id && <span className="badge badge-ok">主控默认</span>}
+                      </div>
+                    </div>
+
+                    <div className="field-row" style={{ marginTop: 10 }}>
+                      <label className="field">
+                        <span>显示名称</span>
+                        <input
+                          value={item.name}
+                          placeholder="例如：DeepSeek 快模型"
+                          onChange={(e) => updateModel(item.keyId, { name: e.target.value })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>接口协议</span>
+                        <select
+                          value={item.protocol}
+                          onChange={(e) => {
+                            const nextProto = e.target.value as ModelProtocol
+                            updateModel(item.keyId, {
+                              protocol: nextProto,
+                              baseUrl:
+                                nextProto === 'anthropic' && item.baseUrl.includes('openai.com')
+                                  ? 'https://api.anthropic.com'
+                                  : nextProto === 'openai' && item.baseUrl.includes('anthropic.com')
+                                    ? 'https://api.openai.com/v1'
+                                    : item.baseUrl,
+                            })
+                          }}
+                        >
+                          <option value="openai">OpenAI 兼容（/chat/completions）</option>
+                          <option value="anthropic">Anthropic 兼容（/v1/messages）</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="field-row">
+                      <label className="field">
+                        <span>接口地址（Base URL）</span>
+                        <input
+                          className="mono"
+                          value={item.baseUrl}
+                          placeholder={item.protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'}
+                          onChange={(e) => updateModel(item.keyId, { baseUrl: e.target.value })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>模型名（Model ID）</span>
+                        <input
+                          className="mono"
+                          value={item.model}
+                          placeholder={item.protocol === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}
+                          onChange={(e) => updateModel(item.keyId, { model: e.target.value })}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="field-row">
+                      <label className="field">
+                        <span>API Key（本机 Ollama 可留空）</span>
+                        <input
+                          className="mono"
+                          type="password"
+                          value={item.apiKey ?? ''}
+                          placeholder={item.hasSavedKey ? `已保存（${item.apiKeyMask}），留空保持不变` : 'sk-...'}
+                          onChange={(e) => updateModel(item.keyId, { apiKey: e.target.value })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>资源档位</span>
+                        <select
+                          value={item.tier}
+                          onChange={(e) => updateModel(item.keyId, { tier: e.target.value as ModelTier })}
+                        >
+                          {TIER_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="card-actions" style={{ marginTop: 10 }}>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => void testEndpoint(item)}
+                        disabled={busy !== null}
+                      >
+                        {busy === `test:${item.keyId}` ? '测试中…' : '测试连接'}
                       </button>
-                    )}
+                      {item.id && defaultModelId !== item.id && (
+                        <button
+                          className="btn-ghost"
+                          onClick={() => {
+                            setDefaultModelId(item.id!)
+                            setDirty(true)
+                          }}
+                          disabled={busy !== null}
+                        >
+                          设为主控默认
+                        </button>
+                      )}
+                      <button
+                        className="btn-ghost"
+                        onClick={() => updateModel(item.keyId, { enabled: !(item.enabled ?? true) })}
+                        disabled={busy !== null}
+                      >
+                        {item.enabled === false ? '已停用（点击启用）' : '已启用'}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => removeModel(item.keyId)}
+                        disabled={busy !== null}
+                        title="删除该模型配置"
+                      >
+                        <IconTrash size={13} /> 删除
+                      </button>
+                    </div>
                   </div>
-                  {installLog && <pre className="card-log">{installLog}</pre>}
-                </div>
-
-                <label className="field">
-                  <span>模型</span>
-                  <div className="select-row">
-                    <select
-                      className="mono"
-                      value={draft.opencodeModel ?? state.engine.model}
-                      onChange={(e) => patchLocal({ opencodeModel: e.target.value })}
-                      disabled={!options.length}
-                    >
-                      {!options.length && <option value={state.engine.model}>{state.engine.model}</option>}
-                      {options.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                          {m.includes('-free') || m === 'opencode/big-pickle' ? '（免费）' : ''}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      className="btn-ghost"
-                      onClick={() => loadModels(true)}
-                      disabled={busy !== null}
-                      title="重新向执行内核要一次模型清单"
-                    >
-                      {busy === 'models' ? '刷新中…' : '刷新'}
-                    </button>
-                  </div>
-                  <em>
-                    列表来自内核自己报的模型清单{options.length ? `（${options.length} 个）` : ''}。换模型只影响之后的任务。
-                  </em>
-                </label>
-
-                <div className="field-row">
-                  <label className="field">
-                    <span>出网代理（可选）</span>
-                    <input
-                      className="mono"
-                      value={draft.opencodeProxy ?? ''}
-                      placeholder="http://127.0.0.1:7890"
-                      onChange={(e) => patchLocal({ opencodeProxy: e.target.value })}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>权限策略</span>
-                    <select
-                      value={draft.enginePermission ?? state.engine.permission}
-                      onChange={(e) => patchLocal({ enginePermission: e.target.value })}
-                    >
-                      {PERMISSION_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <p className="pane-lead muted">
-                  {PERMISSION_OPTIONS.find((o) => o.value === (draft.enginePermission ?? state.engine.permission))
-                    ?.hint ?? ''}
-                </p>
+                ))}
               </>
             )}
 
             {state && section === 'workspace' && (
               <>
-                <p className="pane-lead">这里是它的活动范围。改动工作区需要重启 daemon（走环境变量）。</p>
-
-                <label className="field">
-                  <span>工作区</span>
-                  <input className="mono" value={state.workspace} readOnly />
-                  <em>执行内核的所有读写都发生在这个目录下。</em>
-                </label>
+                <p className="pane-lead">
+                  决定主控自主分配资源时的默认护栏，以及高风险操作前是否需要你确认。
+                </p>
 
                 <fieldset className="fieldset">
-                  <legend>Telos 工具的审批</legend>
+                  <legend>资源预算档位</legend>
+                  <div className="segmented">
+                    {PRESETS.map((p) => (
+                      <button
+                        key={p.value}
+                        className={`seg ${budgetPreset === p.value ? 'seg-on' : ''}`}
+                        onClick={() => {
+                          setBudgetPreset(p.value)
+                          setDirty(true)
+                        }}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <em>{PRESETS.find((p) => p.value === budgetPreset)?.hint ?? ''}</em>
+                </fieldset>
+
+                <fieldset className="fieldset">
+                  <legend>操作与资源升级审批</legend>
                   <div className="segmented">
                     {(['ask', 'auto'] as const).map((v) => (
                       <button
                         key={v}
-                        className={`seg ${(draft.approval ?? state.approval) === v ? 'seg-on' : ''}`}
-                        onClick={() => patchLocal({ approval: v })}
+                        className={`seg ${approval === v ? 'seg-on' : ''}`}
+                        onClick={() => {
+                          setApproval(v)
+                          setDirty(true)
+                        }}
                       >
-                        {v === 'ask' ? '写操作问我' : '全部放行'}
+                        {v === 'ask' ? '写操作与超预算问我' : '全部自动放行'}
                       </button>
                     ))}
                   </div>
-                  <em>只管主控自己的调度工具；执行内核的权限由「执行内核 → 权限策略」单独控制。</em>
+                  <em>推荐开启「写操作与超预算问我」：读资料不打扰，改文件、跑命令或升级强力模型前弹窗确认。</em>
                 </fieldset>
 
                 <label className="field narrow">
-                  <span>单轮最多几步</span>
+                  <span>单轮默认最多几步</span>
                   <input
                     type="number"
                     min={1}
                     max={40}
-                    value={draft.maxSteps ?? state.maxSteps}
-                    onChange={(e) => patchLocal({ maxSteps: Number(e.target.value) })}
+                    value={maxSteps}
+                    onChange={(e) => {
+                      setMaxSteps(Number(e.target.value))
+                      setDirty(true)
+                    }}
                   />
+                </label>
+
+                <label className="field">
+                  <span>工作区</span>
+                  <input className="mono" value={state.workspace} readOnly />
+                  <em>所有文件与终端命令默认限定在此目录内执行。</em>
                 </label>
               </>
             )}
@@ -374,12 +466,14 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <span className="mono">{state.home}</span>
                   <span>工作区</span>
                   <span className="mono">{state.workspace}</span>
-                  <span>主控与执行者</span>
-                  <span className="mono">opencode {state.engine.version ?? '—'} · {state.engine.model}</span>
+                  <span>模型资源数</span>
+                  <span className="mono">
+                    {state.models.filter((m) => m.enabled).length} / {state.models.length} 启用
+                  </span>
                 </div>
                 <p className="pane-lead">
-                  Telos 是一个本地优先的 agent harness：一个 daemon，多个终端。只有一套模型 ——
-                  主控通过本地 MCP 调 Telos 的调度工具，执行能力来自 ACP 上的 opencode。
+                  Telos 是一个可自部署的个人 AI 助手底座：一个本地守护进程持有任务账本与统一资源池，
+                  支持 OpenAI 兼容与 Anthropic 兼容接口，由模型按任务复杂度动态分配资源。
                 </p>
                 <div className="pane-actions">
                   <a className="link" href="https://github.com/catnuko/Telos" target="_blank" rel="noreferrer">
@@ -392,14 +486,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <footer className="settings-foot">
-          <span className="pane-status">
-            {note || (isDirty ? '有未保存的修改' : '')}
-          </span>
+          <span className="pane-status">{note || (dirty ? '有未保存的修改' : '')}</span>
           <div className="foot-actions">
             <button className="btn-ghost" onClick={onClose}>
               关闭
             </button>
-            <button className="btn-primary" onClick={save} disabled={busy !== null || !isDirty}>
+            <button className="btn-primary" onClick={() => void save()} disabled={busy !== null || !dirty}>
               {busy === 'save' ? '保存中…' : '保存'}
             </button>
           </div>

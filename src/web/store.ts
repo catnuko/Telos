@@ -13,7 +13,7 @@ import type {
   WireState,
 } from '../shared/protocol'
 
-export type SettingsSection = 'engine' | 'workspace' | 'about'
+export type SettingsSection = 'models' | 'workspace' | 'about'
 
 export interface Toast {
   id: string
@@ -71,7 +71,7 @@ export const useStore = create<State>()((set, get) => ({
   hydrated: false,
   toasts: [],
   settingsOpen: false,
-  settingsSection: 'engine',
+  settingsSection: 'models',
   settings: null,
   asideCollapsed: false,
 
@@ -237,6 +237,15 @@ export function taskList(tasks: Record<string, Task>): Task[] {
 }
 
 export function resourceList(resources: Record<string, Resource>): Resource[] {
-  return Object.values(resources).sort((a, b) => a.kind.localeCompare(b.kind) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+  const order: Record<Resource['kind'], number> = {
+    model: 0,
+    agent: 1,
+    tool: 2,
+    skill: 3,
+    mcp: 4,
+    device: 5,
+  }
+  return Object.values(resources).sort(
+    (a, b) => order[a.kind] - order[b.kind] || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
+  )
 }
-

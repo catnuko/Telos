@@ -59,12 +59,11 @@ export function ChatPanel() {
 
   const session = sessions.find((s) => s.id === sessionId) ?? null
 
-  // 只有一件事会让它开不了工：执行内核没装
   const setup = (() => {
     if (!settings || settings.ready) return null
     return {
-      text: '没有可用的执行内核。主控和执行者都跑在它上面，装上才能开工。',
-      section: 'engine' as const,
+      text: '还没有配置可用的模型资源。添加一个 OpenAI 兼容或 Anthropic 兼容接口即可开工。',
+      section: 'models' as const,
     }
   })()
 

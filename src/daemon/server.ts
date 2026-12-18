@@ -8,8 +8,8 @@ import type {
   CreateResourceBody,
   CreateTaskBody,
   DaemonMeta,
-  EngineModelsBody,
   HealthBody,
+  ModelTestBody,
   PatchResourceBody,
   PatchTaskBody,
   SendMessageBody,
@@ -17,9 +17,8 @@ import type {
 } from '../shared/protocol'
 import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
-import { mcpToken, mcpToolSpecs } from './mcp'
-import { engineStatus, installOpencode, listModels, shutdownOpencode } from './opencode'
-import { saveSettings, settingsState, type SettingsPatch } from './settings'
+import { testModelEndpoint } from './provider'
+import { getModelEndpointById, hasReadyModel, saveSettings, settingsState, type SettingsPatch } from './settings'
 import { toWireState } from './store'
 
 export async function createServer(engine: Engine): Promise<FastifyInstance> {
@@ -27,14 +26,14 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   await app.register(websocket)
 
   const startedAt = Date.now()
-  /** 只有一套模型：执行内核在，就能开工 */
-  const ready = (): boolean => engineStatus().installed
+  const ready = (): boolean => hasReadyModel()
 
   const meta = (): DaemonMeta => ({
     version: config.version,
     provider: engine.providerName,
     model: engine.model,
     approval: config.approval,
+    budgetPreset: config.budgetPreset,
     workspace: config.workspace,
     startedAt,
     ready: ready(),
@@ -47,6 +46,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     provider: engine.providerName,
     model: engine.model,
     approval: config.approval,
+    budgetPreset: config.budgetPreset,
     ready: ready(),
     sessions: Object.keys(engine.state.sessions).length,
     tasks: Object.keys(engine.state.tasks).length,
@@ -108,16 +108,15 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     const sessionId = body.sessionId ?? engine.listSessions()[0]?.id
     if (!sessionId) return reply.code(400).send({ error: '请先创建会话' })
     try {
-      return reply
-        .code(201)
-        .send(
-          engine.createTask(sessionId, {
-            title: body.title,
-            objective: body.objective,
-            parentId: body.parentId ?? null,
-            resourceId: body.resourceId ?? null,
-          }),
-        )
+      return reply.code(201).send(
+        engine.createTask(sessionId, {
+          title: body.title,
+          objective: body.objective,
+          parentId: body.parentId ?? null,
+          resourceId: body.resourceId ?? null,
+          allocation: body.allocation ?? null,
+        }),
+      )
     } catch (err) {
       return reply.code(400).send({ error: errText(err) })
     }
@@ -174,90 +173,39 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     return reply.code(202).send({ ok: true })
   })
 
-  /* ── 设置：模型服务 / 执行内核 / 工作区与审批 ─────────── */
+  /* ── 设置：模型资源池 / 预算档位 / 工作区与审批 ────────── */
 
   app.get('/api/settings', async () => settingsState())
 
   app.post('/api/settings', async (request, reply) => {
     const body = (request.body ?? {}) as SettingsPatch
     try {
-      const beforePermission = config.enginePermission
-      const beforeModel = config.opencodeModel
-      const beforeProxy = config.opencodeProxy
       saveSettings(body)
       engine.reloadProvider()
-      // 权限策略、模型与代理是 runtime 构造时的快照，换了就得重建连接
-      if (
-        beforePermission !== config.enginePermission ||
-        beforeModel !== config.opencodeModel ||
-        beforeProxy !== config.opencodeProxy
-      ) {
-        await shutdownOpencode()
-      }
       return settingsState()
     } catch (err) {
       return reply.code(400).send({ error: errText(err) })
     }
   })
 
-  /** 探测执行内核：设置页的「检测」按钮 */
-  app.post('/api/settings/engine/probe', async () => engineStatus(true))
-
-  /** 执行内核能用的模型清单：下拉框的数据源（支持 ?force=1 跳过缓存） */
-  app.get('/api/settings/models', async (request): Promise<EngineModelsBody> => {
-    const query = (request.query ?? {}) as { force?: string }
-    const force = query.force === '1' || query.force === 'true'
-    const listed = listModels(force)
-    return { models: listed.models, current: config.opencodeModel, ...(listed.error ? { error: listed.error } : {}) }
-  })
-
-  /** 安装执行内核：把 opencode 装进项目依赖 */
-  app.post('/api/settings/engine/install', async (_request, reply) => {
-    const result = installOpencode()
-    const status = engineStatus(true)
-    if (!result.ok && !status.installed) {
-      return reply.code(500).send({ ok: false, output: result.output, engine: status })
+  /** 测试某条 OpenAI / Anthropic 兼容接口是否可用 */
+  app.post('/api/settings/models/test', async (request, reply) => {
+    const body = (request.body ?? {}) as ModelTestBody
+    if ((body.protocol !== 'openai' && body.protocol !== 'anthropic') || !body.baseUrl?.trim() || !body.model?.trim()) {
+      return reply.code(400).send({ ok: false, latencyMs: 0, error: 'protocol / baseUrl / model 必填' })
     }
-    return { ok: true, output: result.output.slice(-1500), engine: status }
-  })
-
-  /* ── 内部接口：只给 Telos 自己的 MCP 子进程用 ─────────── */
-
-  /**
-   * 这两个路由不走用户会话，而是 opencode 里的 MCP 子进程回连。
-   * 靠启动时生成的随机 token 认门（只监听 127.0.0.1），
-   * 没有 token 的一律 401 —— 否则本机任何进程都能替用户建任务、派 worker。
-   */
-  const internalAuth = (request: { headers: Record<string, unknown> }): boolean =>
-    request.headers['x-telos-token'] === mcpToken()
-
-  app.get('/internal/mcp/tools', async (request, reply) => {
-    if (!internalAuth(request as unknown as { headers: Record<string, unknown> })) {
-      return reply.code(401).send({ error: 'unauthorized' })
-    }
-    return { tools: mcpToolSpecs() }
-  })
-
-  app.post('/internal/mcp/call', async (request, reply) => {
-    if (!internalAuth(request as unknown as { headers: Record<string, unknown> })) {
-      return reply.code(401).send({ error: 'unauthorized' })
-    }
-    const body = (request.body ?? {}) as { sessionKey?: string; name?: string; arguments?: unknown }
-    if (!body.name) return reply.code(400).send({ text: '缺少 name', isError: true })
-    const args =
-      body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
-        ? (body.arguments as Record<string, unknown>)
-        : {}
-    try {
-      const result = await engine.runMcpTool({
-        sessionKey: body.sessionKey ?? '',
-        name: body.name,
-        args,
-      })
-      return { text: result.text, isError: !result.ok }
-    } catch (err) {
-      return reply.code(200).send({ text: errText(err), isError: true })
-    }
+    const apiKey =
+      body.apiKey !== undefined && body.apiKey.trim().length > 0
+        ? body.apiKey.trim()
+        : body.endpointId
+          ? (getModelEndpointById(body.endpointId)?.apiKey ?? '')
+          : ''
+    return testModelEndpoint({
+      protocol: body.protocol,
+      baseUrl: body.baseUrl,
+      apiKey,
+      model: body.model,
+    })
   })
 
   /* ── SSE：给 CLI / 脚本 / 其它终端用，与 WS 等价 ─────── */

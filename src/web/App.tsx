@@ -83,8 +83,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [setSettingsOpen, toggleAside])
 
-  // 就绪状态要看两部分：主控模型服务 + 执行内核。meta.ready 只是个总开关，
-  // 提示条得说清楚到底缺哪一样，否则会像"明明装了 opencode 却说没配好"。
+  // 启动后拉取一次完整设置，让提示条明确告知是否缺少可用的模型资源
   useEffect(() => {
     if (!connected) return
     void api<SettingsState>('/api/settings')

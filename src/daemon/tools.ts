@@ -2,11 +2,32 @@ import { execFile } from 'node:child_process'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { mkdirSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
-import type { BlockerCode, ResourceKind, Task, TaskPhase } from '../shared/protocol'
+import type {
+  BlockerCode,
+  CostTier,
+  ModelTier,
+  ResourceKind,
+  Task,
+  TaskAllocation,
+  TaskPhase,
+} from '../shared/protocol'
 import type { ToolSchema } from './provider'
 
 export interface ToolResult {
   text: string
+}
+
+export interface DelegateInput {
+  taskId: string
+  resourceId: string
+  objective: string
+  context?: string
+  modelTier?: ModelTier
+  modelId?: string
+  maxSteps?: number
+  maxTokens?: number
+  resourceIds?: string[]
+  rationale?: string
 }
 
 export interface ToolContext {
@@ -14,19 +35,34 @@ export interface ToolContext {
   runId: string
   workspace: string
   requestApproval(input: { tool: string; title: string; detail: string }): Promise<boolean>
-  createTask(input: { title: string; objective: string; parentId?: string | null; resourceId?: string | null }): Task
+  createTask(input: {
+    title: string
+    objective: string
+    parentId?: string | null
+    resourceId?: string | null
+    allocation?: TaskAllocation | null
+  }): Task
   updateTask(input: {
     id: string
     phase?: TaskPhase
     resourceId?: string | null
+    allocation?: TaskAllocation | null
     blockerCode?: BlockerCode | null
     blockerNote?: string | null
   }): Task
   listTasks(phase?: TaskPhase): Task[]
-  listResources(kind?: ResourceKind): Array<{ id: string; kind: string; name: string; description: string; tags: string[]; online: boolean }>
+  listResources(kind?: ResourceKind): Array<{
+    id: string
+    kind: ResourceKind
+    name: string
+    description: string
+    tags: string[]
+    costTier?: CostTier
+    online: boolean
+  }>
   /** 读技能正文：索引里只有一行，细节按需展开，避免主控上下文被 SOP 撑爆。 */
   readSkill(id: string): string
-  delegate(input: { taskId: string; resourceId: string; objective: string; context?: string }): Promise<string>
+  delegate(input: DelegateInput): Promise<string>
 }
 
 export interface ToolDef extends ToolSchema {
@@ -36,6 +72,8 @@ export interface ToolDef extends ToolSchema {
 
 const TASK_PHASES: TaskPhase[] = ['pending', 'running', 'blocked', 'completed', 'cancelled']
 const BLOCKERS: BlockerCode[] = ['needs_human', 'resource_offline', 'budget_exhausted', 'error']
+const RESOURCE_KINDS: ResourceKind[] = ['model', 'agent', 'tool', 'skill', 'mcp', 'device']
+const MODEL_TIERS: ModelTier[] = ['fast', 'balanced', 'strong']
 
 function schema(props: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
   return { type: 'object', properties: props, required, additionalProperties: false }
@@ -46,7 +84,7 @@ function str(v: unknown, field: string, required = true): string {
   return v
 }
 
-/** 所有文件工具都被限制在工作区之内，越界直接拒绝，而不是“尽量解析”。 */
+/** 所有文件与命令工作目录都被限制在工作区之内，越界直接拒绝，而不是“尽量解析”。 */
 function safePath(workspace: string, input: string): string {
   const target = isAbsolute(input) ? resolve(input) : resolve(workspace, input)
   const rel = relative(workspace, target)
@@ -69,14 +107,14 @@ export const dispatcherTools: ToolDef[] = [
   {
     name: 'task_create',
     description:
-      '为一个有明确目标的工作单元建立任务记录（phase=pending）。仅在有明确目标时使用；闲聊、澄清、提问不要建任务。',
+      '为一个有明确目标的工作单元建立任务记录（phase=pending）。仅在有明确目标时使用；闲聊、澄清、简单问答直接回复，不要建任务。',
     effect: 'write',
     parameters: schema(
       {
-        title: { type: 'string', description: '简短的动作式标题，例如「调研 DSH 插件机制」' },
+        title: { type: 'string', description: '简短的动作式标题，例如「整理工作区账单」' },
         objective: { type: 'string', description: '完成标准：做到什么程度算完成' },
         parentId: { type: 'string', description: '父任务 id（子任务时填写）' },
-        resourceId: { type: 'string', description: '已确定执行者时填写' },
+        resourceId: { type: 'string', description: '已确定执行者资源 id 时填写' },
       },
       ['title', 'objective'],
     ),
@@ -100,7 +138,7 @@ export const dispatcherTools: ToolDef[] = [
         phase: { type: 'string', enum: TASK_PHASES },
         blockerCode: { type: 'string', enum: BLOCKERS },
         blockerNote: { type: 'string', description: '卡点的人类可读说明' },
-        resourceId: { type: 'string', description: '改为该执行者' },
+        resourceId: { type: 'string', description: '改为该执行者资源 id' },
       },
       ['id'],
     ),
@@ -123,29 +161,35 @@ export const dispatcherTools: ToolDef[] = [
   },
   {
     name: 'task_list',
-    description: '读取任务库（可按状态过滤）。用于回答「那个任务怎么样了」以及派发前的去重。',
+    description: '读取任务库（可按状态过滤），含已分配的资源方案与消耗统计。',
     effect: 'read',
     parameters: schema({ phase: { type: 'string', enum: TASK_PHASES } }),
     async run(args, ctx) {
       const tasks = ctx.listTasks(args.phase as TaskPhase | undefined)
       if (!tasks.length) return { text: '任务库为空。' }
-      const lines = tasks.map(
-        (t) => `- ${t.id} [${t.phase}] ${t.title}${t.blockerCode ? ` (blocked:${t.blockerCode})` : ''}`,
-      )
+      const lines = tasks.map((t) => {
+        const alloc = t.allocation ? ` | alloc:${t.allocation.modelTier}/${t.allocation.maxSteps}步` : ''
+        const usage = t.usage ? ` | used:${t.usage.steps}步/${t.usage.tokenIn + t.usage.tokenOut}tok` : ''
+        return `- ${t.id} [${t.phase}] ${t.title}${alloc}${usage}${t.blockerCode ? ` (blocked:${t.blockerCode})` : ''}`
+      })
       return { text: `${tasks.length} 条任务：\n${lines.join('\n')}` }
     },
   },
   {
     name: 'resource_list',
-    description: '列出可执行任务的资源（worker）。派发前用它粗筛候选；没有合适资源时报告缺资源，不要自己顶上。',
+    description:
+      '列出统一资源池里的全部资源（模型脑力、执行者、工具、技能、MCP、设备），含成本档位与在线状态。派发前用它决定给任务分配哪些资源。',
     effect: 'read',
-    parameters: schema({ kind: { type: 'string', enum: ['agent', 'skill', 'mcp', 'device'] } }),
+    parameters: schema({ kind: { type: 'string', enum: RESOURCE_KINDS } }),
     async run(args, ctx) {
       const resources = ctx.listResources(args.kind as ResourceKind | undefined)
       if (!resources.length) return { text: '没有已注册的资源。' }
       return {
         text: resources
-          .map((r) => `- ${r.id} | ${r.kind} | ${r.name}${r.online ? '' : '（离线）'} | ${r.description}`)
+          .map(
+            (r) =>
+              `- ${r.id} | ${r.kind}${r.costTier ? `(${r.costTier})` : ''} | ${r.name}${r.online ? '' : '（离线）'} | ${r.description}`,
+          )
           .join('\n'),
       }
     },
@@ -153,25 +197,63 @@ export const dispatcherTools: ToolDef[] = [
   {
     name: 'delegate_task',
     description:
-      '把任务派给一个 worker 执行。worker 拥有独立上下文，看不到本会话历史，因此 objective/context 必须自包含。返回 worker 的最终回报。',
+      '为任务动态分配资源（模型档位/指定模型、执行者、步数与 token 预算）并派发执行。worker 拥有独立上下文，objective/context 必须自包含。',
     effect: 'write',
     parameters: schema(
       {
         taskId: { type: 'string', description: '要执行的任务 id' },
-        resourceId: { type: 'string', description: '选中的执行者 id' },
+        resourceId: {
+          type: 'string',
+          description: '选中的执行者或技能资源 id（如 res-bash / res-worker / res-coder / res-researcher / skl-*）',
+        },
         objective: { type: 'string', description: '自包含的目标与验收标准' },
         context: { type: 'string', description: '必要背景、约束、输入路径' },
+        modelTier: {
+          type: 'string',
+          enum: MODEL_TIERS,
+          description: '按任务难度自主决定分配哪档脑力：fast（简单低成本）/ balanced（常规）/ strong（复杂推理）',
+        },
+        modelId: { type: 'string', description: '可选：直接指定资源池里的某条 model 资源 id' },
+        maxSteps: { type: 'number', description: '可选：给该任务分配的最大执行步数（1-30）' },
+        maxTokens: { type: 'number', description: '可选：给该任务分配的最大总 token 预算' },
+        resourceIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：本次任务额外绑定的资源 id 列表（如技能、设备、工具）',
+        },
+        rationale: { type: 'string', description: '简短说明为什么给该任务分配这套资源与预算' },
       },
       ['taskId', 'resourceId', 'objective'],
     ),
     async run(args, ctx) {
+      const modelTier =
+        args.modelTier !== undefined && MODEL_TIERS.includes(args.modelTier as ModelTier)
+          ? (args.modelTier as ModelTier)
+          : undefined
+      const maxSteps =
+        typeof args.maxSteps === 'number' && Number.isFinite(args.maxSteps) && args.maxSteps > 0
+          ? Math.min(30, Math.round(args.maxSteps))
+          : undefined
+      const maxTokens =
+        typeof args.maxTokens === 'number' && Number.isFinite(args.maxTokens) && args.maxTokens > 0
+          ? Math.round(args.maxTokens)
+          : undefined
+      const resourceIds = Array.isArray(args.resourceIds)
+        ? args.resourceIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : undefined
       const summary = await ctx.delegate({
         taskId: str(args.taskId, 'taskId'),
         resourceId: str(args.resourceId, 'resourceId'),
         objective: str(args.objective, 'objective'),
         context: args.context ? str(args.context, 'context') : undefined,
+        modelTier,
+        modelId: typeof args.modelId === 'string' && args.modelId.trim() ? args.modelId.trim() : undefined,
+        maxSteps,
+        maxTokens,
+        resourceIds,
+        rationale: typeof args.rationale === 'string' && args.rationale.trim() ? args.rationale.trim() : undefined,
       })
-      return { text: `已分发给执行者，回报如下：\n${summary}` }
+      return { text: `已按分配方案执行完成，回报如下：\n${summary}` }
     },
   },
 ]
@@ -197,7 +279,41 @@ function runShell(command: string, cwd: string, timeoutMs: number): Promise<stri
   })
 }
 
+async function execBashTool(args: Record<string, unknown>, ctx: ToolContext, toolName: string): Promise<ToolResult> {
+  const command = str(args.command, 'command')
+  const cwd = args.cwd ? safePath(ctx.workspace, str(args.cwd, 'cwd')) : ctx.workspace
+  const timeoutMs =
+    typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
+      ? Math.min(300_000, Math.round(args.timeoutMs))
+      : 120_000
+  const ok = await ctx.requestApproval({
+    tool: toolName,
+    title: '执行终端命令',
+    detail: `${command}\n\ncwd: ${cwd}`,
+  })
+  if (!ok) throw new Error('用户拒绝执行命令')
+  const out = await runShell(command, cwd, timeoutMs)
+  return { text: out.slice(0, 12_000) }
+}
+
 export const workerTools: ToolDef[] = [
+  {
+    name: 'bash',
+    description:
+      '在工作区内执行一条 shell 命令（macOS/Linux 用 bash，Windows 用 PowerShell）并返回输出。可用于文件读写、脚本执行、数据处理与系统工具调用；不要运行交互式程序。',
+    effect: 'write',
+    parameters: schema(
+      {
+        command: { type: 'string', description: '要执行的命令字符串' },
+        cwd: { type: 'string', description: '可选：相对工作区的子目录，默认工作区根目录' },
+        timeoutMs: { type: 'number', description: '可选：超时毫秒数，默认 120000，最大 300000' },
+      },
+      ['command'],
+    ),
+    run(args, ctx) {
+      return execBashTool(args, ctx, 'bash')
+    },
+  },
   {
     name: 'fs_list',
     description: '列出工作区内某个目录的文件与子目录（含大小）。',
@@ -255,17 +371,8 @@ export const workerTools: ToolDef[] = [
     description: '在工作区内执行一条 shell 命令并返回合并输出。需要人工批准。不要执行交互式命令。',
     effect: 'write',
     parameters: schema({ command: { type: 'string' }, cwd: { type: 'string' } }, ['command']),
-    async run(args, ctx) {
-      const command = str(args.command, 'command')
-      const cwd = args.cwd ? safePath(ctx.workspace, str(args.cwd, 'cwd')) : ctx.workspace
-      const ok = await ctx.requestApproval({
-        tool: 'shell_exec',
-        title: '执行命令',
-        detail: `${command}\n\ncwd: ${cwd}`,
-      })
-      if (!ok) throw new Error('用户拒绝执行命令')
-      const out = await runShell(command, cwd, 120_000)
-      return { text: out.slice(0, 8000) }
+    run(args, ctx) {
+      return execBashTool(args, ctx, 'shell_exec')
     },
   },
   {
@@ -284,19 +391,19 @@ export const workerTools: ToolDef[] = [
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error(`仅支持 http/https 协议：${parsed.protocol}`)
       }
-      const res = await fetch(parsed, { signal: AbortSignal.timeout(15_000) })
-      const html = await res.text()
-      const text = html
+      const res = await fetch(parsed.toString(), {
+        headers: { 'user-agent': 'Telos/0.2' },
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
+      const raw = await res.text()
+      const plain = raw
         .replace(/<script[\s\S]*?<\/script>/gi, ' ')
         .replace(/<style[\s\S]*?<\/style>/gi, ' ')
         .replace(/<[^>]+>/g, ' ')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
         .replace(/\s+/g, ' ')
         .trim()
-      return { text: `${res.status} ${parsed.href}\n\n${text.slice(0, 12_000)}` }
+      return { text: plain.slice(0, 12_000) || '(页面无文本内容)' }
     },
   },
 ]

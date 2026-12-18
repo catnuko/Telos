@@ -1,10 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DaemonController } from './daemon'
 import { daemonUrl } from './desktop-helpers'
-import { chooseOpencode, installOpencode } from './opencode-installer'
 
 app.setName('Telos')
 
@@ -37,7 +36,6 @@ if (!hasLock) {
     const home = join(userData, 'data')
     const workspace = join(app.getPath('documents'), 'Telos')
     const envFile = join(userData, '.env')
-    const opencodeBin = join(userData, 'bin', process.platform === 'win32' ? 'opencode.exe' : 'opencode')
     await Promise.all([mkdir(home, { recursive: true }), mkdir(workspace, { recursive: true })])
 
     const port = Number(process.env.TELOS_PORT ?? 8787)
@@ -47,20 +45,11 @@ if (!hasLock) {
       home,
       envFile,
       workspace,
-      opencodeBin,
       port,
       dev,
       onLog: (line) => process.stdout.write(line),
       onFailure: (error) => showFailure(error),
     })
-
-    ipcMain.handle('telos:install-opencode', async (event) => {
-      const result = await installOpencode((message, percent) => {
-        event.sender.send('telos:opencode-progress', { message, percent })
-      })
-      return result
-    })
-    ipcMain.handle('telos:choose-opencode', async () => chooseOpencode())
 
     try {
       debug(`starting daemon dev=${dev} port=${port} root=${app.getAppPath()}`)

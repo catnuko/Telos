@@ -9,7 +9,6 @@ export interface DaemonControllerOptions {
   home: string
   envFile: string
   workspace: string
-  opencodeBin: string
   port: number
   dev: boolean
   onLog?: (line: string) => void
@@ -47,7 +46,6 @@ export class DaemonController {
         TELOS_HOME: this.options.home,
         TELOS_ENV_FILE: this.options.envFile,
         TELOS_WORKSPACE: this.options.workspace,
-        TELOS_OPENCODE_BIN: this.options.opencodeBin,
         TELOS_PORT: String(this.options.port),
       },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -1,41 +1,57 @@
-import { config } from './config'
+import { BUDGET_LIMITS, TIER_RANK, config } from './config'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
-import { setPermissionBridge } from './opencode'
-import { sessionFromKey } from './mcp'
 import { Memory, type Skill } from './memory'
-import type { AgentToolEvent, ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
-import { dispatcherTools, workerTools, type ToolContext, type ToolDef } from './tools'
+import type { ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
+import { listModelEndpoints, resolveModelEndpoint, tierToCost } from './settings'
+import { dispatcherTools, workerTools, type DelegateInput, type ToolContext, type ToolDef } from './tools'
 import { dispatcherPrompt, workerPrompt } from './prompts'
 import type {
   Approval,
   BlockerCode,
+  CostTier,
   HarnessEvent,
   Message,
+  ModelTier,
   Resource,
   ResourceKind,
   Run,
   RunAgent,
   Session,
   Task,
+  TaskAllocation,
   TaskPhase,
+  TaskUsage,
   WorkerProfile,
 } from '../shared/protocol'
 
 const TASK_PHASES: TaskPhase[] = ['pending', 'running', 'blocked', 'completed', 'cancelled']
 const BLOCKERS: BlockerCode[] = ['needs_human', 'resource_offline', 'budget_exhausted', 'error']
-const RESOURCE_KINDS: ResourceKind[] = ['agent', 'skill', 'mcp', 'device']
-const PROFILES: WorkerProfile[] = ['general', 'coder', 'researcher']
+const RESOURCE_KINDS: ResourceKind[] = ['model', 'agent', 'tool', 'skill', 'mcp', 'device']
+const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
 
 const PROFILE_TOOLS: Record<WorkerProfile, string[]> = {
-  general: ['fs_list', 'fs_read', 'fs_write', 'shell_exec', 'web_fetch'],
-  coder: ['fs_list', 'fs_read', 'fs_write', 'shell_exec'],
+  bash: ['bash'],
+  general: ['fs_list', 'fs_read', 'fs_write', 'bash', 'web_fetch'],
+  coder: ['fs_list', 'fs_read', 'fs_write', 'bash'],
   researcher: ['fs_list', 'fs_read', 'web_fetch'],
+}
+
+const TIER_LABEL: Record<ModelTier, string> = {
+  fast: '快速（低成本）',
+  balanced: '均衡',
+  strong: '强力（高推理）',
 }
 
 class AbortedError extends Error {
   constructor() {
     super('cancelled')
+  }
+}
+
+class BudgetExhaustedError extends Error {
+  constructor(message: string) {
+    super(message)
   }
 }
 
@@ -47,27 +63,21 @@ interface RunOptions {
   profile?: WorkerProfile
   input?: string
   runId?: string
+  modelId?: string | null
+  modelTier?: ModelTier | null
+  maxSteps?: number
+  maxTokens?: number
 }
 
 export class Engine {
   private readonly store = new EventStore()
   private readonly memory = new Memory()
-  private provider: Provider = createProvider()
+  private provider: Provider
   private readonly active = new Map<string, AbortController>()
   private readonly approvals = new Map<string, (ok: boolean) => void>()
 
-  constructor() {
-    // 执行内核（ACP）的权限请求最终落到 Telos 自己的审批卡片上
-    setPermissionBridge((ask) =>
-      this.requestApproval({
-        sessionId: ask.sessionId,
-        runId: ask.runId || 'run-acp',
-        callId: newId('acp'),
-        tool: ask.tool,
-        title: ask.title,
-        detail: ask.detail,
-      }),
-    )
+  constructor(provider?: Provider) {
+    this.provider = provider ?? createProvider()
   }
 
   get state() {
@@ -82,12 +92,13 @@ export class Engine {
     return this.provider.name
   }
 
-  /** 设置变更后热替换 provider：不重启进程、不丢事件日志。 */
+  /** 设置变更后热替换 provider 并同步模型池到统一资源注册表。 */
   reloadProvider(): void {
     this.provider = createProvider()
+    this.syncModelResources()
   }
 
-  /** 所有终端（web / cli / 未来的 IM）共用同一条事件流。 */
+  /** 所有终端（web / cli / mobile / IM）共用同一条事件流。 */
   subscribe(fn: (ev: HarnessEvent) => void): () => void {
     return this.store.subscribe(fn)
   }
@@ -95,6 +106,7 @@ export class Engine {
   init(): void {
     this.memory.load()
     this.seedResources()
+    this.syncModelResources()
     this.ensureSkillResources()
     this.reconcileCrashedRuns()
     this.store.compactIfNeeded()
@@ -124,10 +136,6 @@ export class Engine {
     throw new Error(`会话不存在：${sessionId}`)
   }
 
-  /**
-   * 删除会话：连同它的消息、任务、运行记录一起删（事件里只带 id，投影负责级联）。
-   * 正在跑的时候拒绝——删除一个活着的会话，等于把运行器的写入目标抽掉。
-   */
   deleteSession(sessionId: string): void {
     const session = this.store.state.sessions[sessionId]
     if (!session) throw new Error(`会话不存在：${sessionId}`)
@@ -186,7 +194,6 @@ export class Engine {
     const controller = this.active.get(runId)
     if (!controller) return false
     const toCancel = new Set<string>([runId])
-    // 级联取消由本次运行派出的子 worker，避免主控停了但后台执行者仍在跑
     let expanded = true
     while (expanded) {
       expanded = false
@@ -202,8 +209,6 @@ export class Engine {
     for (const targetId of toCancel) {
       this.active.get(targetId)?.abort()
     }
-    // 这次运行及子运行里还挂着等审批的工具，直接判拒：
-    // 否则 MCP 那条 HTTP 请求会一直吊着，opencode 侧也卡在工具调用上
     for (const [id, resolve] of [...this.approvals.entries()]) {
       const aprRunId = this.store.state.approvals[id]?.runId
       if (aprRunId && toCancel.has(aprRunId)) {
@@ -227,7 +232,13 @@ export class Engine {
 
   createTask(
     sessionId: string,
-    input: { title: string; objective: string; parentId?: string | null; resourceId?: string | null },
+    input: {
+      title: string
+      objective: string
+      parentId?: string | null
+      resourceId?: string | null
+      allocation?: TaskAllocation | null
+    },
   ): Task {
     const now = Date.now()
     const task: Task = {
@@ -241,6 +252,8 @@ export class Engine {
       runId: null,
       blockerCode: null,
       blockerNote: null,
+      allocation: input.allocation ?? null,
+      usage: { steps: 0, tokenIn: 0, tokenOut: 0, runs: 0 },
       createdAt: now,
       updatedAt: now,
       revision: 1,
@@ -250,7 +263,12 @@ export class Engine {
     return task
   }
 
-  patchTask(id: string, patch: Partial<Pick<Task, 'title' | 'objective' | 'phase' | 'resourceId' | 'blockerCode' | 'blockerNote' | 'runId'>>): Task {
+  patchTask(
+    id: string,
+    patch: Partial<
+      Pick<Task, 'title' | 'objective' | 'phase' | 'resourceId' | 'allocation' | 'usage' | 'blockerCode' | 'blockerNote' | 'runId'>
+    >,
+  ): Task {
     const current = this.store.state.tasks[id]
     if (!current) throw new Error(`任务不存在：${id}`)
     if (patch.phase && !TASK_PHASES.includes(patch.phase)) throw new Error(`非法 phase：${patch.phase}`)
@@ -283,11 +301,17 @@ export class Engine {
     description: string
     tags?: string[]
     profile?: WorkerProfile | null
+    costTier?: CostTier
     needsApproval?: boolean
   }): Resource {
     if (!RESOURCE_KINDS.includes(input.kind)) throw new Error(`非法 kind：${input.kind}`)
     const now = Date.now()
-    const profile = input.profile && PROFILES.includes(input.profile) ? input.profile : input.kind === 'agent' ? 'general' : null
+    const profile =
+      input.profile && PROFILES.includes(input.profile)
+        ? input.profile
+        : input.kind === 'agent'
+          ? 'general'
+          : null
     const resource: Resource = {
       id: newId('res'),
       kind: input.kind,
@@ -295,6 +319,7 @@ export class Engine {
       description: input.description.trim(),
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       profile,
+      costTier: input.costTier ?? 'low',
       needsApproval: input.needsApproval ?? true,
       online: true,
       createdAt: now,
@@ -304,7 +329,10 @@ export class Engine {
     return resource
   }
 
-  patchResource(id: string, patch: Partial<Pick<Resource, 'name' | 'description' | 'tags' | 'online' | 'needsApproval' | 'profile'>>): Resource {
+  patchResource(
+    id: string,
+    patch: Partial<Pick<Resource, 'name' | 'description' | 'tags' | 'online' | 'needsApproval' | 'profile' | 'costTier'>>,
+  ): Resource {
     const current = this.store.state.resources[id]
     if (!current) throw new Error(`资源不存在：${id}`)
     const cleaned: typeof patch = { ...patch }
@@ -337,22 +365,34 @@ export class Engine {
   /* ── 主控 / worker 运行 ───────────────────────────────── */
 
   private async runDispatcher(sessionId: string): Promise<void> {
-    const tools = dispatcherTools
     await this.runAgent({
       sessionId,
       agent: 'dispatcher',
       profile: 'general',
-      tools,
+      tools: dispatcherTools,
+      maxSteps: config.maxSteps,
     })
+  }
+
+  private budgetSummary(): string {
+    const preset = BUDGET_LIMITS[config.budgetPreset]
+    const models = listModelEndpoints().filter((m) => m.enabled)
+    const tiers = models.length
+      ? models.map((m) => `${m.id}(${m.tier}/${m.protocol}/${m.model})`).join(', ')
+      : '未配置'
+    return `${preset.label}（默认上限：${TIER_LABEL[preset.maxTier]} / ${preset.maxSteps} 步 / ${preset.maxTokens} tokens）；可用脑力资源：${tiers}`
   }
 
   private async runAgent(
     opts: RunOptions & { tools: ToolDef[] },
-  ): Promise<{ runId: string; text: string }> {
+  ): Promise<{ runId: string; text: string; steps: number; tokenIn: number; tokenOut: number }> {
     const runId = opts.runId ?? newId('run')
     const agent = opts.agent
     const controller = new AbortController()
     const startedAt = Date.now()
+    const effectiveMaxSteps = Math.max(1, Math.min(40, opts.maxSteps ?? config.maxSteps))
+    const resolved = this.provider.resolve({ modelId: opts.modelId, tier: opts.modelTier })
+
     const run: Run = {
       id: runId,
       sessionId: opts.sessionId,
@@ -360,6 +400,10 @@ export class Engine {
       parentRunId: opts.parentRunId ?? null,
       title: agent === 'dispatcher' ? '主控调度' : `执行者 · ${opts.profile ?? 'general'}`,
       status: 'running',
+      modelId: resolved?.id,
+      model: resolved?.model ?? this.provider.model,
+      protocol: resolved?.protocol,
+      maxSteps: effectiveMaxSteps,
       startedAt,
       stepCount: 0,
       tokenIn: 0,
@@ -368,15 +412,19 @@ export class Engine {
     this.store.append('run.started', run, opts.sessionId)
     this.active.set(runId, controller)
 
-    const messages: ChatMessage[] = agent === 'dispatcher'
-      ? [
-          { role: 'system', content: dispatcherPrompt(config.workspace, this.memory.promptBlock()) },
-          ...this.historyFor(opts.sessionId),
-        ]
-      : [
-          { role: 'system', content: workerPrompt(opts.profile ?? 'general', config.workspace) },
-          { role: 'user', content: opts.input ?? '' },
-        ]
+    const messages: ChatMessage[] =
+      agent === 'dispatcher'
+        ? [
+            {
+              role: 'system',
+              content: dispatcherPrompt(config.workspace, this.memory.promptBlock(), this.budgetSummary()),
+            },
+            ...this.historyFor(opts.sessionId),
+          ]
+        : [
+            { role: 'system', content: workerPrompt(opts.profile ?? 'general', config.workspace) },
+            { role: 'user', content: opts.input ?? '' },
+          ]
 
     const schemas = opts.tools.map((t) => ({
       name: t.name,
@@ -388,11 +436,9 @@ export class Engine {
     let steps = 0
     let tokenIn = 0
     let tokenOut = 0
-    // 执行内核（ACP）自己跑的工具调用：callId -> 已落库的起始信息，结束时补全同一条
-    const agentTools = new Map<string, { seq: number; at: number; name: string; args: unknown }>()
 
     try {
-      while (steps < config.maxSteps) {
+      while (steps < effectiveMaxSteps) {
         if (controller.signal.aborted) throw new AbortedError()
         steps += 1
 
@@ -407,13 +453,12 @@ export class Engine {
           signal: controller.signal,
           sessionId: opts.sessionId,
           runId,
+          modelId: opts.modelId,
+          tier: opts.modelTier,
+          endpoint: resolved,
         })
 
         for await (const ev of this.streamWithGuard(stream, controller.signal)) {
-          if (ev.type === 'tool') {
-            this.recordAgentTool(opts.sessionId, runId, ev.tool, agentTools)
-            continue
-          }
           if (ev.type === 'text') {
             if (!message) {
               message = {
@@ -448,7 +493,23 @@ export class Engine {
         }
         lastText = stepText || lastText
 
+        if (opts.maxTokens && tokenIn + tokenOut > opts.maxTokens) {
+          throw new BudgetExhaustedError(
+            `已超过任务 token 预算（消耗 ${tokenIn + tokenOut} / 上限 ${opts.maxTokens}），任务已暂停等待扩容。`,
+          )
+        }
+
         if (!calls.length) break
+
+        if (steps >= effectiveMaxSteps) {
+          if (agent === 'worker') {
+            throw new BudgetExhaustedError(
+              `已用完任务分配的 ${effectiveMaxSteps} 步执行预算，但仍有未完成的工具调用。`,
+            )
+          }
+          this.notice(opts.sessionId, 'warn', `已达到单轮最大步数 ${effectiveMaxSteps}，本轮提前结束。`)
+          break
+        }
 
         messages.push({ role: 'assistant', content: stepText, toolCalls: calls })
 
@@ -470,10 +531,6 @@ export class Engine {
           })
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result })
         }
-
-        if (steps >= config.maxSteps) {
-          this.notice(opts.sessionId, 'warn', `已达到单轮最大步数 ${config.maxSteps}，本轮提前结束。`)
-        }
       }
 
       const done: Run = {
@@ -485,7 +542,7 @@ export class Engine {
         tokenOut,
       }
       this.store.append('run.finished', done, opts.sessionId)
-      return { runId, text: lastText }
+      return { runId, text: lastText, steps, tokenIn, tokenOut }
     } catch (err) {
       const aborted = controller.signal.aborted || err instanceof AbortedError
       const failed: Run = {
@@ -499,21 +556,22 @@ export class Engine {
       }
       this.store.append('run.finished', failed, opts.sessionId)
       if (!aborted) {
-        // 失败原因写到对话里，否则用户只看到"没反应"
-        const message: Message = {
-          id: newId('msg'),
-          seq: this.store.state.seq + 1,
-          sessionId: opts.sessionId,
-          runId,
-          role: 'assistant',
-          agent,
-          text: `这一轮没能开始：${errorText(err)}`,
-          createdAt: Date.now(),
+        if (agent === 'dispatcher') {
+          const message: Message = {
+            id: newId('msg'),
+            seq: this.store.state.seq + 1,
+            sessionId: opts.sessionId,
+            runId,
+            role: 'assistant',
+            agent,
+            text: `这一轮没能完成：${errorText(err)}`,
+            createdAt: Date.now(),
+          }
+          this.store.append('message.upsert', message, opts.sessionId)
         }
-        this.store.append('message.upsert', message, opts.sessionId)
         throw err
       }
-      return { runId, text: '' }
+      return { runId, text: '', steps, tokenIn, tokenOut }
     } finally {
       this.active.delete(runId)
     }
@@ -538,101 +596,12 @@ export class Engine {
       .map((m) => ({ role: m.role, content: m.text }))
   }
 
-  /**
-   * 执行内核自己跑的工具（opencode 通过 ACP 上报）。
-   * 这类调用不由我们执行：ACP 先给一条 in_progress，结束时再给 completed/failed，
-   * 所以同一个 callId 要落到同一条记录上，界面才不会出现两条半截卡片。
-   */
-  private recordAgentTool(
-    sessionId: string,
-    runId: string,
-    tool: AgentToolEvent,
-    started: Map<string, { seq: number; at: number; name: string; args: unknown }>,
-  ): void {
-    const known = started.get(tool.callId)
-    const ended = tool.status === 'completed' || tool.status === 'failed' || tool.status === 'cancelled'
-
-    if (!known && !ended) {
-      const seq = this.store.state.seq + 1
-      const at = Date.now()
-      started.set(tool.callId, { seq, at, name: tool.name, args: tool.args })
-      this.store.append(
-        'tool.started',
-        {
-          callId: tool.callId,
-          seq,
-          sessionId,
-          runId,
-          name: tool.name,
-          args: tool.args ?? {},
-          status: 'running',
-          startedAt: at,
-        },
-        sessionId,
-      )
-      return
-    }
-
-    if (!ended) return
-
-    const at = known?.at ?? Date.now()
-    const error = tool.status === 'failed'
-    this.store.append(
-      'tool.finished',
-      {
-        callId: tool.callId,
-        seq: known?.seq ?? this.store.state.seq + 1,
-        sessionId,
-        runId,
-        name: tool.name || known?.name || 'tool',
-        args: tool.args ?? known?.args ?? {},
-        status: error ? 'error' : 'ok',
-        ...(error ? { error: tool.result ?? '执行失败' } : { result: tool.result }),
-        startedAt: at,
-        endedAt: Date.now(),
-        durationMs: Date.now() - at,
-      },
-      sessionId,
-    )
-    started.delete(tool.callId)
-  }
-
   private async execTool(
     tool: ToolDef,
     call: ToolCall,
     scope: { sessionId: string; runId: string },
   ): Promise<string> {
     return (await this.execToolDetailed(tool, call, scope)).text
-  }
-
-  /**
-   * 单模型模式的入口：opencode 的主控会话通过 MCP 调 Telos 工具，请求最终落到这里。
-   * 与双模型模式走的是同一套 execTool —— 审批、事件、任务库行为完全一致，
-   * 区别只是「谁在决定调哪个工具」。
-   */
-  async runMcpTool(input: {
-    sessionKey: string
-    name: string
-    args: Record<string, unknown>
-  }): Promise<{ text: string; ok: boolean }> {
-    const sessionId = sessionFromKey(input.sessionKey)
-    if (!sessionId) throw new Error('这个会话没有挂 Telos MCP：只有主控会话能调用调度工具')
-    if (!this.store.state.sessions[sessionId]) throw new Error(`会话不存在：${sessionId}`)
-
-    const run = this.activeRun(sessionId)
-    if (!run) throw new Error('当前没有正在执行的主控回合：工具调用没有可归属的运行')
-
-    const tool = dispatcherTools.find((t) => t.name === input.name)
-    if (!tool) {
-      const names = dispatcherTools.map((t) => t.name).join(' / ')
-      throw new Error(`没有这个工具：${input.name}（可用：${names}）`)
-    }
-
-    return this.execToolDetailed(
-      tool,
-      { id: newId('call'), name: tool.name, args: input.args ?? {} },
-      { sessionId, runId: run.id },
-    )
   }
 
   private async execToolDetailed(
@@ -669,6 +638,7 @@ export class Engine {
         this.patchTask(input.id, {
           phase: input.phase,
           resourceId: input.resourceId,
+          allocation: input.allocation,
           blockerCode: input.blockerCode,
           blockerNote: input.blockerNote,
         }),
@@ -685,6 +655,7 @@ export class Engine {
             name: r.name,
             description: r.description,
             tags: r.tags,
+            costTier: r.costTier,
             online: r.online,
           })),
       readSkill: (id) => this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`,
@@ -695,7 +666,13 @@ export class Engine {
       const result = await tool.run(call.args, ctx)
       this.store.append(
         'tool.finished',
-        { ...record, status: 'ok', result: result.text, endedAt: Date.now(), durationMs: Date.now() - record.startedAt },
+        {
+          ...record,
+          status: 'ok',
+          result: result.text,
+          endedAt: Date.now(),
+          durationMs: Date.now() - record.startedAt,
+        },
         scope.sessionId,
       )
       return { text: result.text, ok: true }
@@ -717,26 +694,84 @@ export class Engine {
     }
   }
 
-  private async delegate(
-    sessionId: string,
-    parentRunId: string,
-    input: { taskId: string; resourceId: string; objective: string; context?: string },
-  ): Promise<string> {
+  /**
+   * 资源分配与派发核心：
+   * 1. 根据主控申请的 modelTier / modelId / maxSteps / maxTokens 与用户 budgetPreset 核对护栏；
+   * 2. 超出用户默认预算档位时弹出可读审批卡，拒绝则回退到当前档位上限；
+   * 3. 按分配方案启动独立 worker，并把消耗写回任务账本。
+   */
+  private async delegate(sessionId: string, parentRunId: string, input: DelegateInput): Promise<string> {
     const task = this.store.state.tasks[input.taskId]
     if (!task) throw new Error(`任务不存在：${input.taskId}`)
     const resource = this.store.state.resources[input.resourceId]
     if (!resource) throw new Error(`资源不存在：${input.resourceId}`)
     if (!resource.online) throw new Error(`资源离线：${resource.name}`)
 
+    const preset = BUDGET_LIMITS[config.budgetPreset]
+    let modelTier: ModelTier = input.modelTier ?? preset.maxTier
+    let maxSteps = Math.max(1, Math.min(30, input.maxSteps ?? Math.min(preset.maxSteps, config.maxSteps)))
+    let maxTokens = input.maxTokens ?? preset.maxTokens
+    let modelId: string | null = input.modelId ?? null
+
+    // 若指定了某条 modelId，以其实际档位为准参与预算校验
+    if (modelId) {
+      const chosen = listModelEndpoints().find((m) => m.id === modelId && m.enabled)
+      if (chosen) modelTier = chosen.tier
+    }
+
+    const exceedsTier = TIER_RANK[modelTier] > TIER_RANK[preset.maxTier]
+    const exceedsSteps = maxSteps > preset.maxSteps
+    const exceedsTokens = maxTokens > preset.maxTokens
+
+    if (exceedsTier || exceedsSteps || exceedsTokens) {
+      const approved = await this.requestApproval({
+        sessionId,
+        runId: parentRunId,
+        callId: newId('alloc'),
+        tool: 'resource_allocation',
+        title: `申请升级任务资源（${task.title}）`,
+        detail: [
+          `当前预算档位：${preset.label}（上限 ${TIER_LABEL[preset.maxTier]} / ${preset.maxSteps} 步 / ${preset.maxTokens} tokens）`,
+          `本次申请：${TIER_LABEL[modelTier]} / ${maxSteps} 步 / ${maxTokens} tokens`,
+          input.rationale ? `原因：${input.rationale}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      })
+      if (!approved) {
+        modelTier = TIER_RANK[modelTier] > TIER_RANK[preset.maxTier] ? preset.maxTier : modelTier
+        maxSteps = Math.min(maxSteps, preset.maxSteps)
+        maxTokens = Math.min(maxTokens, preset.maxTokens)
+        modelId = null
+        this.notice(sessionId, 'info', `已按「${preset.label}」档位上限执行任务：${task.title}`)
+      }
+    }
+
+    const resolvedEndpoint = this.provider.resolve({ modelId, tier: modelTier })
+    const effectiveModelId = resolvedEndpoint?.id ?? modelId
+    const resourceIds = Array.from(
+      new Set([resource.id, ...(effectiveModelId ? [effectiveModelId] : []), ...(input.resourceIds ?? [])]),
+    )
+    const allocation: TaskAllocation = {
+      modelId: effectiveModelId,
+      modelTier,
+      resourceIds,
+      maxSteps,
+      maxTokens,
+      rationale: input.rationale,
+    }
+
     const profile = resource.profile ?? 'general'
     const allowed = new Set(PROFILE_TOOLS[profile])
     const tools = workerTools.filter((t) => allowed.has(t.name))
     const runId = newId('run')
 
-    this.patchTask(task.id, { phase: 'running', resourceId: resource.id, runId })
-    const skill = resource.kind === 'skill'
-      ? this.memory.getSkill(resource.id)
-      : this.memory.skillFor(`${task.title} ${task.objective}`)
+    this.patchTask(task.id, { phase: 'running', resourceId: resource.id, allocation, runId })
+
+    const skill =
+      resource.kind === 'skill'
+        ? this.memory.getSkill(resource.id)
+        : this.memory.skillFor(`${task.title} ${task.objective}`)
     if (skill) {
       this.memory.touchSkill(skill.id)
       this.notice(sessionId, 'info', `复用技能：${skill.name}（已沉淀 ${skill.success} 次成功经验）`)
@@ -750,6 +785,8 @@ export class Engine {
       .filter(Boolean)
       .join('\n\n')
 
+    const prevUsage: TaskUsage = task.usage ?? { steps: 0, tokenIn: 0, tokenOut: 0, runs: 0 }
+
     try {
       const child = await this.runAgent({
         sessionId,
@@ -760,27 +797,43 @@ export class Engine {
         input: payload,
         runId,
         tools,
+        modelId: effectiveModelId,
+        modelTier,
+        maxSteps,
+        maxTokens,
       })
-      this.patchTask(task.id, { phase: 'completed', runId })
+      const usage: TaskUsage = {
+        steps: prevUsage.steps + child.steps,
+        tokenIn: prevUsage.tokenIn + child.tokenIn,
+        tokenOut: prevUsage.tokenOut + child.tokenOut,
+        runs: prevUsage.runs + 1,
+      }
+      this.patchTask(task.id, { phase: 'completed', allocation, usage, runId })
       this.learn({ sessionId, task, resource, profile, outcome: 'completed', blockerCode: null, runId })
       return child.text.trim() || `执行者完成，但未返回文本（run ${runId}）。`
     } catch (err) {
+      const runSnapshot = this.store.state.runs[runId]
+      const usage: TaskUsage = {
+        steps: prevUsage.steps + (runSnapshot?.stepCount ?? 0),
+        tokenIn: prevUsage.tokenIn + (runSnapshot?.tokenIn ?? 0),
+        tokenOut: prevUsage.tokenOut + (runSnapshot?.tokenOut ?? 0),
+        runs: prevUsage.runs + 1,
+      }
+      const isBudget = err instanceof BudgetExhaustedError
+      const blockerCode: BlockerCode = isBudget ? 'budget_exhausted' : 'error'
       this.patchTask(task.id, {
         phase: 'blocked',
-        blockerCode: 'error',
+        allocation,
+        usage,
+        blockerCode,
         blockerNote: errorText(err),
         runId,
       })
-      this.learn({ sessionId, task, resource, profile, outcome: 'blocked', blockerCode: 'error', runId })
+      this.learn({ sessionId, task, resource, profile, outcome: 'blocked', blockerCode, runId })
       throw err
     }
   }
 
-  /**
-   * 一次执行 = 一条经验。经验先落 L4 归档，再尝试固化成 L3 技能。
-   * 固化不是「让模型写总结」，而是确定性规则：同类成功两次才建 SOP，
-   * 这样技能树不会因为一次偶然成功就长出噪音。
-   */
   private learn(input: {
     sessionId: string
     task: Task
@@ -814,7 +867,43 @@ export class Engine {
     const skill = this.memory.crystallize()
     if (!skill) return
     this.registerSkill(skill)
-    this.notice(input.sessionId, 'info', `已固化为技能：${skill.name}（${skill.success}/${skill.attempts}）— 同类任务下次会直接复用它。`)
+    this.notice(
+      input.sessionId,
+      'info',
+      `已固化为技能：${skill.name}（${skill.success}/${skill.attempts}）— 同类任务下次会直接复用它。`,
+    )
+  }
+
+  /** 将 settings 里的模型池投影为统一资源池中的 kind='model' 资源。 */
+  private syncModelResources(): void {
+    const configured = listModelEndpoints()
+    const validIds = new Set(configured.map((m) => m.id))
+
+    for (const existing of Object.values(this.store.state.resources)) {
+      if (existing.kind === 'model' && !validIds.has(existing.id)) {
+        this.store.append('resource.removed', { id: existing.id })
+      }
+    }
+
+    const now = Date.now()
+    for (const m of configured) {
+      const prev = this.store.state.resources[m.id]
+      const resource: Resource = {
+        id: m.id,
+        kind: 'model',
+        name: m.name,
+        description: `${m.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} 兼容模型 ${m.model}（${TIER_LABEL[m.tier]}）`,
+        tags: [m.protocol, m.tier, m.model],
+        profile: null,
+        costTier: tierToCost(m.tier),
+        meta: { protocol: m.protocol, model: m.model, tier: m.tier, baseUrl: m.baseUrl },
+        needsApproval: false,
+        online: m.enabled,
+        createdAt: prev?.createdAt ?? now,
+        updatedAt: now,
+      }
+      this.store.append('resource.upsert', resource)
+    }
   }
 
   private ensureSkillResources(): void {
@@ -834,6 +923,7 @@ export class Engine {
         : `自动沉淀的流程：触发 ${skill.trigger.join(' / ') || skill.kind}，成功率 ${skill.success}/${skill.attempts}`,
       tags: skill.builtin ? ['内置', '能力发现', skill.kind, skill.profile] : ['自动固化', skill.kind, skill.profile],
       profile: skill.profile,
+      costTier: 'free',
       needsApproval: true,
       online: true,
       createdAt: now,
@@ -869,11 +959,7 @@ export class Engine {
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         this.approvals.delete(approval.id)
-        this.store.append(
-          'approval.resolved',
-          { ...approval, status: 'denied' },
-          input.sessionId,
-        )
+        this.store.append('approval.resolved', { ...approval, status: 'denied' }, input.sessionId)
         resolve(false)
       }, 180_000)
 
@@ -902,40 +988,84 @@ export class Engine {
   }
 
   private seedResources(): void {
-    if (Object.keys(this.store.state.resources).length > 0) return
-    const seeds: Array<{ id: string; name: string; description: string; tags: string[]; profile: WorkerProfile }> = [
+    const seeds: Array<{
+      id: string
+      kind: ResourceKind
+      name: string
+      description: string
+      tags: string[]
+      profile: WorkerProfile | null
+      costTier: CostTier
+      needsApproval: boolean
+    }> = [
+      {
+        id: 'res-bash',
+        kind: 'agent',
+        name: '极简执行者（Bash）',
+        description: '仅保留单一 bash 工具，让模型自由组合系统命令、脚本与本地工作流完成任务。',
+        tags: ['极简', 'bash', '脚本', '自由发挥'],
+        profile: 'bash',
+        costTier: 'low',
+        needsApproval: true,
+      },
       {
         id: 'res-worker',
+        kind: 'agent',
         name: '通用执行者',
         description: '能读写文件、执行命令、检索网页，适合综合性任务。',
         tags: ['通用', '文件', '命令', '调研'],
         profile: 'general',
+        costTier: 'medium',
+        needsApproval: true,
       },
       {
         id: 'res-coder',
+        kind: 'agent',
         name: '编码执行者',
         description: '只处理代码、脚本与文件改动；没有联网工具，避免被网页噪声带偏。',
         tags: ['编码', '脚本', '重构', '文件'],
         profile: 'coder',
+        costTier: 'medium',
+        needsApproval: true,
       },
       {
         id: 'res-researcher',
+        kind: 'agent',
         name: '调研执行者',
         description: '只读资料与网页并整理结论；不能写文件、不能执行命令。',
         tags: ['调研', '网页', '资料', '摘要'],
         profile: 'researcher',
+        costTier: 'low',
+        needsApproval: false,
+      },
+      {
+        id: 'res-device-local',
+        kind: 'device',
+        name: '本机设备',
+        description: `当前运行 Telos 的本机环境（${process.platform} / 工作区与本地终端）。`,
+        tags: ['本机', process.platform, '文件系统'],
+        profile: null,
+        costTier: 'free',
+        needsApproval: true,
       },
     ]
+
+    const existing = this.store.state.resources
+    const isFresh = Object.keys(existing).length === 0
     seeds.forEach((seed, index) => {
+      // 全新初始化写入全部内置资源；已有旧日志时至少补齐新增的 res-bash 与 res-device-local
+      if (!isFresh && existing[seed.id]) return
+      if (!isFresh && seed.id !== 'res-bash' && seed.id !== 'res-device-local') return
       const now = Date.now() + index
       const resource: Resource = {
         id: seed.id,
-        kind: 'agent',
+        kind: seed.kind,
         name: seed.name,
         description: seed.description,
         tags: seed.tags,
         profile: seed.profile,
-        needsApproval: true,
+        costTier: seed.costTier,
+        needsApproval: seed.needsApproval,
         online: true,
         createdAt: now,
         updatedAt: now,
@@ -949,34 +1079,40 @@ export class Engine {
     let changed = false
     for (const run of Object.values(this.store.state.runs)) {
       if (run.status !== 'running') continue
-      this.store.append('run.finished', {
-        ...run,
-        status: 'failed',
-        endedAt: Date.now(),
-        error: '守护进程重启，本次运行已中断',
-      }, run.sessionId)
+      this.store.append(
+        'run.finished',
+        {
+          ...run,
+          status: 'failed',
+          endedAt: Date.now(),
+          error: '守护进程重启，本次运行已中断',
+        },
+        run.sessionId,
+      )
       changed = true
     }
     for (const task of Object.values(this.store.state.tasks)) {
       if (task.phase !== 'running') continue
-      this.store.append('task.upsert', {
-        ...task,
-        phase: 'blocked',
-        blockerCode: 'error',
-        blockerNote: '守护进程重启，执行中任务已中断',
-        revision: task.revision + 1,
-        updatedAt: Date.now(),
-      }, task.sessionId)
+      this.store.append(
+        'task.upsert',
+        {
+          ...task,
+          phase: 'blocked',
+          blockerCode: 'error',
+          blockerNote: '守护进程重启，执行中任务已中断',
+          revision: task.revision + 1,
+          updatedAt: Date.now(),
+        },
+        task.sessionId,
+      )
       changed = true
     }
     if (changed) {
-      // 收尸结果已经写入日志，无需再压缩；这里只是让类型检查器不把 changed 当未使用变量
       void changed
     }
   }
 }
 
 function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
+  return err instanceof Error ? err.message : String(err)
 }

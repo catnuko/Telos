@@ -2,6 +2,5 @@ allowBuilds:
   electron: true
   electron-winstaller: false
   esbuild: true
-  opencode-ai: true
 minimumReleaseAgeExclude:
   - electron@45.6.1
