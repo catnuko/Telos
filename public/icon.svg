@@ -1,39 +1,60 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
     <linearGradient id="bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1f1d26"/>
-      <stop offset="55%" stop-color="#141319"/>
-      <stop offset="100%" stop-color="#0d0c11"/>
+      <stop offset="0%" stop-color="#262332"/>
+      <stop offset="100%" stop-color="#15141c"/>
     </linearGradient>
-    <radialGradient id="halo" cx="50%" cy="46%" r="48%">
-      <stop offset="0%" stop-color="#ffba7a" stop-opacity="0.42"/>
-      <stop offset="55%" stop-color="#e87a5d" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#e87a5d" stop-opacity="0"/>
+    <radialGradient id="body" cx="38%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#fff4e4"/>
+      <stop offset="48%" stop-color="#f8cb9c"/>
+      <stop offset="100%" stop-color="#e39264"/>
     </radialGradient>
-    <radialGradient id="orb" cx="38%" cy="32%" r="68%">
-      <stop offset="0%" stop-color="#fff2dc"/>
-      <stop offset="28%" stop-color="#f8be78"/>
-      <stop offset="68%" stop-color="#e27a56"/>
-      <stop offset="100%" stop-color="#8b3d5c"/>
-    </radialGradient>
-    <radialGradient id="shine" cx="36%" cy="28%" r="42%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
-      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.12"/>
+    <radialGradient id="highlight" cx="35%" cy="24%" r="36%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="ring" x1="120" y1="90" x2="392" y2="422" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffe4c4" stop-opacity="0.34"/>
-      <stop offset="50%" stop-color="#f09c67" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#c46b84" stop-opacity="0.28"/>
-    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#08070d" flood-opacity="0.45"/>
+    </filter>
   </defs>
+
+  <!-- Clean dark warm-obsidian squircle -->
   <rect width="512" height="512" rx="116" fill="url(#bg)"/>
-  <rect x="8" y="8" width="496" height="496" rx="108" stroke="#ffffff" stroke-opacity="0.07" stroke-width="2"/>
-  <circle cx="256" cy="248" r="210" fill="url(#halo)"/>
-  <circle cx="256" cy="256" r="158" stroke="url(#ring)" stroke-width="3" fill="none"/>
-  <circle cx="256" cy="256" r="126" fill="url(#orb)"/>
-  <circle cx="256" cy="256" r="126" fill="url(#shine)"/>
-  <!-- Telos 4-point guiding star (τέλος: purpose & direction) -->
-  <path d="M256 174 C261 224 288 251 338 256 C288 261 261 288 256 338 C251 288 224 261 174 256 C224 251 251 224 256 174 Z" fill="#17141d" fill-opacity="0.82"/>
-  <circle cx="256" cy="256" r="15" fill="#fff3e0"/>
+  <rect x="6" y="6" width="500" height="500" rx="110" stroke="#ffffff" stroke-opacity="0.07" stroke-width="2"/>
+
+  <!-- Single smooth plump cartoon companion silhouette (gentle rounded ears + chubby bean body) -->
+  <g filter="url(#softShadow)">
+    <path d="M168 158
+             C138 118 178 88 214 118
+             C230 112 282 112 298 118
+             C334 88 374 118 344 158
+             C392 192 414 252 406 312
+             C396 382 338 416 256 416
+             C174 416 116 382 106 312
+             C98 252 120 192 168 158 Z"
+          fill="url(#body)"/>
+    <path d="M168 158
+             C138 118 178 88 214 118
+             C230 112 282 112 298 118
+             C334 88 374 118 344 158
+             C392 192 414 252 406 312
+             C396 382 338 416 256 416
+             C174 416 116 382 106 312
+             C98 252 120 192 168 158 Z"
+          fill="url(#highlight)"/>
+  </g>
+
+  <!-- Minimalist rosy cheeks -->
+  <ellipse cx="164" cy="290" rx="26" ry="15" fill="#eb7c74" fill-opacity="0.34"/>
+  <ellipse cx="348" cy="290" rx="26" ry="15" fill="#eb7c74" fill-opacity="0.34"/>
+
+  <!-- Two clean expressive pill eyes with crisp single specular dot -->
+  <rect x="184" y="226" width="38" height="54" rx="19" fill="#231c1a"/>
+  <circle cx="197" cy="242" r="8" fill="#ffffff"/>
+
+  <rect x="290" y="226" width="38" height="54" rx="19" fill="#231c1a"/>
+  <circle cx="303" cy="242" r="8" fill="#ffffff"/>
+
+  <!-- Tiny gentle happy smile -->
+  <path d="M236 284 Q256 306 276 284" stroke="#231c1a" stroke-width="11" stroke-linecap="round" fill="none"/>
 </svg>

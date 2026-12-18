@@ -212,11 +212,11 @@ export function IconMenu({ size = 16, className }: IconProps) {
   )
 }
 
-/** Telos 卡通毛绒吉祥物头像（透明抠图，自适应深/浅双主题）。 */
+/** Telos 极简卡通伴侣头像（纯矢量 SVG，自适应深/浅双主题）。 */
 export function TelosOrb({ size = 28, className }: IconProps) {
   return (
     <img
-      src="/mascot.png"
+      src="/mascot.svg"
       alt="Telos"
       width={size}
       height={size}
