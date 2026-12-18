@@ -1,3 +1,4 @@
+import type { FastifyInstance } from 'fastify'
 import { config, ensureEnvFile } from './config'
 import { Engine } from './engine'
 import { createServer } from './server'
@@ -10,10 +11,38 @@ const engine = new Engine()
 engine.init()
 engine.startScheduler()
 
-const app = await createServer(engine)
+let currentApp: FastifyInstance | null = null
+let rebinding = false
+
+async function startListener(host: string): Promise<FastifyInstance> {
+  const nextApp = await createServer(engine, {
+    onRebindHost: (targetHost) => {
+      void rebindHost(targetHost)
+    },
+  })
+  await nextApp.listen({ port: config.port, host })
+  currentApp = nextApp
+  return nextApp
+}
+
+async function rebindHost(targetHost: string): Promise<void> {
+  if (rebinding) return
+  rebinding = true
+  try {
+    const prev = currentApp
+    currentApp = null
+    if (prev) await prev.close()
+    await startListener(targetHost)
+    console.log(`  ◈  监听地址已切换至 ${targetHost}:${config.port}`)
+  } catch (err) {
+    console.error('切换监听地址失败：', err)
+  } finally {
+    rebinding = false
+  }
+}
 
 try {
-  await app.listen({ port: config.port, host: config.host })
+  await startListener(config.host)
   const url = `http://${config.host === '0.0.0.0' ? '127.0.0.1' : config.host}:${config.port}`
   console.log('')
   console.log('  ◈  Telos 守护进程已启动')
@@ -45,6 +74,6 @@ try {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     engine.stopScheduler()
-    void app.close().then(() => process.exit(0))
+    void (currentApp?.close() ?? Promise.resolve()).then(() => process.exit(0))
   })
 }

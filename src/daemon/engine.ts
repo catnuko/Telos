@@ -1,3 +1,4 @@
+import { hydrateAttachmentsForModel } from './attachments'
 import { BUDGET_LIMITS, TIER_RANK, config } from './config'
 import { detectBrowser } from './browser'
 import { EventStore, newId } from './store'
@@ -10,6 +11,7 @@ import { dispatcherTools, workerTools, type DelegateInput, type ToolContext, typ
 import { dispatcherPrompt, workerPrompt } from './prompts'
 import type {
   Approval,
+  Attachment,
   BlockerCode,
   BudgetPreset,
   CostTier,
@@ -171,10 +173,16 @@ export class Engine {
     this.store.append('session.removed', { id: sessionId }, sessionId)
   }
 
-  postUserMessage(sessionId: string, text: string, opts?: { budgetPreset?: BudgetPreset | null }): Message {
+  postUserMessage(
+    sessionId: string,
+    text: string,
+    opts?: { budgetPreset?: BudgetPreset | null; attachments?: Attachment[] },
+  ): Message {
     const session = this.ensureSession(sessionId)
     if (this.isBusy(sessionId)) throw new Error('该会话正在执行中，请等待当前任务结束')
     const seq = this.store.state.seq + 1
+    const attachments = opts?.attachments?.length ? opts.attachments : undefined
+    const cleanText = text.trim()
     const message: Message = {
       id: newId('msg'),
       seq,
@@ -182,13 +190,15 @@ export class Engine {
       runId: null,
       role: 'user',
       agent: null,
-      text: text.trim(),
+      text: cleanText,
+      ...(attachments ? { attachments } : {}),
       createdAt: Date.now(),
     }
     this.store.append('message.upsert', message, sessionId)
+    const fallbackTitle = attachments ? `[附件] ${attachments[0]!.name}`.slice(0, 24) : '新会话'
     const patch: Session = {
       ...session,
-      title: session.title === '新会话' ? message.text.slice(0, 24) || '新会话' : session.title,
+      title: session.title === '新会话' ? cleanText.slice(0, 24) || fallbackTitle : session.title,
       updatedAt: Date.now(),
     }
     this.store.append('session.upsert', patch)
@@ -760,12 +770,29 @@ export class Engine {
   }
 
   private historyFor(sessionId: string): ChatMessage[] {
-    return Object.values(this.store.state.messages)
+    const list = Object.values(this.store.state.messages)
       .filter((m) => m.sessionId === sessionId)
       .sort((a, b) => a.seq - b.seq)
       .filter((m) => m.role === 'user' || (m.agent === 'dispatcher' && m.text.trim().length > 0))
       .slice(-config.historyMessages)
-      .map((m) => ({ role: m.role, content: m.text }))
+    const visionStart = Math.max(0, list.length - 4)
+    return list.map((m, idx) => {
+      if (m.role !== 'user' || !m.attachments?.length) {
+        return { role: m.role, content: m.text }
+      }
+      const hydrated =
+        idx >= visionStart
+          ? hydrateAttachmentsForModel(m.attachments)
+          : m.attachments.map((a) => ({
+              id: a.id,
+              name: a.name,
+              mimeType: a.mimeType,
+              size: a.size,
+              kind: a.kind,
+              workspacePath: a.workspacePath,
+            }))
+      return { role: m.role, content: m.text, attachments: hydrated }
+    })
   }
 
   private async execTool(

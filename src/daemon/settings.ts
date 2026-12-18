@@ -16,7 +16,9 @@ import type {
   SettingsState,
 } from '../shared/protocol'
 import { detectBrowser } from './browser'
-import { asBudgetPreset, config, dataFile } from './config'
+import { asBudgetPreset, config, dataFile, LOOPBACK_HOST } from './config'
+import { discoverLanEndpoints } from './network'
+import { sealSecret, unsealSecret, vaultBackendInfo } from './vault'
 
 export interface PersistedSettings {
   models: ModelEndpointConfig[]
@@ -26,6 +28,7 @@ export interface PersistedSettings {
   approval: 'ask' | 'auto'
   maxSteps: number
   accessToken?: string
+  lanEnabled?: boolean
 }
 
 export type { SettingsPatch, SettingsState }
@@ -151,13 +154,20 @@ function normalizeExternalServer(
 
 function snapshot(): PersistedSettings {
   return {
-    models: config.models,
+    models: config.models.map((m) => ({
+      ...m,
+      apiKey: sealSecret(m.apiKey),
+    })),
     defaultModelId: config.defaultModelId,
-    externalServers: config.externalServers,
+    externalServers: config.externalServers.map((s) => ({
+      ...s,
+      bearerToken: sealSecret(s.bearerToken),
+    })),
     budgetPreset: config.budgetPreset,
     approval: config.approval,
     maxSteps: config.maxSteps,
-    accessToken: config.accessToken,
+    accessToken: sealSecret(config.accessToken),
+    lanEnabled: config.lanEnabled,
   }
 }
 
@@ -175,7 +185,8 @@ export function loadSettings(): void {
       const emptyMap = new Map<string, ModelEndpointConfig>()
       for (const item of saved.models) {
         try {
-          valid.push(normalizeEndpoint(item, emptyMap))
+          const unsealed = { ...item, apiKey: typeof item.apiKey === 'string' ? unsealSecret(item.apiKey) : '' }
+          valid.push(normalizeEndpoint(unsealed, emptyMap))
         } catch {
           // 跳过损坏单条
         }
@@ -187,7 +198,11 @@ export function loadSettings(): void {
       const emptyExt = new Map<string, ExternalServerConfig>()
       for (const item of saved.externalServers) {
         try {
-          const norm = normalizeExternalServer(item, emptyExt)
+          const unsealed = {
+            ...item,
+            bearerToken: typeof item.bearerToken === 'string' ? unsealSecret(item.bearerToken) : '',
+          }
+          const norm = normalizeExternalServer(unsealed, emptyExt)
           norm.tools = Array.isArray(item.tools) ? item.tools : []
           norm.lastProbedAt = typeof item.lastProbedAt === 'number' ? item.lastProbedAt : null
           norm.lastError = typeof item.lastError === 'string' ? item.lastError : null
@@ -208,7 +223,11 @@ export function loadSettings(): void {
       config.maxSteps = Math.min(40, Math.round(saved.maxSteps))
     }
     if (typeof saved.accessToken === 'string') {
-      config.accessToken = saved.accessToken.trim()
+      config.accessToken = unsealSecret(saved.accessToken).trim()
+    }
+    if (typeof saved.lanEnabled === 'boolean' && !process.env.TELOS_HOST?.trim()) {
+      config.lanEnabled = saved.lanEnabled
+      config.host = saved.lanEnabled ? '0.0.0.0' : LOOPBACK_HOST
     }
     ensureDefaultModelId()
   } catch {
@@ -252,6 +271,10 @@ function apply(patch: SettingsPatch): void {
   }
   if (patch.accessToken !== undefined) {
     config.accessToken = patch.accessToken.trim()
+  }
+  if (typeof patch.lanEnabled === 'boolean') {
+    config.lanEnabled = patch.lanEnabled
+    config.host = patch.lanEnabled ? '0.0.0.0' : LOOPBACK_HOST
   }
   ensureDefaultModelId()
 }
@@ -341,6 +364,9 @@ export function settingsState(): SettingsState {
     maxSteps: config.maxSteps,
     accessTokenEnabled: config.accessToken.trim().length > 0,
     accessTokenMask: maskSecret(config.accessToken),
+    lanEnabled: config.lanEnabled || config.host === '0.0.0.0',
+    lanEndpoints: discoverLanEndpoints(config.port),
+    vaultBackend: vaultBackendInfo(),
     listenHost: config.host,
     listenPort: config.port,
     missing: ready ? [] : ['model'],

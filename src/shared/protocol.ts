@@ -46,6 +46,16 @@ export interface Session {
   updatedAt: number
 }
 
+export interface Attachment {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  kind: 'image' | 'file'
+  workspacePath: string
+  url: string
+}
+
 export interface Message {
   id: string
   seq: number
@@ -54,6 +64,7 @@ export interface Message {
   role: 'user' | 'assistant'
   agent: RunAgent | null
   text: string
+  attachments?: Attachment[]
   createdAt: number
 }
 
@@ -336,6 +347,20 @@ export interface ExternalServerProbeResult {
   error?: string
 }
 
+export type VaultBackend = 'keychain' | 'dpapi' | 'env' | 'file'
+
+export interface LanEndpoint {
+  label: string
+  host: string
+  url: string
+}
+
+export interface PairCodeResult {
+  code: string
+  expiresAt: number
+  endpoints: Array<{ label: string; url: string; pairUrl: string }>
+}
+
 export interface SettingsState {
   version: string
   home: string
@@ -349,6 +374,9 @@ export interface SettingsState {
   maxSteps: number
   accessTokenEnabled: boolean
   accessTokenMask: string
+  lanEnabled: boolean
+  lanEndpoints: LanEndpoint[]
+  vaultBackend: VaultBackend
   listenHost: string
   listenPort: number
   missing: Array<'model'>
@@ -364,6 +392,8 @@ export interface SettingsPatch {
   maxSteps?: number
   /** 留 undefined 保持不变；传空字符串清除口令；传非空字符串设置/更换远程访问口令 */
   accessToken?: string
+  /** 一键开启/关闭局域网监听（0.0.0.0 <-> 本机回环） */
+  lanEnabled?: boolean
 }
 
 export interface AuthStatusBody {
@@ -401,6 +431,7 @@ export type ServerMsg =
 
 export interface SendMessageBody {
   text: string
+  attachmentIds?: string[]
 }
 
 export interface CreateTaskBody {

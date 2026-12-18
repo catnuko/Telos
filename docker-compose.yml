@@ -1,0 +1,33 @@
+services:
+  telos:
+    build: .
+    image: telos:local
+    container_name: telos
+    restart: unless-stopped
+    ports:
+      - "${TELOS_PORT:-8787}:8787"
+    environment:
+      TELOS_HOST: "0.0.0.0"
+      TELOS_PORT: "8787"
+      TELOS_HOME: /data/home
+      TELOS_WORKSPACE: /data/workspace
+      TELOS_BUDGET_PRESET: "${TELOS_BUDGET_PRESET:-balanced}"
+      TELOS_APPROVAL: "${TELOS_APPROVAL:-ask}"
+      # 强烈建议在自托管/NAS/云服务器部署时设置访问口令（也可以启动后在网页设置页修改）
+      TELOS_ACCESS_TOKEN: "${TELOS_ACCESS_TOKEN:-}"
+      # 可选：指定稳定主密钥用于 AES-256-GCM 凭证加密库（留空则自动在 /data/home/.vault.key 生成 0600 密钥）
+      TELOS_VAULT_KEY: "${TELOS_VAULT_KEY:-}"
+      # 可选：直接通过环境变量预设模型（也可启动后在设置页添加）
+      TELOS_OPENAI_BASE_URL: "${TELOS_OPENAI_BASE_URL:-}"
+      TELOS_OPENAI_API_KEY: "${TELOS_OPENAI_API_KEY:-}"
+      TELOS_OPENAI_MODEL: "${TELOS_OPENAI_MODEL:-}"
+      TELOS_ANTHROPIC_BASE_URL: "${TELOS_ANTHROPIC_BASE_URL:-}"
+      TELOS_ANTHROPIC_API_KEY: "${TELOS_ANTHROPIC_API_KEY:-}"
+      TELOS_ANTHROPIC_MODEL: "${TELOS_ANTHROPIC_MODEL:-}"
+    volumes:
+      - telos_home:/data/home
+      - telos_workspace:/data/workspace
+
+volumes:
+  telos_home:
+  telos_workspace:

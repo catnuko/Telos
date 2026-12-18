@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   Approval,
+  Attachment,
   BudgetPreset,
   Message,
   ModelProtocol,
@@ -11,7 +12,7 @@ import type {
 } from '../../shared/protocol'
 import { api, clock } from '../api'
 import { useStore } from '../store'
-import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconResource, IconSend, IconSpark, IconStop, IconTask, IconX } from './Icons'
+import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconPaperclip, IconResource, IconSend, IconSpark, IconStop, IconTask, IconX } from './Icons'
 import { Markdown } from './Markdown'
 
 const TOOL_LABELS: Record<string, string> = {
@@ -71,12 +72,16 @@ export function ChatPanel() {
   const notify = useStore((s) => s.notify)
 
   const [draft, setDraft] = useState('')
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  const [uploadingCount, setUploadingCount] = useState(0)
+  const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const [switchingBudget, setSwitchingBudget] = useState(false)
   const [showJump, setShowJump] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const stickBottom = useRef(true)
 
   const isDev = viewMode === 'developer'
@@ -180,9 +185,43 @@ export function ChatPanel() {
     }
   }
 
+  async function uploadFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList)
+    if (!files.length) return
+    setUploadingCount((c) => c + files.length)
+    setError('')
+    try {
+      for (const file of files) {
+        if (file.size > 10 * 1024 * 1024) {
+          notify('warn', `「${file.name}」超过 10 MB 上限，已跳过`)
+          continue
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result ?? ''))
+          reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
+          reader.readAsDataURL(file)
+        })
+        const uploaded = await api<Attachment>('/api/attachments', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: file.name || `clipboard-${Date.now()}.png`,
+            mimeType: file.type || 'application/octet-stream',
+            dataBase64: dataUrl,
+          }),
+        })
+        setPendingAttachments((prev) => [...prev, uploaded])
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传附件失败')
+    } finally {
+      setUploadingCount((c) => Math.max(0, c - files.length))
+    }
+  }
+
   async function send() {
     const text = draft.trim()
-    if (!text || !sessionId || sending || activeRun || !connected) return
+    if ((!text && pendingAttachments.length === 0) || !sessionId || sending || uploadingCount > 0 || activeRun || !connected) return
     if (needsSetup) {
       openSettings('models')
       return
@@ -190,8 +229,15 @@ export function ChatPanel() {
     setSending(true)
     setError('')
     try {
-      await api(`/api/sessions/${sessionId}/messages`, { method: 'POST', body: JSON.stringify({ text }) })
+      await api(`/api/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          text,
+          ...(pendingAttachments.length > 0 ? { attachmentIds: pendingAttachments.map((a) => a.id) } : {}),
+        }),
+      })
       setDraft('')
+      setPendingAttachments([])
       stickBottom.current = true
       setShowJump(false)
     } catch (err) {
@@ -316,11 +362,73 @@ export function ChatPanel() {
           </button>
         )}
         {error && <div className="composer-error">{error}</div>}
-        <div className="composer">
+        <div
+          className={`composer${dragging ? ' is-dragging' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault()
+            if (!dragging) setDragging(true)
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDragging(false)
+          }}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDragging(false)
+            if (e.dataTransfer.files?.length) void uploadFiles(e.dataTransfer.files)
+          }}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.py,.ts,.tsx,.js,.log,.yaml,.yml"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              if (e.target.files?.length) void uploadFiles(e.target.files)
+              e.target.value = ''
+            }}
+          />
+          {(pendingAttachments.length > 0 || uploadingCount > 0) && (
+            <div className="attach-strip">
+              {pendingAttachments.map((att) => (
+                <div key={att.id} className={`attach-chip${att.kind === 'image' ? ' is-img' : ''}`}>
+                  {att.kind === 'image' ? (
+                    <img src={att.url} alt={att.name} className="attach-thumb" />
+                  ) : (
+                    <span className="attach-file-icon">📄</span>
+                  )}
+                  <span className="attach-meta">
+                    <strong title={att.name}>{att.name}</strong>
+                    <em>{Math.max(1, Math.round(att.size / 1024))} KB</em>
+                  </span>
+                  <button
+                    className="attach-rm"
+                    onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                    title="移除附件"
+                    aria-label="移除附件"
+                  >
+                    <IconX size={12} />
+                  </button>
+                </div>
+              ))}
+              {uploadingCount > 0 && <span className="attach-uploading">正在上传 {uploadingCount} 个文件…</span>}
+            </div>
+          )}
           <textarea
             ref={inputRef}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              const items = Array.from(e.clipboardData?.items ?? [])
+              const pastedFiles = items
+                .filter((it) => it.kind === 'file')
+                .map((it) => it.getAsFile())
+                .filter((f): f is File => f !== null)
+              if (pastedFiles.length > 0) {
+                e.preventDefault()
+                void uploadFiles(pastedFiles)
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault()
@@ -334,12 +442,23 @@ export function ChatPanel() {
                   ? '先点击上方连接一个模型接口，然后在这里交代任务…'
                   : activeRun
                     ? '助手正在处理中…可随时点右上角停止'
-                    : '直接告诉我你想办什么事——简单问题秒回，复杂任务会自动分配模型与工具去跑。'
+                    : '直接告诉我你想办什么事——支持拖入/粘贴截图与文档，复杂任务自动分配模型与工具。'
             }
             rows={2}
           />
           <div className="composer-foot">
             <div className="composer-left">
+              <button
+                className="attach-btn"
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={!connected || uploadingCount > 0}
+                title="上传图片或文件（支持拖拽与粘贴截图）"
+                aria-label="上传图片或文件"
+              >
+                <IconPaperclip size={15} />
+                <span className="hide-mobile">附件</span>
+              </button>
               <div className="budget-pills" role="group" aria-label="资源预算档位">
                 {BUDGET_PRESETS.map((p) => (
                   <button
@@ -358,7 +477,7 @@ export function ChatPanel() {
             <button
               className="send-btn"
               onClick={() => void send()}
-              disabled={!draft.trim() || sending || !!activeRun || !connected}
+              disabled={(!draft.trim() && pendingAttachments.length === 0) || sending || uploadingCount > 0 || !!activeRun || !connected}
             >
               <IconSend size={15} />
               发送
@@ -463,7 +582,24 @@ function MessageRow({ message, streaming, isDev }: { message: Message; streaming
         </button>
       </div>
       <div className="msg-body">
-        {isUser ? <p className="plain">{message.text}</p> : <Markdown text={message.text} />}
+        {message.attachments && message.attachments.length > 0 && (
+          <div className="msg-attachments">
+            {message.attachments.map((att) =>
+              att.kind === 'image' ? (
+                <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="msg-att-img" title={att.name}>
+                  <img src={att.url} alt={att.name} loading="lazy" />
+                  <span>{att.name}</span>
+                </a>
+              ) : (
+                <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="msg-att-file" title={att.workspacePath}>
+                  <span>📄 {att.name}</span>
+                  <em>{Math.max(1, Math.round(att.size / 1024))} KB</em>
+                </a>
+              ),
+            )}
+          </div>
+        )}
+        {message.text && (isUser ? <p className="plain">{message.text}</p> : <Markdown text={message.text} />)}
       </div>
     </article>
   )

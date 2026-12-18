@@ -9,11 +9,21 @@ import type {
   ModelProtocol,
   ModelTestResult,
   ModelTier,
+  PairCodeResult,
   SettingsState,
+  VaultBackend,
 } from '../../shared/protocol'
 import { api } from '../api'
 import { useStore, type SettingsSection } from '../store'
-import { IconPlus, IconTerminal, IconTrash, IconX } from './Icons'
+import { IconCopy, IconPlus, IconQr, IconTerminal, IconTrash, IconX } from './Icons'
+import { QrCode } from './QrCode'
+
+const VAULT_LABELS: Record<VaultBackend, string> = {
+  keychain: 'macOS 钥匙串 + AES-256-GCM',
+  dpapi: 'Windows DPAPI + AES-256-GCM',
+  env: '环境变量主密钥 + AES-256-GCM',
+  file: '本机 0600 密钥文件 + AES-256-GCM',
+}
 
 type Section = SettingsSection
 
@@ -136,6 +146,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [maxSteps, setMaxSteps] = useState<number>(12)
   const [accessTokenDraft, setAccessTokenDraft] = useState('')
   const [clearAccessToken, setClearAccessToken] = useState(false)
+  const [pairInfo, setPairInfo] = useState<PairCodeResult | null>(null)
+  const [pairIndex, setPairIndex] = useState(0)
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -305,6 +317,56 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       }
     } catch (err) {
       setNote(`探测失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const toggleLanNow = async (nextLan: boolean, autoGeneratePasscode = false) => {
+    setBusy('lan')
+    setNote(nextLan ? '正在开启局域网监听…' : '正在切回仅本机访问…')
+    try {
+      let generatedPass = ''
+      if (autoGeneratePasscode) {
+        const bytes = new Uint8Array(6)
+        crypto.getRandomValues(bytes)
+        generatedPass = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+      }
+      const next = await api<SettingsState>('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          lanEnabled: nextLan,
+          ...(generatedPass ? { accessToken: generatedPass } : {}),
+        }),
+      })
+      syncFromState(next, null)
+      if (!nextLan) {
+        setPairInfo(null)
+        setNote('已切回仅本机回环监听（约 1 秒内自动重连）')
+      } else {
+        setNote(
+          generatedPass
+            ? `局域网已开启，已自动生成访问口令：${generatedPass}（已加密存入凭证库，可直接扫码配对）`
+            : '局域网监听已开启，点击下方即可生成手机配对二维码',
+        )
+      }
+    } catch (err) {
+      setNote(`切换局域网失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const generatePairQr = async () => {
+    setBusy('pair')
+    setNote('')
+    try {
+      const res = await api<PairCodeResult>('/api/auth/pair-code', { method: 'POST' })
+      setPairInfo(res)
+      setPairIndex(0)
+      setNote('已生成 5 分钟单次有效配对二维码，请用 iPhone 相机扫码')
+    } catch (err) {
+      setNote(`生成二维码失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setBusy(null)
     }
@@ -774,24 +836,104 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 <div className="card" style={{ marginTop: 14 }}>
                   <div className="card-head">
                     <div className="card-title">
-                      <span>手机 / 远程访问保护</span>
-                      <span className={`badge ${state.accessTokenEnabled && !clearAccessToken ? 'badge-ok' : 'badge-warn'}`}>
+                      <span>一键局域网 &amp; 手机扫码配对</span>
+                      <span className={`badge ${state.lanEnabled ? 'badge-ok' : 'badge-warn'}`}>
+                        {state.lanEnabled ? `已开放局域网 (:${state.listenPort})` : '仅本机可连'}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="card-note" style={{ marginTop: 6, marginBottom: 10 }}>
+                    当前监听 <code className="mono">{state.listenHost}:{state.listenPort}</code> · 凭证保护：
+                    <strong style={{ color: 'var(--text-2)' }}>{VAULT_LABELS[state.vaultBackend]}</strong>。开启局域网后，iPhone 相机扫码即可自动免输口令解锁，并在 Safari 点「分享 → 添加到主屏幕」长期全屏使用。
+                  </p>
+                  <div className="card-actions" style={{ marginTop: 4, marginBottom: 12, flexWrap: 'wrap' }}>
+                    {!state.lanEnabled ? (
+                      <>
+                        {!state.accessTokenEnabled && (
+                          <button
+                            className="btn-primary"
+                            onClick={() => void toggleLanNow(true, true)}
+                            disabled={busy !== null}
+                          >
+                            {busy === 'lan' ? '开启中…' : '自动生成口令并开启局域网（推荐）'}
+                          </button>
+                        )}
+                        <button
+                          className={state.accessTokenEnabled ? 'btn-primary' : 'btn-ghost'}
+                          onClick={() => void toggleLanNow(true, false)}
+                          disabled={busy !== null}
+                        >
+                          {busy === 'lan' ? '开启中…' : '开启局域网访问'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button className="btn-primary" onClick={() => void generatePairQr()} disabled={busy !== null}>
+                          <IconQr size={14} /> {busy === 'pair' ? '生成中…' : pairInfo ? '刷新配对二维码' : '生成手机配对二维码'}
+                        </button>
+                        <button className="btn-ghost" onClick={() => void toggleLanNow(false)} disabled={busy !== null}>
+                          关闭局域网（切回仅本机）
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {pairInfo && pairInfo.endpoints.length > 0 && (() => {
+                    const activeEp = pairInfo.endpoints[Math.min(pairIndex, pairInfo.endpoints.length - 1)]!
+                    return (
+                      <div className="qr-box">
+                        <QrCode value={activeEp.pairUrl} size={168} />
+                        <div className="qr-info">
+                          <strong>用手机相机扫描此码即可直连</strong>
+                          <p>一次性配对码 5 分钟内有效，扫码后自动签发 30 天安全会话 Cookie，不暴露长期口令。</p>
+                          {pairInfo.endpoints.length > 1 && (
+                            <div className="qr-endpoints">
+                              {pairInfo.endpoints.map((ep, idx) => (
+                                <button
+                                  key={ep.url}
+                                  className={`seg${idx === pairIndex ? ' seg-on' : ''}`}
+                                  onClick={() => setPairIndex(idx)}
+                                >
+                                  {ep.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <div className="qr-url-row">
+                            <code className="mono">{activeEp.url}</code>
+                            <button
+                              className="btn-ghost"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(activeEp.pairUrl)
+                                setNote('已复制单次配对链接')
+                              }}
+                            >
+                              <IconCopy size={12} /> 复制配对链接
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })()}
+
+                  <div className="modal-sep" style={{ margin: '14px 0 10px' }}>访问口令管理</div>
+                  <div className="card-head" style={{ marginBottom: 8 }}>
+                    <span className="card-note" style={{ margin: 0 }}>
+                      状态：
+                      <span className={`badge ${state.accessTokenEnabled && !clearAccessToken ? 'badge-ok' : 'badge-warn'}`} style={{ marginLeft: 6 }}>
                         {clearAccessToken
                           ? '保存后关闭口令'
                           : state.accessTokenEnabled
                             ? `已开启（${state.accessTokenMask}）`
                             : '本机免密'}
                       </span>
-                    </div>
+                    </span>
                   </div>
-                  <p className="card-note" style={{ marginTop: 6, marginBottom: 10 }}>
-                    当前监听 <code className="mono">{state.listenHost}:{state.listenPort}</code>。在 iPhone 上用 Safari 打开地址后点「分享 → 添加到主屏幕」即可免自签全屏使用；若放开局域网（<code className="mono">TELOS_HOST=0.0.0.0</code>）或挂公网域名，强烈建议设置访问口令。
-                  </p>
                   <label className="field" style={{ marginBottom: 8 }}>
-                    <span>{state.accessTokenEnabled ? '更换访问口令（留空保持不变）' : '设置访问口令（TELOS_ACCESS_TOKEN）'}</span>
+                    <span>{state.accessTokenEnabled ? '更换访问口令（留空保持不变）' : '自定义访问口令（TELOS_ACCESS_TOKEN）'}</span>
                     <input
                       type="password"
-                      placeholder={state.accessTokenEnabled ? '输入新口令以覆盖当前口令' : '输入任意自定义口令，保存立即生效'}
+                      placeholder={state.accessTokenEnabled ? '输入新口令以覆盖当前口令' : '输入任意自定义口令，保存后加密存入安全凭证库'}
                       value={accessTokenDraft}
                       onChange={(e) => {
                         setAccessTokenDraft(e.target.value)

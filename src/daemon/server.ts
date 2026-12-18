@@ -25,9 +25,16 @@ import {
   isSecureRequest,
   verifyAccessToken,
 } from './auth'
+import {
+  getAttachmentById,
+  readAttachmentBuffer,
+  resolveAttachmentsByIds,
+  saveUploadedAttachment,
+} from './attachments'
 import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
 import { probeExternalServer } from './mcp-client'
+import { consumePairCode, createPairCode } from './network'
 import { testModelEndpoint } from './provider'
 import {
   getExternalServerById,
@@ -40,8 +47,12 @@ import {
 } from './settings'
 import { toWireState } from './store'
 
-export async function createServer(engine: Engine): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024 })
+export interface ServerHooks {
+  onRebindHost?: (nextHost: string) => void
+}
+
+export async function createServer(engine: Engine, hooks?: ServerHooks): Promise<FastifyInstance> {
+  const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 })
   await app.register(websocket)
 
   const startedAt = Date.now()
@@ -109,6 +120,63 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     return { ok: true }
   })
 
+  /** 生成 5 分钟内单次有效的手机扫码配对码（避免把长期口令明文放进二维码） */
+  app.post('/api/auth/pair-code', async () => createPairCode(config.port))
+
+  /** 手机扫码入口：消费一次性配对码 -> 签发 30 天 HttpOnly 会话 Cookie -> 重定向到主页 */
+  app.get('/pair', async (request, reply) => {
+    const query = (request.query ?? {}) as { code?: string }
+    const code = String(query.code ?? '').trim()
+    if (!code || !consumePairCode(code)) {
+      return reply
+        .code(400)
+        .type('text/html; charset=utf-8')
+        .send(
+          '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+            '<body style="background:#0b0e13;color:#e5ebf4;font-family:system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center">' +
+            '<div><h2>配对二维码已过期或已被使用</h2><p style="color:#9aa4b2">请在电脑端「设置 → 预算与审批」重新生成二维码，或直接返回输入访问口令。</p>' +
+            '<a href="/" style="display:inline-block;margin-top:12px;padding:10px 18px;border-radius:8px;background:#e0a458;color:#14120f;text-decoration:none;font-weight:600">前往 Telos</a></div></body>',
+        )
+    }
+    const token = config.accessToken.trim()
+    if (token) {
+      reply.header('Set-Cookie', buildSessionCookie(token, isSecureRequest(request)))
+    }
+    return reply.redirect('/')
+  })
+
+  /* ── 多模态附件上传与访问 ───────────────────────────────── */
+
+  app.post('/api/attachments', async (request, reply) => {
+    const body = (request.body ?? {}) as { name?: string; mimeType?: string; dataBase64?: string }
+    if (!body.name?.trim() || !body.dataBase64?.trim()) {
+      return reply.code(400).send({ error: '缺少文件名或文件内容（name / dataBase64）' })
+    }
+    try {
+      return reply.code(201).send(
+        saveUploadedAttachment({
+          name: body.name,
+          mimeType: body.mimeType,
+          dataBase64: body.dataBase64,
+        }),
+      )
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.get('/api/attachments/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const att = getAttachmentById(id)
+    if (!att) return reply.code(404).send({ error: '附件不存在' })
+    const buf = readAttachmentBuffer(att)
+    if (!buf) return reply.code(404).send({ error: '附件文件已丢失' })
+    reply.header('Content-Type', att.mimeType)
+    reply.header('Cache-Control', 'private, max-age=3600')
+    reply.header('Content-Disposition', `inline; filename="${encodeURIComponent(att.name)}"`)
+    return reply.send(buf)
+  })
+
   app.get('/api/bootstrap', async () => toWireState(engine.state))
   app.get('/api/sessions', async () => engine.listSessions())
   app.get('/api/memory', async () => engine.memorySnapshot())
@@ -138,10 +206,13 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   app.post('/api/sessions/:id/messages', async (request, reply) => {
     const { id } = request.params as { id: string }
     const body = (request.body ?? {}) as SendMessageBody
-    if (!body.text?.trim()) return reply.code(400).send({ error: 'text 不能为空' })
+    const attachments = resolveAttachmentsByIds(body.attachmentIds)
+    if (!body.text?.trim() && attachments.length === 0) {
+      return reply.code(400).send({ error: 'text 或附件不能同时为空' })
+    }
     if (!engine.state.sessions[id]) return reply.code(404).send({ error: `会话不存在：${id}` })
     try {
-      return reply.code(202).send(engine.postUserMessage(id, body.text))
+      return reply.code(202).send(engine.postUserMessage(id, body.text ?? '', { attachments }))
     } catch (err) {
       return reply.code(409).send({ error: errText(err) })
     }
@@ -276,6 +347,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
 
   app.post('/api/settings', async (request, reply) => {
     const body = (request.body ?? {}) as SettingsPatch
+    const prevHost = config.host
     try {
       saveSettings(body)
       engine.reloadProvider()
@@ -286,7 +358,12 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
           nextToken ? buildSessionCookie(nextToken, isSecureRequest(request)) : buildClearSessionCookie(),
         )
       }
-      return settingsState()
+      const nextState = settingsState()
+      if (config.host !== prevHost && hooks?.onRebindHost) {
+        const targetHost = config.host
+        setTimeout(() => hooks.onRebindHost?.(targetHost), 150)
+      }
+      return nextState
     } catch (err) {
       return reply.code(400).send({ error: errText(err) })
     }

@@ -5,6 +5,7 @@ import type {
   ModelTier,
   RunAgent,
 } from '../shared/protocol'
+import type { HydratedAttachment } from './attachments'
 import { resolveModelEndpoint } from './settings'
 
 export interface ToolCall {
@@ -16,6 +17,7 @@ export interface ToolCall {
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
+  attachments?: HydratedAttachment[]
   toolCalls?: ToolCall[]
   toolCallId?: string
   name?: string
@@ -130,7 +132,19 @@ async function* readSseFrames(
 
 /* ── OpenAI 兼容协议 ──────────────────────────────────────── */
 
-function toOpenAiMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
+function attachmentContextNote(attachments: HydratedAttachment[]): string {
+  const lines: string[] = []
+  for (const att of attachments) {
+    const kb = Math.max(1, Math.round(att.size / 1024))
+    lines.push(`[附件: ${att.name} | 类型: ${att.mimeType} | 大小: ${kb} KB | 工作区路径: ${att.workspacePath}]`)
+    if (att.textPreview) {
+      lines.push('```text\n' + att.textPreview + '\n```')
+    }
+  }
+  return lines.join('\n')
+}
+
+export function toOpenAiMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
   return messages.map((msg) => {
     if (msg.role === 'tool') {
       return {
@@ -152,6 +166,22 @@ function toOpenAiMessages(messages: ChatMessage[]): Array<Record<string, unknown
           },
         })),
       }
+    }
+    if (msg.role === 'user' && msg.attachments?.length) {
+      const note = attachmentContextNote(msg.attachments)
+      const combinedText = [msg.content, note].filter(Boolean).join('\n\n')
+      const images = msg.attachments.filter((a) => a.kind === 'image' && a.imageBase64)
+      if (images.length > 0) {
+        const parts: Array<Record<string, unknown>> = [{ type: 'text', text: combinedText || '请查看附件图片。' }]
+        for (const img of images) {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.imageBase64}` },
+          })
+        }
+        return { role: 'user', content: parts }
+      }
+      return { role: 'user', content: combinedText }
     }
     return { role: msg.role, content: msg.content }
   })
@@ -318,7 +348,7 @@ export async function* streamOpenAI(
 
 /* ── Anthropic 兼容协议 ───────────────────────────────────── */
 
-function toAnthropicMessages(messages: ChatMessage[]): {
+export function toAnthropicMessages(messages: ChatMessage[]): {
   system: string
   messages: Array<{ role: 'user' | 'assistant'; content: unknown }>
 } {
@@ -340,7 +370,21 @@ function toAnthropicMessages(messages: ChatMessage[]): {
       continue
     }
     if (msg.role === 'user') {
-      pushBlock('user', { type: 'text', text: msg.content || ' ' })
+      if (msg.attachments?.length) {
+        for (const img of msg.attachments) {
+          if (img.kind === 'image' && img.imageBase64) {
+            pushBlock('user', {
+              type: 'image',
+              source: { type: 'base64', media_type: img.mimeType, data: img.imageBase64 },
+            })
+          }
+        }
+        const note = attachmentContextNote(msg.attachments)
+        const combinedText = [msg.content, note].filter(Boolean).join('\n\n')
+        pushBlock('user', { type: 'text', text: combinedText || '请查看附件。' })
+      } else {
+        pushBlock('user', { type: 'text', text: msg.content || ' ' })
+      }
       continue
     }
     if (msg.role === 'assistant') {

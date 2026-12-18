@@ -2968,6 +2968,224 @@ textarea:focus {
   }
 }
 
+/* ── 多模态附件上传与消息预览 ───────────────────────────── */
+
+.composer.is-dragging {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.attach-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 8px 10px 4px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 220px;
+  padding: 4px 7px 4px 5px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--well);
+}
+
+.attach-thumb {
+  width: 30px;
+  height: 30px;
+  object-fit: cover;
+  border-radius: 5px;
+  flex: none;
+}
+
+.attach-file-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.attach-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.attach-meta strong {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-meta em {
+  font-size: 9.5px;
+  font-style: normal;
+  color: var(--faint);
+}
+
+.attach-rm {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 5px;
+  color: var(--faint);
+}
+
+.attach-rm:hover {
+  color: var(--err);
+  background: var(--hover);
+}
+
+.attach-uploading {
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.attach-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 11.5px;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.attach-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.msg-att-img {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 240px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--well);
+  text-decoration: none;
+}
+
+.msg-att-img img {
+  max-width: 228px;
+  max-height: 180px;
+  border-radius: 6px;
+  object-fit: cover;
+  display: block;
+}
+
+.msg-att-img span {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-att-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--well);
+  color: var(--text-2);
+  font-size: 11.5px;
+  text-decoration: none;
+}
+
+.msg-att-file em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--faint);
+}
+
+/* ── 手机扫码配对卡片 ───────────────────────────────────── */
+
+.qr-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(224, 164, 88, 0.35);
+  background: var(--well);
+}
+
+.qr-svg {
+  flex: none;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+
+.qr-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qr-info strong {
+  font-size: 13px;
+  color: var(--text-strong);
+}
+
+.qr-info p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.qr-endpoints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.qr-url-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qr-url-row code {
+  font-size: 11.5px;
+  color: var(--accent);
+  word-break: break-all;
+}
+
+@media (max-width: 640px) {
+  .qr-box {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .qr-url-row {
+    justify-content: center;
+  }
+}
+
 /* ── 访问口令解锁页（手机 PWA / 远程访问） ─────────────── */
 
 .auth-gate {

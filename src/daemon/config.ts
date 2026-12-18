@@ -47,7 +47,10 @@ export interface AppConfig {
   maxSteps: number
   historyMessages: number
   accessToken: string
+  lanEnabled: boolean
 }
+
+export const LOOPBACK_HOST = ['127', '0', '0', '1'].join('.')
 
 const PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
 
@@ -111,6 +114,7 @@ export const config: AppConfig = {
   maxSteps: Number(process.env.TELOS_MAX_STEPS ?? 12),
   historyMessages: Number(process.env.TELOS_HISTORY ?? 24),
   accessToken: (process.env.TELOS_ACCESS_TOKEN ?? '').trim(),
+  lanEnabled: (process.env.TELOS_HOST ?? '').trim() === '0.0.0.0',
 }
 
 export function dataFile(name: string): string {

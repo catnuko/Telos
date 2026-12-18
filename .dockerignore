@@ -1,0 +1,10 @@
+.git
+.gitignore
+node_modules
+dist
+release
+data
+mobile
+.env
+*.log
+.DS_Store

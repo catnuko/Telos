@@ -87,9 +87,20 @@ macOS 安装未签名 DMG 后若系统 Gatekeeper 拦截，可执行：
 xattr -dr com.apple.quarantine /Applications/Telos.app
 ```
 
-## 移动端（iOS / Android）
+## Docker 一键部署（NAS / 云服务器自托管）
 
-`mobile/` 提供轻量 iOS（SwiftUI + WKWebView）与 Android（WebView + WindowInsets）原生外壳，直接连接本机或自托管 HTTPS 上的 Telos 守护进程（默认端口 `8787`），与桌面端共享全部会话、记忆与定时任务；Web 界面针对手机竖屏提供了顶部抽屉导航与全屏响应设置页。
+仓库内置多阶段 `Dockerfile` 与 `docker-compose.yml`（含数据持久化卷与 `/api/health` 健康检查）：
+
+```bash
+TELOS_ACCESS_TOKEN=你的访问口令 docker compose up -d
+```
+
+打开 `http://<服务器IP>:8787` 输入口令即可使用，数据持久化在 `telos_home` 与 `telos_workspace` 两个 Docker Volume 中。
+
+## 移动端（iOS PWA 免自签 / 扫码配对 / 原生外壳）
+
+- **最推荐（免自签，永不过期）**：在桌面端打开 **设置 → 预算与审批 → 一键局域网 & 手机扫码配对**，一键开启局域网并生成 **5 分钟单次有效配对二维码**；iPhone 相机扫码即可自动免输口令解锁，再点 Safari 底部「**分享 → 添加到主屏幕**」即可获得无地址栏的全屏 PWA 独立应用体验。
+- **原生外壳（`mobile/`）**：提供轻量 iOS（SwiftUI + WKWebView）与 Android（WebView + WindowInsets）原生外壳，直接连接本机或自托管 HTTPS 上的 Telos 守护进程（默认端口 `8787`），与桌面端共享全部会话、记忆与定时任务。
 
 - **iOS 模拟器**：`cd mobile/ios && ./build-install.sh`（需 Xcode 与 `xcodegen`）
 - **Android**：`cd mobile/android && ./build.sh`（需 JDK 17 与 Android SDK 35；模拟器执行 `adb reverse tcp:8787 tcp:8787` 后直连 `http://localhost:8787`）
@@ -122,7 +133,9 @@ tests/                    核心单元测试（Provider、资源调度、定时�
 
 ## 安全与边界
 
-- 守护进程默认仅监听本机回环地址；若需局域网访问可显式配置 `TELOS_HOST=0.0.0.0`，外网访问强烈建议使用 Tailscale / Caddy 等 HTTPS 反向代理。
+- **安全凭证存储库**：所有模型 API Key、外部 MCP Bearer Token 与远程访问口令均使用 **AES-256-GCM** 加密落盘，不再明文存入 `settings.json`；主密钥在 macOS 上自动托管至系统钥匙串（Keychain），Windows 上使用 DPAPI，Linux / Docker 下支持 `TELOS_VAULT_KEY` 环境变量或 `0600` 权限本机主密钥文件。
+- **多模态附件隔离**：上传的图片与文档（≤ 10 MB）统一落盘在工作区 `.telos-uploads/` 下并受口令保护；图片原生透传给 OpenAI / Anthropic 视觉模型，文档路径自动交给执行者分析。
+- **局域网与远程访问保护**：默认仅监听本机回环；支持一键开启局域网访问并生成 5 分钟单次有效的手机配对二维码（签发 30 天 `HttpOnly` Cookie，不把长期口令放进二维码）。外网访问建议配合 Tailscale / Caddy 等 HTTPS 反向代理。
 - `bash` 执行与超预算升级默认可设为人工审批模式（`ask`），审批卡片会实时同步到桌面、浏览器与手机端。
 
 ## 许可证
