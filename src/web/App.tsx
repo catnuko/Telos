@@ -62,7 +62,26 @@ export function App() {
   const settingsOpen = useStore((s) => s.settingsOpen)
   const setSettingsOpen = useStore((s) => s.setSettingsOpen)
   const setSettings = useStore((s) => s.setSettings)
+  const asideCollapsed = useStore((s) => s.asideCollapsed)
+  const toggleAside = useStore((s) => s.toggleAside)
   const bootstrapped = useRef(false)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return
+      if (e.key === ',') {
+        e.preventDefault()
+        setSettingsOpen(!useStore.getState().settingsOpen)
+      } else if (e.key.toLowerCase() === 'b' && !e.shiftKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+        e.preventDefault()
+        toggleAside()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [setSettingsOpen, toggleAside])
 
   // 就绪状态要看两部分：主控模型服务 + 执行内核。meta.ready 只是个总开关，
   // 提示条得说清楚到底缺哪一样，否则会像"明明装了 opencode 却说没配好"。
@@ -83,7 +102,7 @@ export function App() {
   }, [connected, hydrated, sessions, setActive])
 
   return (
-    <div className="app">
+    <div className={`app${asideCollapsed ? ' is-aside-collapsed' : ''}`}>
       <Sidebar />
       <ChatPanel />
       <Aside />

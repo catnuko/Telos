@@ -38,6 +38,7 @@ interface State {
   settingsOpen: boolean
   settingsSection: SettingsSection
   settings: SettingsState | null
+  asideCollapsed: boolean
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
   setConnected(v: boolean): void
@@ -47,6 +48,7 @@ interface State {
   setSettingsOpen(v: boolean): void
   openSettings(section?: SettingsSection): void
   setSettings(s: SettingsState | null): void
+  toggleAside(): void
 }
 
 function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
@@ -71,6 +73,7 @@ export const useStore = create<State>()((set, get) => ({
   settingsOpen: false,
   settingsSection: 'engine',
   settings: null,
+  asideCollapsed: false,
 
   setSettingsOpen(v) {
     set({ settingsOpen: v })
@@ -82,6 +85,10 @@ export const useStore = create<State>()((set, get) => ({
 
   setSettings(s) {
     set({ settings: s })
+  },
+
+  toggleAside() {
+    set({ asideCollapsed: !get().asideCollapsed })
   },
 
   hydrate(state, meta) {

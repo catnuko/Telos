@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { mkdirSync } from 'node:fs'
-import { dirname, isAbsolute, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { BlockerCode, ResourceKind, Task, TaskPhase } from '../shared/protocol'
 import type { ToolSchema } from './provider'
 
@@ -50,7 +50,7 @@ function str(v: unknown, field: string, required = true): string {
 function safePath(workspace: string, input: string): string {
   const target = isAbsolute(input) ? resolve(input) : resolve(workspace, input)
   const rel = relative(workspace, target)
-  if (rel.startsWith('..') || isAbsolute(rel)) {
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error(`路径越界：${input} 不在工作区 ${workspace} 内`)
   }
   return target
@@ -245,7 +245,7 @@ export const workerTools: ToolDef[] = [
         detail: `${content.length} 字符，目标：${target}`,
       })
       if (!ok) throw new Error('用户拒绝写入')
-      await mkdirSync(dirname(target), { recursive: true })
+      mkdirSync(dirname(target), { recursive: true })
       await writeFile(target, content, 'utf8')
       return { text: `已写入 ${relative(ctx.workspace, target)}（${content.length} 字符）` }
     },
@@ -274,8 +274,17 @@ export const workerTools: ToolDef[] = [
     effect: 'read',
     parameters: schema({ url: { type: 'string' } }, ['url']),
     async run(args) {
-      const url = str(args.url, 'url')
-      const res = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+      const url = str(args.url, 'url').trim()
+      let parsed: URL
+      try {
+        parsed = new URL(url)
+      } catch {
+        throw new Error(`非法 URL：${url}`)
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`仅支持 http/https 协议：${parsed.protocol}`)
+      }
+      const res = await fetch(parsed, { signal: AbortSignal.timeout(15_000) })
       const html = await res.text()
       const text = html
         .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -287,7 +296,7 @@ export const workerTools: ToolDef[] = [
         .replace(/&gt;/g, '>')
         .replace(/\s+/g, ' ')
         .trim()
-      return { text: `${res.status} ${url}\n\n${text.slice(0, 12_000)}` }
+      return { text: `${res.status} ${parsed.href}\n\n${text.slice(0, 12_000)}` }
     },
   },
 ]

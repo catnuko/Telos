@@ -110,9 +110,11 @@ public final class MainActivity extends Activity {
         String raw = address.getText().toString().trim();
         Uri uri = Uri.parse(raw);
         String host = uri.getHost();
+        String path = uri.getPath();
+        boolean rootPath = path == null || path.isEmpty() || "/".equals(path);
         boolean valid = "http".equals(uri.getScheme())
                 && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host))
-                && "/".equals(uri.getPath())
+                && rootPath
                 && uri.getQueryParameter("token") != null
                 && !uri.getQueryParameter("token").isEmpty()
                 && uri.getUserInfo() == null;

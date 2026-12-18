@@ -3,9 +3,15 @@ export interface DesktopInstallResult {
   output: string
 }
 
+export interface DesktopProgress {
+  message: string
+  percent?: number
+}
+
 export interface TelosDesktopApi {
   installOpencode: () => Promise<DesktopInstallResult>
   chooseOpencode: () => Promise<DesktopInstallResult>
+  onOpencodeProgress?: (listener: (progress: DesktopProgress) => void) => () => void
 }
 
 export function getDesktopApi(): TelosDesktopApi | null {

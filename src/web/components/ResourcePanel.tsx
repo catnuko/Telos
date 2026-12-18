@@ -75,6 +75,8 @@ export function ResourcePanel() {
 
 function ResourceCard({ resource }: { resource: Resource }) {
   const [busy, setBusy] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const notify = useStore((s) => s.notify)
 
   async function toggle() {
     setBusy(true)
@@ -83,16 +85,24 @@ function ResourceCard({ resource }: { resource: Resource }) {
         method: 'PATCH',
         body: JSON.stringify({ online: !resource.online }),
       })
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : '更新资源状态失败')
     } finally {
       setBusy(false)
     }
   }
 
   async function remove() {
-    if (!window.confirm(`删除资源「${resource.name}」？已派出的任务不受影响。`)) return
+    if (!confirming) {
+      setConfirming(true)
+      return
+    }
     setBusy(true)
     try {
       await api(`/api/resources/${resource.id}`, { method: 'DELETE' })
+      setConfirming(false)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : '删除资源失败')
     } finally {
       setBusy(false)
     }
@@ -125,9 +135,20 @@ function ResourceCard({ resource }: { resource: Resource }) {
         <button className="link-btn" onClick={() => void toggle()} disabled={busy}>
           {resource.online ? '停用' : '启用'}
         </button>
-        <button className="link-btn danger" onClick={() => void remove()} disabled={busy}>
-          删除
+        <button
+          className={`link-btn danger${confirming ? ' is-confirming' : ''}`}
+          onClick={() => void remove()}
+          onBlur={() => setConfirming(false)}
+          disabled={busy}
+          title={confirming ? '再点一次确认删除' : '删除资源'}
+        >
+          {confirming ? '确认删除' : '删除'}
         </button>
+        {confirming && (
+          <button className="link-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => setConfirming(false)}>
+            取消
+          </button>
+        )}
       </div>
     </div>
   )

@@ -98,7 +98,7 @@ struct ConnectView: View {
               let url = components.url,
               components.scheme == "http",
               ["127.0.0.1", "localhost"].contains(components.host?.lowercased() ?? ""),
-              components.path == "/",
+              components.path.isEmpty || components.path == "/",
               components.queryItems?.contains(where: { $0.name == "token" && !($0.value ?? "").isEmpty }) == true,
               components.user == nil,
               components.password == nil else {

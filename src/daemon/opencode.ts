@@ -141,7 +141,12 @@ export function listModels(force = false): { models: string[]; error?: string } 
     modelCache = { at: Date.now(), ...value }
     return value
   }
-  const probe = spawnSync(bin, ['models'], { timeout: 20_000, encoding: 'utf8', windowsHide: true })
+  const probe = spawnSync(bin, ['models'], {
+    timeout: 20_000,
+    encoding: 'utf8',
+    windowsHide: true,
+    env: { ...process.env, ...agentEnv() },
+  })
   const models = (probe.stdout ?? '')
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -216,12 +221,13 @@ function getRuntime(): Promise<AcpRuntime> {
   return runtimePromise
 }
 
-/** 改了权限策略就得重建 runtime —— 它把策略快照在构造时。 */
+/** 改了权限策略、模型或代理就得重建 runtime —— 它把这些快照在构造时。 */
 export async function shutdownOpencode(): Promise<void> {
+  modelCache = null
+  configPath = null
   if (!runtimePromise) return
   const runtime = await runtimePromise.catch(() => null)
   runtimePromise = null
-  configPath = null
   await runtime?.shutdown?.().catch(() => undefined)
 }
 

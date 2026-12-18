@@ -39,13 +39,15 @@ export function TaskPanel() {
 
   const visible = filter === 'all' ? all : all.filter((t) => t.phase === filter)
 
+  const toggleFilter = (phase: TaskPhase) => setFilter((curr) => (curr === phase ? 'all' : phase))
+
   return (
     <div className="panel-body">
       <div className="stat-row">
-        <Stat label="执行中" value={counts.running} tone="run" />
-        <Stat label="待派发" value={counts.pending} tone="pending" />
-        <Stat label="阻塞" value={counts.blocked} tone="err" />
-        <Stat label="已完成" value={counts.completed} tone="ok" />
+        <Stat label="执行中" value={counts.running} tone="run" active={filter === 'running'} onClick={() => toggleFilter('running')} />
+        <Stat label="待派发" value={counts.pending} tone="pending" active={filter === 'pending'} onClick={() => toggleFilter('pending')} />
+        <Stat label="阻塞" value={counts.blocked} tone="err" active={filter === 'blocked'} onClick={() => toggleFilter('blocked')} />
+        <Stat label="已完成" value={counts.completed} tone="ok" active={filter === 'completed'} onClick={() => toggleFilter('completed')} />
       </div>
 
       <div className="filter-row">
@@ -76,23 +78,39 @@ export function TaskPanel() {
   )
 }
 
-function Stat({ label, value, tone }: { label: string; value: number; tone: string }) {
+function Stat({
+  label,
+  value,
+  tone,
+  active,
+  onClick,
+}: {
+  label: string
+  value: number
+  tone: string
+  active: boolean
+  onClick: () => void
+}) {
   return (
-    <div className={`stat stat-${tone}`}>
+    <button className={`stat stat-${tone}${active ? ' is-active' : ''}`} onClick={onClick} title={`按「${label}」筛选`}>
       <strong>{value}</strong>
       <span>{label}</span>
-    </div>
+    </button>
   )
 }
 
 function TaskCard({ task, resourceName }: { task: Task; resourceName: string | null }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const setActive = useStore((s) => s.setActive)
+  const notify = useStore((s) => s.notify)
 
   async function patch(phase: TaskPhase) {
     setBusy(true)
     try {
       await api(`/api/tasks/${task.id}`, { method: 'PATCH', body: JSON.stringify({ phase }) })
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : '更新任务失败')
     } finally {
       setBusy(false)
     }
@@ -127,7 +145,11 @@ function TaskCard({ task, resourceName }: { task: Task; resourceName: string | n
             <dt>完成标准</dt>
             <dd>{task.objective}</dd>
             <dt>所属会话</dt>
-            <dd className="mono">{task.sessionId}</dd>
+            <dd>
+              <button className="link-btn mono" onClick={() => setActive(task.sessionId)} title="跳转到该会话">
+                {task.sessionId} ↗
+              </button>
+            </dd>
             <dt>执行运行</dt>
             <dd className="mono">{task.runId ?? '尚未派发'}</dd>
             <dt>修订</dt>

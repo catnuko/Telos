@@ -48,7 +48,8 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     model: engine.model,
     approval: config.approval,
     ready: ready(),
-    sessions: Object.keys(engine.state.sessions).length,    tasks: Object.keys(engine.state.tasks).length,
+    sessions: Object.keys(engine.state.sessions).length,
+    tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
   }))
 
@@ -66,6 +67,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
 
   app.delete('/api/sessions/:id', async (request, reply) => {
     const { id } = request.params as { id: string }
+    if (!engine.state.sessions[id]) return reply.code(404).send({ error: `会话不存在：${id}` })
     try {
       engine.deleteSession(id)
       return reply.code(204).send()
@@ -84,6 +86,7 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     const { id } = request.params as { id: string }
     const body = (request.body ?? {}) as SendMessageBody
     if (!body.text?.trim()) return reply.code(400).send({ error: 'text 不能为空' })
+    if (!engine.state.sessions[id]) return reply.code(404).send({ error: `会话不存在：${id}` })
     try {
       return reply.code(202).send(engine.postUserMessage(id, body.text))
     } catch (err) {
@@ -166,7 +169,8 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     if (body.decision !== 'approved' && body.decision !== 'denied') {
       return reply.code(400).send({ error: 'decision 必须是 approved / denied' })
     }
-    engine.resolveApproval(id, body.decision)
+    const ok = engine.resolveApproval(id, body.decision)
+    if (!ok) return reply.code(404).send({ error: '审批请求不存在或已处理' })
     return reply.code(202).send({ ok: true })
   })
 
@@ -179,10 +183,15 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
     try {
       const beforePermission = config.enginePermission
       const beforeModel = config.opencodeModel
+      const beforeProxy = config.opencodeProxy
       saveSettings(body)
       engine.reloadProvider()
-      // 权限策略与模型是 runtime 构造时的快照，换了就得重建连接
-      if (beforePermission !== config.enginePermission || beforeModel !== config.opencodeModel) {
+      // 权限策略、模型与代理是 runtime 构造时的快照，换了就得重建连接
+      if (
+        beforePermission !== config.enginePermission ||
+        beforeModel !== config.opencodeModel ||
+        beforeProxy !== config.opencodeProxy
+      ) {
         await shutdownOpencode()
       }
       return settingsState()
@@ -194,9 +203,11 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
   /** 探测执行内核：设置页的「检测」按钮 */
   app.post('/api/settings/engine/probe', async () => engineStatus(true))
 
-  /** 执行内核能用的模型清单：下拉框的数据源 */
-  app.get('/api/settings/models', async (): Promise<EngineModelsBody> => {
-    const listed = listModels()
+  /** 执行内核能用的模型清单：下拉框的数据源（支持 ?force=1 跳过缓存） */
+  app.get('/api/settings/models', async (request): Promise<EngineModelsBody> => {
+    const query = (request.query ?? {}) as { force?: string }
+    const force = query.force === '1' || query.force === 'true'
+    const listed = listModels(force)
     return { models: listed.models, current: config.opencodeModel, ...(listed.error ? { error: listed.error } : {}) }
   })
 
@@ -260,16 +271,21 @@ export async function createServer(engine: Engine): Promise<FastifyInstance> {
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     })
-    const push = (msg: ServerMsg) => raw.write(`data: ${JSON.stringify(msg)}\n\n`)
+    const safeWrite = (chunk: string) => {
+      if (!raw.writableEnded && !raw.destroyed) raw.write(chunk)
+    }
+    const push = (msg: ServerMsg) => safeWrite(`data: ${JSON.stringify(msg)}\n\n`)
     push({ t: 'ready', state: toWireState(engine.state), meta: meta() })
 
     const off = engine.subscribe((event) => push({ t: 'event', event }))
-    const ping = setInterval(() => raw.write(': ping\n\n'), 20_000)
-    request.raw.on('close', () => {
+    const ping = setInterval(() => safeWrite(': ping\n\n'), 20_000)
+    const cleanup = () => {
       clearInterval(ping)
       off()
-      raw.end()
-    })
+      if (!raw.writableEnded) raw.end()
+    }
+    request.raw.on('close', cleanup)
+    raw.on('error', cleanup)
   })
 
   /* ── WebSocket：web 终端的主通道 ─────────────────────── */

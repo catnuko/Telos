@@ -62,7 +62,7 @@ export class Engine {
       this.requestApproval({
         sessionId: ask.sessionId,
         runId: ask.runId || 'run-acp',
-        callId: `acp-${Date.now().toString(36)}`,
+        callId: newId('acp'),
         tool: ask.tool,
         title: ask.title,
         detail: ask.detail,
@@ -185,21 +185,42 @@ export class Engine {
   cancel(runId: string): boolean {
     const controller = this.active.get(runId)
     if (!controller) return false
-    controller.abort()
-    // 这次运行里还挂着等审批的工具，直接判拒：
+    const toCancel = new Set<string>([runId])
+    // 级联取消由本次运行派出的子 worker，避免主控停了但后台执行者仍在跑
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const activeId of this.active.keys()) {
+        if (toCancel.has(activeId)) continue
+        const parentId = this.store.state.runs[activeId]?.parentRunId
+        if (parentId && toCancel.has(parentId)) {
+          toCancel.add(activeId)
+          expanded = true
+        }
+      }
+    }
+    for (const targetId of toCancel) {
+      this.active.get(targetId)?.abort()
+    }
+    // 这次运行及子运行里还挂着等审批的工具，直接判拒：
     // 否则 MCP 那条 HTTP 请求会一直吊着，opencode 侧也卡在工具调用上
-    for (const [id, resolve] of this.approvals) {
-      if (this.store.state.approvals[id]?.runId === runId) resolve(false)
+    for (const [id, resolve] of [...this.approvals.entries()]) {
+      const aprRunId = this.store.state.approvals[id]?.runId
+      if (aprRunId && toCancel.has(aprRunId)) {
+        this.approvals.delete(id)
+        resolve(false)
+      }
     }
     return true
   }
 
-  resolveApproval(id: string, decision: 'approved' | 'denied'): void {
+  resolveApproval(id: string, decision: 'approved' | 'denied'): boolean {
     const resolve = this.approvals.get(id)
     const approval = this.store.state.approvals[id]
-    if (!resolve || !approval || approval.status !== 'pending') return
+    if (!resolve || !approval || approval.status !== 'pending') return false
     this.approvals.delete(id)
     resolve(decision === 'approved')
+    return true
   }
 
   /* ── 任务 ─────────────────────────────────────────────── */
@@ -236,9 +257,12 @@ export class Engine {
     if (patch.blockerCode && !BLOCKERS.includes(patch.blockerCode)) {
       throw new Error(`非法 blockerCode：${patch.blockerCode}`)
     }
+    const cleaned: typeof patch = { ...patch }
+    if (typeof cleaned.title === 'string') cleaned.title = cleaned.title.trim() || current.title
+    if (typeof cleaned.objective === 'string') cleaned.objective = cleaned.objective.trim() || current.objective
     const next: Task = {
       ...current,
-      ...patch,
+      ...cleaned,
       updatedAt: Date.now(),
       revision: current.revision + 1,
     }
@@ -283,7 +307,24 @@ export class Engine {
   patchResource(id: string, patch: Partial<Pick<Resource, 'name' | 'description' | 'tags' | 'online' | 'needsApproval' | 'profile'>>): Resource {
     const current = this.store.state.resources[id]
     if (!current) throw new Error(`资源不存在：${id}`)
-    const next: Resource = { ...current, ...patch, updatedAt: Date.now() }
+    const cleaned: typeof patch = { ...patch }
+    if (typeof cleaned.name === 'string') {
+      const name = cleaned.name.trim()
+      if (!name) throw new Error('资源名称不能为空')
+      cleaned.name = name
+    }
+    if (typeof cleaned.description === 'string') {
+      const desc = cleaned.description.trim()
+      if (!desc) throw new Error('资源描述不能为空')
+      cleaned.description = desc
+    }
+    if (Array.isArray(cleaned.tags)) {
+      cleaned.tags = cleaned.tags.map((t) => t.trim()).filter(Boolean)
+    }
+    if (cleaned.profile !== undefined && cleaned.profile !== null && !PROFILES.includes(cleaned.profile)) {
+      throw new Error(`非法 profile：${String(cleaned.profile)}`)
+    }
+    const next: Resource = { ...current, ...cleaned, updatedAt: Date.now() }
     this.store.append('resource.upsert', next)
     return next
   }

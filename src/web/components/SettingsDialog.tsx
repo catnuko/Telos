@@ -55,7 +55,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const loadModels = async (force = false) => {
     setBusy('models')
     try {
-      const res = await api<EngineModelsBody>('/api/settings/models')
+      const res = await api<EngineModelsBody>(force ? '/api/settings/models?force=1' : '/api/settings/models')
       setModels(res)
       if (res.error) setNote(`取模型列表失败：${res.error}`)
       else if (force) setNote(`执行内核报了 ${res.models.length} 个模型`)
@@ -70,6 +70,21 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     void load()
     void loadModels()
   }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && busy === null) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, onClose])
+
+  useEffect(() => {
+    const off = desktopApi?.onOpencodeProgress?.(({ message, percent }) => {
+      setNote(percent != null ? `${message} (${percent}%)` : message)
+    })
+    return () => off?.()
+  }, [desktopApi])
 
   /** 下拉框的选项：内核报的清单打底，当前值不在里面也要能显示出来 */
   const options = useMemo(() => {
@@ -92,7 +107,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       setState(next)
       useStore.getState().setSettings(next)
       const meta = useStore.getState().meta
-      if (meta) useStore.setState({ meta: { ...meta, model: next.engine.model, ready: next.ready } })
+      if (meta) {
+        useStore.setState({
+          meta: { ...meta, model: next.engine.model, approval: next.approval, ready: next.ready },
+        })
+      }
       setNote('已保存')
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err))
@@ -166,6 +185,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       setBusy(null)
     }
   }
+
+  const isDirty = Boolean(
+    state &&
+      ((draft.opencodeModel ?? state.engine.model) !== state.engine.model ||
+        (draft.opencodeProxy ?? state.engine.proxy) !== state.engine.proxy ||
+        (draft.enginePermission ?? state.engine.permission) !== state.engine.permission ||
+        (draft.approval ?? state.approval) !== state.approval ||
+        (draft.maxSteps ?? state.maxSteps) !== state.maxSteps),
+  )
 
   return (
     <div className="settings-mask" onClick={onClose}>
@@ -364,12 +392,14 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <footer className="settings-foot">
-          <span className="pane-status">{note}</span>
+          <span className="pane-status">
+            {note || (isDirty ? '有未保存的修改' : '')}
+          </span>
           <div className="foot-actions">
             <button className="btn-ghost" onClick={onClose}>
               关闭
             </button>
-            <button className="btn-primary" onClick={save} disabled={busy !== null}>
+            <button className="btn-primary" onClick={save} disabled={busy !== null || !isDirty}>
               {busy === 'save' ? '保存中…' : '保存'}
             </button>
           </div>

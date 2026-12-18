@@ -50,7 +50,20 @@ export function MemoryPanel() {
 
   useEffect(refresh, [refresh])
 
-  if (!data) return <div className="panel-body" />
+  if (!data) {
+    return (
+      <div className="panel-body">
+        <div className="panel-toolbar">
+          <span className="skeleton skeleton-line w-40" />
+          <span className="skeleton skeleton-pill" />
+        </div>
+        <div className="card-list">
+          <div className="skeleton skeleton-card" />
+          <div className="skeleton skeleton-card" />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="panel-body">

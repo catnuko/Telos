@@ -142,6 +142,23 @@ export function IconDownload({ size = 14, className }: IconProps) {
   )
 }
 
+export function IconCopy({ size = 13, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  )
+}
+
+export function IconArrowDown({ size = 14, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 5v14M6.5 13.5 12 19l5.5-5.5" />
+    </svg>
+  )
+}
+
 export function IconDeer({ size = 22, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className}>

@@ -47,6 +47,8 @@ export function Sidebar() {
     try {
       const session = await api<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({}) })
       setActive(session.id)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : '创建会话失败')
     } finally {
       setBusy(false)
     }
