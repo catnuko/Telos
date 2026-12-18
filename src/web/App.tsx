@@ -64,10 +64,16 @@ export function App() {
   const setSettings = useStore((s) => s.setSettings)
   const asideCollapsed = useStore((s) => s.asideCollapsed)
   const toggleAside = useStore((s) => s.toggleAside)
+  const mobileDrawer = useStore((s) => s.mobileDrawer)
+  const setMobileDrawer = useStore((s) => s.setMobileDrawer)
   const bootstrapped = useRef(false)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && useStore.getState().mobileDrawer !== 'none') {
+        setMobileDrawer('none')
+        return
+      }
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return
       if (e.key === ',') {
         e.preventDefault()
@@ -81,7 +87,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [setSettingsOpen, toggleAside])
+  }, [setSettingsOpen, toggleAside, setMobileDrawer])
 
   // 启动后拉取一次完整设置，让提示条明确告知是否缺少可用的模型资源
   useEffect(() => {
@@ -101,10 +107,15 @@ export function App() {
   }, [connected, hydrated, sessions, setActive])
 
   return (
-    <div className={`app${asideCollapsed ? ' is-aside-collapsed' : ''}`}>
+    <div
+      className={`app${asideCollapsed ? ' is-aside-collapsed' : ''}${mobileDrawer !== 'none' ? ` mobile-drawer-${mobileDrawer}` : ''}`}
+    >
       <Sidebar />
       <ChatPanel />
       <Aside />
+      {mobileDrawer !== 'none' && (
+        <div className="drawer-backdrop" onClick={() => setMobileDrawer('none')} aria-hidden="true" />
+      )}
       <StatusBar />
       <Toasts />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}

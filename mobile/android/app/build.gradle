@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'org.freehand.mobile'
+    namespace 'ai.telos.mobile'
     compileSdk 35
 
     defaultConfig {
-        applicationId 'org.freehand.mobile'
+        applicationId 'ai.telos.mobile'
         minSdk 26
         targetSdk 35
         versionCode 1

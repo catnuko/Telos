@@ -11,7 +11,7 @@ import type {
 } from '../../shared/protocol'
 import { api, clock } from '../api'
 import { useStore } from '../store'
-import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconSend, IconSpark, IconStop, IconX } from './Icons'
+import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconResource, IconSend, IconSpark, IconStop, IconTask, IconX } from './Icons'
 import { Markdown } from './Markdown'
 
 const TOOL_LABELS: Record<string, string> = {
@@ -65,7 +65,9 @@ export function ChatPanel() {
   const settings = useStore((s) => s.settings)
   const meta = useStore((s) => s.meta)
   const viewMode = useStore((s) => s.viewMode)
+  const tasks = useStore((s) => s.tasks)
   const openSettings = useStore((s) => s.openSettings)
+  const toggleMobileDrawer = useStore((s) => s.toggleMobileDrawer)
   const notify = useStore((s) => s.notify)
 
   const [draft, setDraft] = useState('')
@@ -79,6 +81,10 @@ export function ChatPanel() {
 
   const isDev = viewMode === 'developer'
   const session = sessions.find((s) => s.id === sessionId) ?? null
+  const openTasks = useMemo(
+    () => Object.values(tasks).filter((t) => t.phase === 'running' || t.phase === 'blocked' || t.phase === 'pending').length,
+    [tasks],
+  )
   const currentPreset: BudgetPreset = settings?.budgetPreset ?? meta?.budgetPreset ?? 'balanced'
   const needsSetup = Boolean(settings && !settings.ready)
 
@@ -203,6 +209,15 @@ export function ChatPanel() {
   return (
     <main className="main">
       <header className="main-head">
+        <button
+          className="mobile-nav-btn mobile-nav-left"
+          onClick={() => toggleMobileDrawer('sidebar')}
+          title="打开对话列表"
+          aria-label="打开对话列表"
+        >
+          <IconTask size={15} />
+          <span>对话</span>
+        </button>
         <div className="main-title">
           <h1>{session?.title ?? '新对话'}</h1>
           <div className="main-sub">
@@ -221,11 +236,23 @@ export function ChatPanel() {
             )}
           </div>
         </div>
-        {activeRun && (
-          <button className="ghost-btn" onClick={cancelRun}>
-            <IconStop size={12} /> 停止
+        <div className="main-head-actions">
+          {activeRun && (
+            <button className="ghost-btn" onClick={cancelRun}>
+              <IconStop size={12} /> 停止
+            </button>
+          )}
+          <button
+            className="mobile-nav-btn mobile-nav-right"
+            onClick={() => toggleMobileDrawer('aside')}
+            title="打开事务、能力与定时面板"
+            aria-label="打开事务、能力与定时面板"
+          >
+            <IconResource size={15} />
+            <span>{isDev ? '面板' : '能力'}</span>
+            {openTasks > 0 && <em className="tab-badge">{openTasks}</em>}
           </button>
-        )}
+        </div>
       </header>
 
       <div

@@ -30,7 +30,22 @@ export class DaemonController {
       await this.waitForHealth(30_000)
       return
     }
+    // 若同端口已有健康的 Telos 守护进程在跑，直接复用，避免双击应用时 EADDRINUSE 闪退
+    if (await this.isAlreadyHealthy()) return
     await this.spawnDaemon()
+  }
+
+  private async isAlreadyHealthy(): Promise<boolean> {
+    try {
+      const res = await fetch(`${daemonUrl(this.options.port)}/api/health`, {
+        signal: AbortSignal.timeout(800),
+      })
+      if (!res.ok) return false
+      const body = (await res.json()) as { ok?: boolean; version?: string }
+      return body.ok === true && typeof body.version === 'string'
+    } catch {
+      return false
+    }
   }
 
   private async spawnDaemon(): Promise<void> {
@@ -41,6 +56,7 @@ export class DaemonController {
       cwd: this.options.appRoot,
       env: {
         ...process.env,
+        PATH: augmentMacPath(process.env.PATH),
         ELECTRON_RUN_AS_NODE: '1',
         TELOS_APP_ROOT: this.options.appRoot,
         TELOS_HOME: this.options.home,
@@ -111,4 +127,14 @@ export class DaemonController {
       child.kill('SIGTERM')
     }
   }
+}
+
+function augmentMacPath(current: string | undefined): string {
+  if (process.platform !== 'darwin') return current ?? ''
+  const extra = ['/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin']
+  const parts = (current ?? '/usr/bin:/bin:/usr/sbin:/sbin').split(':').filter(Boolean)
+  for (const dir of extra) {
+    if (!parts.includes(dir)) parts.unshift(dir)
+  }
+  return parts.join(':')
 }

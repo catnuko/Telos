@@ -8,3 +8,8 @@ data/
 
 *.out.log
 *.err.log
+mobile/ios/build/
+mobile/ios/*.xcodeproj/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/

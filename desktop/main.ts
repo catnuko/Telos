@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog } from 'electron'
+import { app, BrowserWindow, dialog, Menu, shell, type MenuItemConstructorOptions } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -25,6 +25,10 @@ if (!hasLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
+    if (!mainWindow && daemon) {
+      createWindow(process.env.TELOS_DESKTOP_DEV === '1', Number(process.env.TELOS_PORT ?? 8787))
+      return
+    }
     if (!mainWindow) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
@@ -32,6 +36,7 @@ if (!hasLock) {
 
   app.whenReady().then(async () => {
     debug('app ready')
+    installAppMenu()
     const userData = app.getPath('userData')
     const home = join(userData, 'data')
     const workspace = join(app.getPath('documents'), 'Telos')
@@ -71,7 +76,10 @@ if (!hasLock) {
     }
   })
 
-  app.on('window-all-closed', () => app.quit())
+  app.on('window-all-closed', () => {
+    // macOS 下关闭主窗口保留后台守护进程与定时任务，点 Dock 可重新拉起窗口，⌘Q 才彻底退出
+    if (process.platform !== 'darwin') app.quit()
+  })
   app.on('before-quit', (event) => {
     if (quitting) return
     event.preventDefault()
@@ -84,8 +92,8 @@ function createWindow(dev: boolean, port: number): void {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
-    minWidth: 1080,
-    minHeight: 700,
+    minWidth: 680,
+    minHeight: 560,
     title: 'Telos',
     backgroundColor: '#0b0e13',
     autoHideMenuBar: true,
@@ -97,10 +105,16 @@ function createWindow(dev: boolean, port: number): void {
     },
   })
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const allowed = dev ? url.startsWith(process.env.TELOS_RENDERER_URL ?? 'http://127.0.0.1:5173') : url.startsWith(daemonUrl(port))
-    if (!allowed) event.preventDefault()
+    if (!allowed) {
+      event.preventDefault()
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    }
   })
   mainWindow.on('closed', () => {
     mainWindow = null
@@ -108,6 +122,31 @@ function createWindow(dev: boolean, port: number): void {
 
   const url = dev ? (process.env.TELOS_RENDERER_URL ?? 'http://127.0.0.1:5173') : daemonUrl(port)
   void mainWindow.loadURL(url)
+}
+
+function installAppMenu(): void {
+  const template: MenuItemConstructorOptions[] = [
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' as const },
+              { type: 'separator' as const },
+              { role: 'hide' as const },
+              { role: 'hideOthers' as const },
+              { role: 'unhide' as const },
+              { type: 'separator' as const },
+              { role: 'quit' as const },
+            ],
+          },
+        ]
+      : []),
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
 function showFailure(error: Error): void {

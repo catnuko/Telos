@@ -5,8 +5,28 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 if [[ -z "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" ]]; then
+  for candidate in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
+    if [[ -d "$candidate" ]]; then
+      export ANDROID_HOME="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" ]]; then
   printf '%s\n' 'Android SDK is missing. Set ANDROID_HOME or ANDROID_SDK_ROOT after installing SDK platform 35 and build-tools 35.0.0.' >&2
   exit 2
+fi
+
+if [[ -z "${JAVA_HOME:-}" || ! -x "${JAVA_HOME}/bin/java" ]]; then
+  for candidate in \
+    "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" \
+    "/opt/homebrew/opt/openjdk@17" \
+    "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"; do
+    if [[ -x "$candidate/bin/java" ]]; then
+      export JAVA_HOME="$candidate"
+      break
+    fi
+  done
 fi
 if [[ -z "${JAVA_HOME:-}" || ! -x "${JAVA_HOME}/bin/java" ]]; then
   printf '%s\n' 'Set JAVA_HOME to a JDK 17 installation.' >&2

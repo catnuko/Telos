@@ -1,21 +1,21 @@
-name: FreehandMobile
+name: TelosMobile
 options:
-  bundleIdPrefix: org.freehand
+  bundleIdPrefix: ai.telos
   deploymentTarget:
     iOS: "17.0"
 targets:
-  FreehandMobile:
+  TelosMobile:
     type: application
     platform: iOS
     sources:
       - path: Sources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.freehand.mobile
-        PRODUCT_NAME: FreehandMobile
+        PRODUCT_BUNDLE_IDENTIFIER: ai.telos.mobile
+        PRODUCT_NAME: TelosMobile
         SWIFT_VERSION: "5.10"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Freehand
+        INFOPLIST_KEY_CFBundleDisplayName: Telos
         INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO

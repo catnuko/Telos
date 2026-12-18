@@ -15,9 +15,13 @@ export function Aside() {
   const schedules = useStore((s) => s.schedules)
   const collapsed = useStore((s) => s.asideCollapsed)
   const toggleAside = useStore((s) => s.toggleAside)
+  const mobileDrawer = useStore((s) => s.mobileDrawer)
+  const setMobileDrawer = useStore((s) => s.setMobileDrawer)
   const viewMode = useStore((s) => s.viewMode)
 
   const isDev = viewMode === 'developer'
+  const inMobileDrawer = mobileDrawer === 'aside'
+  const effectiveCollapsed = collapsed && !inMobileDrawer
 
   const openTasks = useMemo(
     () => Object.values(tasks).filter((t) => t.phase === 'running' || t.phase === 'blocked' || t.phase === 'pending').length,
@@ -30,9 +34,9 @@ export function Aside() {
   )
 
   return (
-    <aside className={`aside${collapsed ? ' is-collapsed' : ''}`}>
+    <aside className={`aside${effectiveCollapsed ? ' is-collapsed' : ''}`}>
       <div className="aside-tabs">
-        {!collapsed && (
+        {!effectiveCollapsed && (
           <>
             <button className={`aside-tab${tab === 'tasks' ? ' is-on' : ''}`} onClick={() => setTab('tasks')}>
               <IconTask size={14} />
@@ -56,14 +60,14 @@ export function Aside() {
         )}
         <button
           className="collapse-btn"
-          onClick={toggleAside}
-          title={collapsed ? '展开侧栏' : '收起侧栏'}
-          aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+          onClick={() => (inMobileDrawer ? setMobileDrawer('none') : toggleAside())}
+          title={inMobileDrawer ? '关闭面板' : effectiveCollapsed ? '展开侧栏' : '收起侧栏'}
+          aria-label={inMobileDrawer ? '关闭面板' : effectiveCollapsed ? '展开侧栏' : '收起侧栏'}
         >
-          {collapsed ? '«' : '»'}
+          {inMobileDrawer ? '×' : effectiveCollapsed ? '«' : '»'}
         </button>
       </div>
-      {collapsed ? (
+      {effectiveCollapsed ? (
         <button className="collapsed-hint" onClick={toggleAside} title="展开侧栏">
           {openTasks > 0 ? `${isDev ? '任务' : '事务'} ${openTasks} · 展开` : `${isDev ? '任务 / 资源' : '事务 / 能力'} · 展开`}
         </button>

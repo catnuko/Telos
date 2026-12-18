@@ -3,7 +3,7 @@ import type { BudgetPreset, Session } from '../../shared/protocol'
 import { api, timeAgo } from '../api'
 import { useStore } from '../store'
 import { applyTheme, getTheme, type Theme } from '../theme'
-import { IconDeer, IconMoon, IconPlus, IconSun, IconTrash } from './Icons'
+import { IconDeer, IconMoon, IconPlus, IconSun, IconTrash, IconX } from './Icons'
 
 const PRESET_LABEL: Record<BudgetPreset, string> = {
   saver: '省钱档',
@@ -20,6 +20,7 @@ export function Sidebar() {
   const settings = useStore((s) => s.settings)
   const viewMode = useStore((s) => s.viewMode)
   const openSettings = useStore((s) => s.openSettings)
+  const setMobileDrawer = useStore((s) => s.setMobileDrawer)
   const notify = useStore((s) => s.notify)
 
   const [busy, setBusy] = useState(false)
@@ -110,6 +111,14 @@ export function Sidebar() {
           aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
         >
           {theme === 'dark' ? <IconSun size={15} /> : <IconMoon size={15} />}
+        </button>
+        <button
+          className="mobile-close-btn"
+          onClick={() => setMobileDrawer('none')}
+          title="关闭对话列表"
+          aria-label="关闭对话列表"
+        >
+          <IconX size={15} />
         </button>
       </div>
 

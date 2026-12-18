@@ -1,76 +1,50 @@
-# Freehand mobile shells
+# Telos 移动端外壳（iOS / Android）
 
-These small native apps display Freehand's existing web client. Freehand remains the service and must run on the same
-computer as the iOS/Android simulator; mobile does not embed a second agent runtime or introduce additional model tools.
-The native shells do not save the URL or bearer token in app preferences. They accept only loopback URLs so credentials are not sent to an arbitrary host. Freehand itself stores its token in web storage while connected; iOS uses a non-persistent store and Android clears WebView data on disconnect and on the next launch (a force-stopped Android process may retain it until that next launch).
+这两个轻量原生外壳直接承载 Telos 守护进程的 Web 终端，不在手机端重复塞入一套本地 Agent 运行时。会话、记忆、资源池、定时任务和审批状态全部保存在你的 Telos 守护进程里；桌面、浏览器与手机共用同一条实时事件流。
 
-## Start the Freehand service
+## 1. 先启动 Telos 守护进程
 
-From `freehand/`, run:
+在电脑上运行桌面端 `Telos.app`，或通过命令行启动守护进程（默认监听 `8787` 端口）：
 
 ```sh
-uv run freehand web --port 8765 --no-open
+pnpm build && pnpm start
 ```
 
-Copy the complete URL printed by Freehand, including `?token=...`, into the app. The web client and API remain on the
-same origin, preserving Freehand's existing Host, Origin, and bearer-token checks.
+> 若需要真机通过局域网或外网访问，建议配合 Tailscale / Caddy / Cloudflare Tunnel 暴露为自托管 HTTPS 域名，或在可信局域网内通过 `TELOS_HOST=0.0.0.0` 启动（iOS 外壳支持本机、局域网 HTTP 与任意 HTTPS 域名；Android 默认仅对回环地址开放明文 HTTP，远程建议走 HTTPS）。
 
-### iOS simulator
+## 2. iOS 模拟器构建
 
-Requirements: Xcode command-line tools and `xcodegen`.
+前置依赖：Xcode 命令行工具与 `xcodegen`。
 
 ```sh
 cd mobile/ios
 ./build-install.sh
 ```
 
-This builds an unsigned simulator `.app`, then installs and launches it on the already booted simulator. Start the Freehand
-server on the Mac first. The simulator's loopback address reaches the Mac host service.
+脚本会生成 `TelosMobile.xcodeproj`、编译未签名模拟器 `TelosMobile.app`，并在检测到已启动的模拟器时自动安装并拉起。iOS 模拟器的 `http://localhost:8787` 会直接访问宿主 Mac 上的 Telos 守护进程。
 
-For a check without typing the address, hand the URL over in the environment and the app connects to it on its own:
+自动化启动时可通过环境变量跳过表单直接连接：
 
 ```sh
-SIMCTL_CHILD_FREEHAND_MOBILE_URL="$(the URL Freehand printed)" xcrun simctl launch booted org.freehand.mobile
+SIMCTL_CHILD_TELOS_MOBILE_URL="http://localhost:8787" xcrun simctl launch booted ai.telos.mobile
 ```
 
-### Android emulator
+## 3. Android 构建与调试
 
-Requirements: JDK 17, Android SDK Platform 35, Android Build Tools 35.0.0, and accepted Android SDK component licenses.
-The build script downloads Gradle 8.11.1 into the user's cache and verifies its SHA-256 before executing it. It does not
-install an SDK or accept licenses.
+前置依赖：JDK 17、Android SDK Platform 35、Android Build Tools 35.0.0。`build.sh` 会自动探测 macOS 默认的 `~/Library/Android/sdk` 与 Homebrew `openjdk@17`，并下载校验 SHA-256 后的 Gradle 8.11.1：
 
 ```sh
-export JAVA_HOME=/path/to/jdk-17
-export ANDROID_HOME=/path/to/android-sdk
 cd mobile/android
 ./build.sh
 ```
 
-For a running Android emulator, forward loopback traffic to the Freehand server on the host:
+构建产物位于 `mobile/android/app/build/outputs/apk/debug/app-debug.apk`。在运行中的 Android 模拟器上执行端口转发即可直接连接默认地址 `http://localhost:8787`：
 
 ```sh
-adb reverse tcp:8765 tcp:8765
+adb reverse tcp:8787 tcp:8787
 ```
 
-Then enter `http://127.0.0.1:8765/?token=...` in the app. The output is `app/build/outputs/apk/debug/app-debug.apk`;
-`build.sh` prints its SHA-256. The Android app allows cleartext HTTP only to loopback because the Freehand server currently
-uses local HTTP and rejects non-local Host/Origin headers. It is not configured for real phones or remote servers.
+## 4. 移动端界面适配
 
-## How the page fits a phone
-
-The web client is Freehand's own; the shells only give it a phone-shaped window. Two layers do the adapting:
-
-- **In the page** (upstream snapshot, patched by `patches/freehand/0002-mobile-ui-adaptation.patch`): the viewport asks for
-  `viewport-fit=cover` and `interactive-widget=resizes-content`; the safe-area insets keep the header, the conversation and
-  the composer clear of the notch and the home bar; the on-screen keyboard is measured through `visualViewport` and its height
-  is given back to the page as `--kb-inset`, so the composer moves above the keyboard instead of under it; on a coarse pointer
-  the input is at least 16px (iOS would zoom in otherwise) and the controls that are hit often are at least 40px; the line
-  about the Enter key is hidden, since a phone has no Enter key.
-- **In the shells**: iOS lets the page reach the screen's bottom edge and moves the web view up by the keyboard's height when
-  the keyboard appears; Android applies the system-bar and keyboard insets to the page's frame, and on Android 15 and later
-  handles the keyboard inset itself, because the window is no longer resized for it.
-
-## Security and current boundary
-
-The app accepts only `http://127.0.0.1/` and `http://localhost/` URLs containing a non-empty Freehand token. Keep the full
-URL private. iOS browser storage is ephemeral; Android WebView storage is cleared on disconnect and at next startup, but may remain after a force-stop until the next launch. The current Freehand service is loopback-only, so these builds target simulators/emulators and do not claim remote-phone access.
+- **Web 响应式层**：`index.html` 启用了 `viewport-fit=cover` 与 `interactive-widget=resizes-content`；在窄屏（手机 / 分屏）下，顶部栏提供「对话」与「事务 / 能力」抽屉入口，设置弹窗自动切换为顶部横向标签页；触控设备输入框字号 ≥ 16px、主要按钮触控高度 ≥ 40px。
+- **原生外壳层**：iOS 通过 `KeyboardCover` 跟随系统软键盘高度抬升 WebView；Android 通过 `WindowInsets` 同时处理系统状态栏、导航栏与 Android 15+ 的 IME 软键盘避让；两端均将外部链接交由系统浏览器打开，并保留用户的深浅色主题与视图模式偏好。

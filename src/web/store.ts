@@ -17,6 +17,7 @@ import type {
 
 export type SettingsSection = 'models' | 'external' | 'workspace' | 'about'
 export type ViewMode = 'assistant' | 'developer'
+export type MobileDrawer = 'none' | 'sidebar' | 'aside'
 
 export interface Toast {
   id: string
@@ -62,6 +63,7 @@ interface State {
   pendingAddProtocol: ModelProtocol | null
   settings: SettingsState | null
   asideCollapsed: boolean
+  mobileDrawer: MobileDrawer
   viewMode: ViewMode
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
@@ -74,6 +76,8 @@ interface State {
   clearPendingAddProtocol(): void
   setSettings(s: SettingsState | null): void
   toggleAside(): void
+  setMobileDrawer(drawer: MobileDrawer): void
+  toggleMobileDrawer(drawer: Exclude<MobileDrawer, 'none'>): void
   setViewMode(mode: ViewMode): void
   toggleViewMode(): void
 }
@@ -103,6 +107,7 @@ export const useStore = create<State>()((set, get) => ({
   pendingAddProtocol: null,
   settings: null,
   asideCollapsed: false,
+  mobileDrawer: 'none',
   viewMode: loadViewMode(),
 
   setSettingsOpen(v) {
@@ -112,6 +117,7 @@ export const useStore = create<State>()((set, get) => ({
   openSettings(section, addProtocol) {
     set({
       settingsOpen: true,
+      mobileDrawer: 'none',
       ...(section ? { settingsSection: section } : {}),
       pendingAddProtocol: addProtocol ?? null,
     })
@@ -127,6 +133,14 @@ export const useStore = create<State>()((set, get) => ({
 
   toggleAside() {
     set({ asideCollapsed: !get().asideCollapsed })
+  },
+
+  setMobileDrawer(drawer) {
+    set({ mobileDrawer: drawer })
+  },
+
+  toggleMobileDrawer(drawer) {
+    set({ mobileDrawer: get().mobileDrawer === drawer ? 'none' : drawer })
   },
 
   setViewMode(mode) {
@@ -262,7 +276,7 @@ export const useStore = create<State>()((set, get) => ({
   },
 
   setActive(id) {
-    set({ activeSessionId: id })
+    set({ activeSessionId: id, mobileDrawer: 'none' })
   },
 
   dismissToast(id) {

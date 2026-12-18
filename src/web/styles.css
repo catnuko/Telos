@@ -1673,6 +1673,54 @@ textarea:focus {
   }
 }
 
+.mobile-nav-btn,
+.mobile-close-btn {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--raise);
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.mobile-nav-btn:hover,
+.mobile-close-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.main-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.main-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.main-title h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(5, 8, 12, 0.58);
+  backdrop-filter: blur(2px);
+  animation: modalFade 0.14s ease-out both;
+}
+
 @media (max-width: 1080px) {
   .app {
     grid-template-columns: minmax(0, 1fr) 320px;
@@ -1680,8 +1728,23 @@ textarea:focus {
   .app.is-aside-collapsed {
     grid-template-columns: minmax(0, 1fr) 44px;
   }
+  .mobile-nav-left {
+    display: inline-flex;
+  }
   .sidebar {
     display: none;
+  }
+  .app.mobile-drawer-sidebar .sidebar {
+    display: flex;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(300px, 84vw);
+    z-index: 45;
+    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.55);
+  }
+  .app.mobile-drawer-sidebar .mobile-close-btn {
+    display: inline-flex;
+    padding: 5px;
   }
   .main {
     grid-column: 1;
@@ -1699,16 +1762,53 @@ textarea:focus {
   .app.is-aside-collapsed {
     grid-template-columns: minmax(0, 1fr);
   }
+  .mobile-nav-right {
+    display: inline-flex;
+  }
   .aside {
     display: none;
   }
-  .stream,
-  .composer-wrap,
+  .app.mobile-drawer-aside .aside {
+    display: flex;
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(360px, 90vw);
+    z-index: 45;
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55);
+  }
   .main-head {
-    padding-left: 14px;
-    padding-right: 14px;
+    gap: 10px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .stream,
+  .composer-wrap {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .statusbar {
+    gap: 8px;
+    padding: 0 10px;
+    overflow-x: auto;
+  }
+  .examples {
+    grid-template-columns: 1fr;
+  }
+  .empty {
+    padding-top: 18px;
+  }
+  .empty h2 {
+    font-size: 20px;
+  }
+  .onboarding-card {
+    padding: 14px 15px;
+  }
+  .composer textarea {
+    min-height: 54px;
   }
 }
+
+
 
 /* ── 运行配置弹窗 ─────────────────────────────────────── */
 
@@ -2804,6 +2904,67 @@ textarea:focus {
   .app {
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@media (max-width: 720px) {
+  .hide-mobile {
+    display: none;
+  }
+  .settings-mask {
+    padding: 0;
+  }
+  .settings {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    border: none;
+  }
+  .settings-head {
+    padding: 12px 14px;
+  }
+  .settings-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .settings-rail {
+    flex-direction: row;
+    gap: 6px;
+    padding: 8px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--line-soft);
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex: none;
+  }
+  .rail-item {
+    flex: none;
+    padding: 7px 12px;
+    white-space: nowrap;
+  }
+  .rail-hint {
+    display: none;
+  }
+  .rail-dot {
+    top: 8px;
+    right: 6px;
+  }
+  .settings-pane {
+    padding: 14px 14px 16px;
+  }
+  .preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .field-row {
+    grid-template-columns: 1fr;
+  }
+  .settings-foot {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 14px;
+  }
+  .about-grid {
+    grid-template-columns: 82px 1fr;
   }
 }
 
