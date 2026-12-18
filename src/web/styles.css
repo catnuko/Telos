@@ -2624,6 +2624,189 @@ textarea:focus {
 .skeleton-pill { width: 46px; height: 22px; display: inline-block; }
 .skeleton-card { height: 84px; width: 100%; border-radius: 9px; }
 
+/* ── Phase 2：大众化助手视图、新手引导卡、内联预算切换与移动端适配 ── */
+
+.dot-warn {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.daemon-card-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.daemon-card-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--raise);
+}
+
+.onboarding-card {
+  margin-top: 20px;
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid rgba(224, 164, 88, 0.34);
+  background: linear-gradient(180deg, rgba(224, 164, 88, 0.09) 0%, var(--panel) 100%);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.onboarding-head strong {
+  font-size: 15px;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.onboarding-desc {
+  margin: 0 !important;
+  font-size: 13px !important;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.onboarding-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.composer-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.budget-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--well);
+}
+
+.budget-pill {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.budget-pill:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.budget-pill.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.quick-templates {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.quick-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.mode-toggle {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.mode-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.mode-toggle.is-dev {
+  border-color: rgba(123, 155, 240, 0.45);
+  background: rgba(123, 155, 240, 0.1);
+  color: var(--run);
+}
+
+.approval-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.approval.is-budget {
+  border-color: rgba(123, 155, 240, 0.45);
+  background: rgba(123, 155, 240, 0.07);
+}
+
+.approval.is-budget .approval-badge {
+  background: rgba(123, 155, 240, 0.18);
+  color: var(--run);
+}
+
+.task-rationale {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.task-usage {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+@media (pointer: coarse) {
+  .composer textarea {
+    font-size: 16px;
+  }
+  .budget-pill,
+  .send-btn,
+  .btn-primary,
+  .btn-ghost {
+    min-height: 40px;
+  }
+  .hide-mobile {
+    display: none;
+  }
+}
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  .app {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

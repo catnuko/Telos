@@ -4,13 +4,22 @@ import { api } from '../api'
 import { resourceList, useStore } from '../store'
 import { IconLock, IconPlus, IconResource, IconX } from './Icons'
 
-const KIND_LABEL: Record<ResourceKind, string> = {
+const DEV_KIND_LABEL: Record<ResourceKind, string> = {
   model: '模型脑力',
   agent: '执行者',
   tool: '工具',
   skill: '技能',
   mcp: 'MCP 服务',
   device: '设备',
+}
+
+const ASSISTANT_KIND_LABEL: Record<ResourceKind, string> = {
+  model: '思考脑力',
+  agent: '执行助手',
+  tool: '内置工具',
+  skill: '已学会的流程',
+  mcp: '外部服务',
+  device: '我的设备',
 }
 
 const PROFILE_LABEL: Record<WorkerProfile, string> = {
@@ -22,7 +31,7 @@ const PROFILE_LABEL: Record<WorkerProfile, string> = {
 
 const COST_LABEL: Record<CostTier, string> = {
   free: '免费',
-  low: '低成本',
+  low: '省钱',
   medium: '均衡',
   high: '高算力',
 }
@@ -32,7 +41,11 @@ const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
 
 export function ResourcePanel() {
   const resources = useStore((s) => s.resources)
+  const viewMode = useStore((s) => s.viewMode)
   const [adding, setAdding] = useState(false)
+  const isDev = viewMode === 'developer'
+  const kindLabels = isDev ? DEV_KIND_LABEL : ASSISTANT_KIND_LABEL
+
   const all = useMemo(() => resourceList(resources), [resources])
   const online = all.filter((r) => r.online).length
 
@@ -50,7 +63,7 @@ export function ResourcePanel() {
     <div className="panel-body">
       <div className="panel-toolbar">
         <span className="toolbar-note">
-          <strong>{online}</strong> / {all.length} 在线
+          <strong>{online}</strong> / {all.length} {isDev ? '在线' : '项能力可用'}
         </span>
         <button className="mini" onClick={() => setAdding((v) => !v)}>
           {adding ? <IconX size={12} /> : <IconPlus size={12} />}
@@ -58,23 +71,23 @@ export function ResourcePanel() {
         </button>
       </div>
 
-      {adding && <ResourceForm onDone={() => setAdding(false)} />}
+      {adding && <ResourceForm onDone={() => setAdding(false)} kindLabels={kindLabels} />}
 
       <div className="card-list">
         {all.length === 0 && (
           <div className="panel-empty">
             <IconResource size={18} />
-            <p>没有资源。一切能力都抽象为资源，先添加一个吧。</p>
+            <p>还没有可用能力。添加模型或执行助手后，系统会自动为你调度。</p>
           </div>
         )}
         {groups.map(([kind, list]) => (
           <div key={kind} className="resource-group">
             <div className="group-label">
-              {KIND_LABEL[kind]}
+              {kindLabels[kind]}
               <span>{list.length}</span>
             </div>
             {list.map((r) => (
-              <ResourceCard key={r.id} resource={r} />
+              <ResourceCard key={r.id} resource={r} isDev={isDev} />
             ))}
           </div>
         ))}
@@ -83,7 +96,7 @@ export function ResourcePanel() {
   )
 }
 
-function ResourceCard({ resource }: { resource: Resource }) {
+function ResourceCard({ resource, isDev }: { resource: Resource; isDev: boolean }) {
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const notify = useStore((s) => s.notify)
@@ -97,7 +110,7 @@ function ResourceCard({ resource }: { resource: Resource }) {
         body: JSON.stringify({ online: !resource.online }),
       })
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : '更新资源状态失败')
+      notify('error', err instanceof Error ? err.message : '更新状态失败')
     } finally {
       setBusy(false)
     }
@@ -113,7 +126,7 @@ function ResourceCard({ resource }: { resource: Resource }) {
       await api(`/api/resources/${resource.id}`, { method: 'DELETE' })
       setConfirming(false)
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : '删除资源失败')
+      notify('error', err instanceof Error ? err.message : '删除失败')
     } finally {
       setBusy(false)
     }
@@ -127,11 +140,11 @@ function ResourceCard({ resource }: { resource: Resource }) {
         {resource.profile && <span className="profile-tag">{PROFILE_LABEL[resource.profile]}</span>}
         {resource.costTier && <span className="profile-tag">{COST_LABEL[resource.costTier]}</span>}
         {resource.needsApproval && (
-          <span className="lock" title="写操作需要人工批准">
+          <span className="lock" title="涉及改动前会先征求你的同意">
             <IconLock size={11} />
           </span>
         )}
-        <span className="res-id mono">{resource.id}</span>
+        {isDev && <span className="res-id mono">{resource.id}</span>}
       </div>
       <p className="res-desc">{resource.description}</p>
       {resource.tags.length > 0 && (
@@ -146,19 +159,19 @@ function ResourceCard({ resource }: { resource: Resource }) {
       <div className="res-foot">
         {resource.kind === 'model' ? (
           <button className="link-btn" onClick={() => openSettings('models')}>
-            在设置中管理
+            管理模型
           </button>
         ) : (
           <>
             <button className="link-btn" onClick={() => void toggle()} disabled={busy}>
-              {resource.online ? '停用' : '启用'}
+              {resource.online ? '暂停使用' : '重新启用'}
             </button>
             <button
               className={`link-btn danger${confirming ? ' is-confirming' : ''}`}
               onClick={() => void remove()}
               onBlur={() => setConfirming(false)}
               disabled={busy}
-              title={confirming ? '再点一次确认删除' : '删除资源'}
+              title={confirming ? '再点一次确认删除' : '删除'}
             >
               {confirming ? '确认删除' : '删除'}
             </button>
@@ -178,7 +191,13 @@ function ResourceCard({ resource }: { resource: Resource }) {
   )
 }
 
-function ResourceForm({ onDone }: { onDone: () => void }) {
+function ResourceForm({
+  onDone,
+  kindLabels,
+}: {
+  onDone: () => void
+  kindLabels: Record<ResourceKind, string>
+}) {
   const [kind, setKind] = useState<ResourceKind>('agent')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -215,14 +234,14 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
         <select value={kind} onChange={(e) => setKind(e.target.value as ResourceKind)}>
           {KINDS.map((k) => (
             <option key={k} value={k}>
-              {KIND_LABEL[k]}
+              {kindLabels[k]}
             </option>
           ))}
         </select>
       </div>
       <div className="form-row">
         <label>名称</label>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：极简脚本执行者" />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：文件整理助手" />
       </div>
       <div className="form-row">
         <label>能力</label>
@@ -230,7 +249,7 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           rows={2}
-          placeholder="一句话说明它能做什么，主控靠这段描述做资源分配"
+          placeholder="一句话说明它擅长做什么，助手会自动按需调用它"
         />
       </div>
       <div className="form-row">
@@ -239,7 +258,7 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
       </div>
       {kind === 'agent' && (
         <div className="form-row">
-          <label>工具画像</label>
+          <label>执行方式</label>
           <select value={profile} onChange={(e) => setProfile(e.target.value as WorkerProfile)}>
             {PROFILES.map((p) => (
               <option key={p} value={p}>
@@ -259,7 +278,7 @@ function ResourceForm({ onDone }: { onDone: () => void }) {
       )}
       {error && <div className="form-error">{error}</div>}
       <button className="submit" onClick={() => void submit()} disabled={!name.trim() || !description.trim()}>
-        注册资源
+        添加能力
       </button>
     </div>
   )

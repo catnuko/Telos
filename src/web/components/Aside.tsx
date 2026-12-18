@@ -13,6 +13,9 @@ export function Aside() {
   const resources = useStore((s) => s.resources)
   const collapsed = useStore((s) => s.asideCollapsed)
   const toggleAside = useStore((s) => s.toggleAside)
+  const viewMode = useStore((s) => s.viewMode)
+
+  const isDev = viewMode === 'developer'
 
   const openTasks = useMemo(
     () => Object.values(tasks).filter((t) => t.phase === 'running' || t.phase === 'blocked' || t.phase === 'pending').length,
@@ -26,12 +29,12 @@ export function Aside() {
           <>
             <button className={`aside-tab${tab === 'tasks' ? ' is-on' : ''}`} onClick={() => setTab('tasks')}>
               <IconTask size={14} />
-              任务库
+              {isDev ? '任务库' : '事务'}
               {openTasks > 0 && <em className="tab-badge">{openTasks}</em>}
             </button>
             <button className={`aside-tab${tab === 'resources' ? ' is-on' : ''}`} onClick={() => setTab('resources')}>
               <IconResource size={14} />
-              资源库
+              {isDev ? '资源库' : '能力'}
               <em className="tab-count">{Object.keys(resources).length}</em>
             </button>
             <button className={`aside-tab${tab === 'memory' ? ' is-on' : ''}`} onClick={() => setTab('memory')}>
@@ -51,7 +54,7 @@ export function Aside() {
       </div>
       {collapsed ? (
         <button className="collapsed-hint" onClick={toggleAside} title="展开侧栏">
-          {openTasks > 0 ? `任务 ${openTasks} · 展开` : '任务 / 资源 · 展开'}
+          {openTasks > 0 ? `${isDev ? '任务' : '事务'} ${openTasks} · 展开` : `${isDev ? '任务 / 资源' : '事务 / 能力'} · 展开`}
         </button>
       ) : tab === 'tasks' ? (
         <TaskPanel />

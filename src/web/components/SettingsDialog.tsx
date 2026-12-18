@@ -16,7 +16,7 @@ type Section = SettingsSection
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
   { id: 'models', label: '模型资源池', hint: 'OpenAI / Anthropic' },
   { id: 'workspace', label: '预算与审批', hint: '资源分配护栏' },
-  { id: 'about', label: '关于', hint: '版本与路径' },
+  { id: 'about', label: '关于与视图', hint: '模式与路径' },
 ]
 
 const PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
@@ -29,6 +29,48 @@ const TIER_OPTIONS: Array<{ value: ModelTier; label: string }> = [
   { value: 'fast', label: '快速 / 省钱' },
   { value: 'balanced', label: '均衡' },
   { value: 'strong', label: '强力 / 深度推理' },
+]
+
+const QUICK_TEMPLATES: Array<{
+  label: string
+  protocol: ModelProtocol
+  name: string
+  baseUrl: string
+  model: string
+  tier: ModelTier
+}> = [
+  {
+    label: 'OpenAI',
+    protocol: 'openai',
+    name: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    tier: 'balanced',
+  },
+  {
+    label: 'DeepSeek',
+    protocol: 'openai',
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    tier: 'fast',
+  },
+  {
+    label: '本地 Ollama',
+    protocol: 'openai',
+    name: '本地 Ollama',
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'qwen2.5:14b',
+    tier: 'fast',
+  },
+  {
+    label: 'Claude 官方',
+    protocol: 'anthropic',
+    name: 'Claude',
+    baseUrl: 'https://api.anthropic.com',
+    model: 'claude-sonnet-4-20250514',
+    tier: 'strong',
+  },
 ]
 
 interface DraftModel extends ModelEndpointInput {
@@ -63,35 +105,43 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const viewMode = useStore((s) => s.viewMode)
+  const setViewMode = useStore((s) => s.setViewMode)
 
-  const syncFromState = (next: SettingsState) => {
+  const syncFromState = (next: SettingsState, autoAdd?: ModelProtocol | null) => {
     setState(next)
     useStore.getState().setSettings(next)
-    setModels(
-      next.models.map((m) => ({
-        keyId: m.id,
-        id: m.id,
-        name: m.name,
-        protocol: m.protocol,
-        baseUrl: m.baseUrl,
-        apiKey: '',
-        model: m.model,
-        tier: m.tier,
-        enabled: m.enabled,
-        hasSavedKey: m.hasApiKey,
-        apiKeyMask: m.apiKeyMask,
-      })),
-    )
+    const mapped: DraftModel[] = next.models.map((m) => ({
+      keyId: m.id,
+      id: m.id,
+      name: m.name,
+      protocol: m.protocol,
+      baseUrl: m.baseUrl,
+      apiKey: '',
+      model: m.model,
+      tier: m.tier,
+      enabled: m.enabled,
+      hasSavedKey: m.hasApiKey,
+      apiKeyMask: m.apiKeyMask,
+    }))
+    if (autoAdd) {
+      mapped.push(emptyDraft(autoAdd))
+      setDirty(true)
+    } else {
+      setDirty(false)
+    }
+    setModels(mapped)
     setDefaultModelId(next.defaultModelId)
     setBudgetPreset(next.budgetPreset)
     setApproval(next.approval)
     setMaxSteps(next.maxSteps)
-    setDirty(false)
   }
 
   useEffect(() => {
+    const pending = useStore.getState().pendingAddProtocol
+    if (pending) useStore.getState().clearPendingAddProtocol()
     void api<SettingsState>('/api/settings')
-      .then(syncFromState)
+      .then((next) => syncFromState(next, pending))
       .catch((err) => setNote(err instanceof Error ? err.message : String(err)))
   }, [])
 
@@ -112,6 +162,23 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     const created = emptyDraft(protocol)
     setModels((prev) => [...prev, created])
     if (!defaultModelId) setDefaultModelId(created.id ?? null)
+    setDirty(true)
+  }
+
+  const applyTemplate = (tpl: (typeof QUICK_TEMPLATES)[number]) => {
+    const created: DraftModel = {
+      keyId: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: tpl.name,
+      protocol: tpl.protocol,
+      baseUrl: tpl.baseUrl,
+      apiKey: '',
+      model: tpl.model,
+      tier: tpl.tier,
+      enabled: true,
+      hasSavedKey: false,
+      apiKeyMask: '',
+    }
+    setModels((prev) => [...prev, created])
     setDirty(true)
   }
 
@@ -171,7 +238,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           maxSteps,
         }),
       })
-      syncFromState(next)
+      syncFromState(next, null)
       const meta = useStore.getState().meta
       const primary = next.models.find((m) => m.id === next.defaultModelId) ?? next.models.find((m) => m.enabled)
       if (meta) {
@@ -201,7 +268,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <div className="settings-title">
             <h2>设置</h2>
             <span className={`badge ${state?.ready ? 'badge-ok' : 'badge-warn'}`}>
-              {state?.ready ? '已就绪' : '未就绪'}
+              {state?.ready ? '已就绪' : '待连接模型'}
             </span>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="关闭">
@@ -233,15 +300,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               <>
                 <p className="pane-lead">
                   支持同时添加多条 OpenAI 兼容与 Anthropic 兼容接口，并标注速度与成本档位。
-                  主控会把它们纳入统一资源池，按任务复杂度动态分配。
+                  你可以放一个便宜快模型处理日常琐事，再放一个强模型处理难题，由助手自动调度。
                 </p>
 
-                <div className="card-actions" style={{ marginBottom: 12 }}>
-                  <button className="btn-primary" onClick={() => addModel('openai')} disabled={busy !== null}>
-                    <IconPlus size={13} /> 添加 OpenAI 兼容
+                <div className="quick-templates">
+                  <span className="quick-label">快捷添加：</span>
+                  {QUICK_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.label}
+                      className="chip"
+                      onClick={() => applyTemplate(tpl)}
+                      disabled={busy !== null}
+                    >
+                      + {tpl.label}
+                    </button>
+                  ))}
+                  <button className="chip" onClick={() => addModel('openai')} disabled={busy !== null}>
+                    <IconPlus size={11} /> 自定义 OpenAI
                   </button>
-                  <button className="btn-ghost" onClick={() => addModel('anthropic')} disabled={busy !== null}>
-                    <IconPlus size={13} /> 添加 Anthropic 兼容
+                  <button className="chip" onClick={() => addModel('anthropic')} disabled={busy !== null}>
+                    <IconPlus size={11} /> 自定义 Anthropic
                   </button>
                 </div>
 
@@ -249,11 +327,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <div className="card">
                     <div className="card-head">
                       <span className="card-title">
-                        <IconTerminal size={14} /> 尚未配置模型资源
+                        <IconTerminal size={14} /> 尚未连接模型
                       </span>
                     </div>
                     <p className="pane-lead muted" style={{ margin: '8px 0 0' }}>
-                      点击上方按钮添加任意 OpenAI 兼容（如 OpenAI / DeepSeek / OpenRouter / 本地 Ollama）或 Anthropic 兼容接口即可开工。
+                      点击上方任意快捷模板（如 OpenAI、DeepSeek、本地 Ollama 或 Claude），填好 API Key 并保存即可开始使用。
                     </p>
                   </div>
                 )}
@@ -394,7 +472,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {state && section === 'workspace' && (
               <>
                 <p className="pane-lead">
-                  决定主控自主分配资源时的默认护栏，以及高风险操作前是否需要你确认。
+                  控制助手自主分配资源时的默认上限，以及涉及改文件、跑命令或升级算力时是否先问你。
                 </p>
 
                 <fieldset className="fieldset">
@@ -450,7 +528,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </label>
 
                 <label className="field">
-                  <span>工作区</span>
+                  <span>工作区目录</span>
                   <input className="mono" value={state.workspace} readOnly />
                   <em>所有文件与终端命令默认限定在此目录内执行。</em>
                 </label>
@@ -459,6 +537,25 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
             {state && section === 'about' && (
               <>
+                <fieldset className="fieldset">
+                  <legend>界面模式</legend>
+                  <div className="segmented">
+                    <button
+                      className={`seg ${viewMode === 'assistant' ? 'seg-on' : ''}`}
+                      onClick={() => setViewMode('assistant')}
+                    >
+                      助手视图（推荐）
+                    </button>
+                    <button
+                      className={`seg ${viewMode === 'developer' ? 'seg-on' : ''}`}
+                      onClick={() => setViewMode('developer')}
+                    >
+                      开发者视图
+                    </button>
+                  </div>
+                  <em>助手视图隐藏底层 ID 与技术黑话，适合日常使用；开发者视图展示完整会话/任务/资源 ID 与耗时。</em>
+                </fieldset>
+
                 <div className="about-grid">
                   <span>版本</span>
                   <span className="mono">{state.version}</span>
@@ -466,14 +563,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <span className="mono">{state.home}</span>
                   <span>工作区</span>
                   <span className="mono">{state.workspace}</span>
-                  <span>模型资源数</span>
+                  <span>模型资源</span>
                   <span className="mono">
                     {state.models.filter((m) => m.enabled).length} / {state.models.length} 启用
                   </span>
                 </div>
                 <p className="pane-lead">
-                  Telos 是一个可自部署的个人 AI 助手底座：一个本地守护进程持有任务账本与统一资源池，
-                  支持 OpenAI 兼容与 Anthropic 兼容接口，由模型按任务复杂度动态分配资源。
+                  Telos 是可自部署的个人 AI 助手：所有数据留在你自己的电脑上，将模型、命令、技能与设备统一抽象为资源，由模型按任务复杂度动态分配。
                 </p>
                 <div className="pane-actions">
                   <a className="link" href="https://github.com/catnuko/Telos" target="_blank" rel="noreferrer">

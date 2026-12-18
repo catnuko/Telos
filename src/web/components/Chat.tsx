@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   Approval,
+  BudgetPreset,
   Message,
+  ModelProtocol,
   Run,
+  SettingsState,
   Task,
   ToolCallRecord,
 } from '../../shared/protocol'
@@ -12,26 +15,30 @@ import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconSend, IconSpark, I
 import { Markdown } from './Markdown'
 
 const TOOL_LABELS: Record<string, string> = {
-  skill_read: '读技能',
-  task_create: '建任务',
-  task_update: '更新任务',
-  task_list: '读任务库',
-  resource_list: '查资源',
-  delegate_task: '派发执行',
-  fs_list: '列目录',
-  fs_read: '读文件',
-  fs_write: '写文件',
-  shell_exec: '执行命令',
-  web_fetch: '抓网页',
-  // 执行内核通过 ACP 上报的工具，按 ACP kind 归一
-  read: '读文件',
-  write: '写文件',
-  edit: '改文件',
-  execute: '执行命令',
-  search: '搜索',
-  fetch: '抓取',
-  think: '思考',
-  tool: '执行内核工具',
+  skill_read: '查看已学流程',
+  task_create: '记录新事务',
+  task_update: '更新事务状态',
+  task_list: '查看当前事务',
+  resource_list: '盘点可用能力',
+  delegate_task: '分配资源并执行',
+  bash: '运行本机命令',
+  shell_exec: '运行本机命令',
+  fs_list: '浏览文件夹',
+  fs_read: '读取文件',
+  fs_write: '写入文件',
+  web_fetch: '浏览网页',
+}
+
+const BUDGET_PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
+  { value: 'saver', label: '省钱', hint: '优先快速低成本模型，最多 6 步' },
+  { value: 'balanced', label: '均衡', hint: '日常推荐，均衡模型，最多 12 步' },
+  { value: 'max', label: '全力', hint: '允许直接调用强力模型，最多 24 步' },
+]
+
+const TIER_TEXT: Record<string, string> = {
+  fast: '快速档',
+  balanced: '均衡档',
+  strong: '强力档',
 }
 
 type Row =
@@ -48,24 +55,24 @@ export function ChatPanel() {
   const runs = useStore((s) => s.runs)
   const connected = useStore((s) => s.connected)
   const settings = useStore((s) => s.settings)
+  const meta = useStore((s) => s.meta)
+  const viewMode = useStore((s) => s.viewMode)
   const openSettings = useStore((s) => s.openSettings)
+  const notify = useStore((s) => s.notify)
+
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
+  const [switchingBudget, setSwitchingBudget] = useState(false)
   const [showJump, setShowJump] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const stickBottom = useRef(true)
 
+  const isDev = viewMode === 'developer'
   const session = sessions.find((s) => s.id === sessionId) ?? null
-
-  const setup = (() => {
-    if (!settings || settings.ready) return null
-    return {
-      text: '还没有配置可用的模型资源。添加一个 OpenAI 兼容或 Anthropic 兼容接口即可开工。',
-      section: 'models' as const,
-    }
-  })()
+  const currentPreset: BudgetPreset = settings?.budgetPreset ?? meta?.budgetPreset ?? 'balanced'
+  const needsSetup = Boolean(settings && !settings.ready)
 
   const activeRun = useMemo(() => {
     const list = Object.values(runs).filter(
@@ -117,7 +124,6 @@ export function ChatPanel() {
     el.scrollTo({ top: el.scrollHeight, behavior: rows.length > 1 && tailLength === 0 ? 'smooth' : 'auto' })
   }, [rows.length, tailLength, showThinking, sessionId])
 
-  // 自动增高输入框（68px ~ 220px），兼顾单行利落与多行舒适编辑
   useEffect(() => {
     const el = inputRef.current
     if (!el) return
@@ -138,9 +144,35 @@ export function ChatPanel() {
     window.requestAnimationFrame(() => inputRef.current?.focus())
   }
 
+  async function switchBudget(preset: BudgetPreset) {
+    if (switchingBudget || preset === currentPreset) return
+    setSwitchingBudget(true)
+    try {
+      const next = await api<SettingsState>('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ budgetPreset: preset }),
+      })
+      useStore.getState().setSettings(next)
+      const currentMeta = useStore.getState().meta
+      if (currentMeta) {
+        useStore.setState({ meta: { ...currentMeta, budgetPreset: next.budgetPreset } })
+      }
+      const label = BUDGET_PRESETS.find((p) => p.value === preset)?.label ?? preset
+      notify('info', `已切换为「${label}」资源档位`)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : '切换档位失败')
+    } finally {
+      setSwitchingBudget(false)
+    }
+  }
+
   async function send() {
     const text = draft.trim()
     if (!text || !sessionId || sending || activeRun || !connected) return
+    if (needsSetup) {
+      openSettings('models')
+      return
+    }
     setSending(true)
     setError('')
     try {
@@ -164,17 +196,21 @@ export function ChatPanel() {
     <main className="main">
       <header className="main-head">
         <div className="main-title">
-          <h1>{session?.title ?? '未选择会话'}</h1>
+          <h1>{session?.title ?? '新对话'}</h1>
           <div className="main-sub">
             {activeRun ? (
               <span className="run-chip is-live">
-                <span className="pulse" /> {activeRun.title} · 第 {activeRun.stepCount || 1} 步
+                <span className="pulse" /> {isDev ? activeRun.title : '助手正在处理'} · 第 {activeRun.stepCount || 1} 步
               </span>
             ) : (
-              <span className="run-chip">空闲</span>
+              <span className="run-chip">{needsSetup ? '等待连接模型' : '随时待命'}</span>
             )}
-            <span className="sep">/</span>
-            <span className="mono">{sessionId ?? '—'}</span>
+            {isDev && (
+              <>
+                <span className="sep">/</span>
+                <span className="mono">{sessionId ?? '—'}</span>
+              </>
+            )}
           </div>
         </div>
         {activeRun && (
@@ -194,21 +230,27 @@ export function ChatPanel() {
           setShowJump(gap > 180)
         }}
       >
-        {rows.length === 0 && <EmptyState onPick={pickExample} />}
+        {rows.length === 0 && (
+          <EmptyState
+            needsSetup={needsSetup}
+            onPick={pickExample}
+            onConnect={(proto) => openSettings('models', proto)}
+          />
+        )}
         {rows.map((row) => {
           if (row.kind === 'message') {
             const streaming = Boolean(
               activeRun && row.message.role === 'assistant' && row.message.runId === activeRun.id && row === rows[rows.length - 1],
             )
-            return <MessageRow key={row.key} message={row.message} streaming={streaming} />
+            return <MessageRow key={row.key} message={row.message} streaming={streaming} isDev={isDev} />
           }
-          if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} />
+          if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} isDev={isDev} />
           return <ApprovalRow key={row.key} approval={row.approval} />
         })}
         {showThinking && (
           <div className="thinking-row" aria-live="polite">
             <span className="agent-mark">◈</span>
-            <span>主控正在调度</span>
+            <span>{isDev ? '主控正在调度' : '助手正在规划资源'}</span>
             <span className="thinking-dots" aria-hidden="true">
               <i />
               <i />
@@ -229,13 +271,13 @@ export function ChatPanel() {
         {!connected && (
           <div className="offline-banner" role="status">
             <span className="dot dot-off" />
-            <span>与守护进程断开连接，正在自动重连…</span>
+            <span>{isDev ? '与守护进程断开连接，正在自动重连…' : '本地服务暂时断开，正在自动重连…'}</span>
           </div>
         )}
-        {setup && (
-          <button className="setup-banner" onClick={() => openSettings(setup.section)}>
-            <span>{setup.text}</span>
-            <span className="setup-go">去设置 →</span>
+        {needsSetup && rows.length > 0 && (
+          <button className="setup-banner" onClick={() => openSettings('models')}>
+            <span>还没有连接可用的模型。添加一个 OpenAI 或 Anthropic 兼容接口即可继续。</span>
+            <span className="setup-go">去连接 →</span>
           </button>
         )}
         {error && <div className="composer-error">{error}</div>}
@@ -252,15 +294,32 @@ export function ChatPanel() {
             }}
             placeholder={
               !connected
-                ? '等待重新连接守护进程…'
-                : activeRun
-                  ? '执行中…可以停止，或等这一轮结束'
-                  : '说清楚你要做什么。主控会建任务、选执行者，然后派下去。'
+                ? '等待重新连接本地服务…'
+                : needsSetup
+                  ? '先点击上方连接一个模型接口，然后在这里交代任务…'
+                  : activeRun
+                    ? '助手正在处理中…可随时点右上角停止'
+                    : '直接告诉我你想办什么事——简单问题秒回，复杂任务会自动分配模型与工具去跑。'
             }
             rows={2}
           />
           <div className="composer-foot">
-            <span className="hint">Enter 发送 · Shift+Enter 换行 · ⌘, 设置</span>
+            <div className="composer-left">
+              <div className="budget-pills" role="group" aria-label="资源预算档位">
+                {BUDGET_PRESETS.map((p) => (
+                  <button
+                    key={p.value}
+                    className={`budget-pill${currentPreset === p.value ? ' is-on' : ''}`}
+                    onClick={() => void switchBudget(p.value)}
+                    disabled={switchingBudget || !connected}
+                    title={p.hint}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <span className="hint hide-mobile">Enter 发送 · ⌘, 设置</span>
+            </div>
             <button
               className="send-btn"
               onClick={() => void send()}
@@ -276,33 +335,62 @@ export function ChatPanel() {
   )
 }
 
-function EmptyState({ onPick }: { onPick: (text: string) => void }) {
+function EmptyState({
+  needsSetup,
+  onPick,
+  onConnect,
+}: {
+  needsSetup: boolean
+  onPick: (text: string) => void
+  onConnect: (protocol: ModelProtocol) => void
+}) {
   const examples = [
-    '看一下工作区里都有什么，整理成一份文件清单',
-    '把 README 里的安装步骤改写成给新同事看的三步说明',
-    '你好',
+    '帮我整理工作区里的文件，按类型列一份清晰清单',
+    '用脚本统计当前目录里最近改动过的文件，并总结重点',
+    '把工作区里的说明文档改写成三步上手指南',
   ]
   return (
     <div className="empty">
       <div className="empty-mark">
         <IconSpark size={22} />
       </div>
-      <h2>一个入口，任务化调度</h2>
+      <h2>告诉我你想办什么事</h2>
       <p>
-        你只在这里说话。主控负责分类、建任务、挑执行者；执行者拿到独立上下文去干活，回报结果，任务库同步更新。
+        所有数据留在你自己电脑上。日常问答直接秒回；复杂事务会自动拆解，按难度分配合适的模型与工具去执行，敏感操作前会先征求你的同意。
       </p>
-      <div className="examples">
-        {examples.map((e) => (
-          <button key={e} className="example" onClick={() => onPick(e)}>
-            {e}
-          </button>
-        ))}
-      </div>
+
+      {needsSetup ? (
+        <div className="onboarding-card">
+          <div className="onboarding-head">
+            <span className="badge badge-warn">首次使用 · 仅需 1 步</span>
+            <strong>先给助手接上大脑</strong>
+          </div>
+          <p className="onboarding-desc">
+            支持任意 OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）与 Anthropic 兼容接口。可以同时放多个不同档位模型，由助手按任务自动调度。
+          </p>
+          <div className="onboarding-actions">
+            <button className="btn-primary" onClick={() => onConnect('openai')}>
+              + 连接 OpenAI 兼容接口
+            </button>
+            <button className="btn-ghost" onClick={() => onConnect('anthropic')}>
+              + 连接 Anthropic 兼容接口
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="examples">
+          {examples.map((e) => (
+            <button key={e} className="example" onClick={() => onPick(e)}>
+              {e}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
 
-function MessageRow({ message, streaming }: { message: Message; streaming: boolean }) {
+function MessageRow({ message, streaming, isDev }: { message: Message; streaming: boolean; isDev: boolean }) {
   const [copied, setCopied] = useState(false)
   const isUser = message.role === 'user'
   const isWorker = message.agent === 'worker'
@@ -325,7 +413,7 @@ function MessageRow({ message, streaming }: { message: Message; streaming: boole
         ) : (
           <>
             <span className="agent-mark">◈</span>
-            <span>{isWorker ? '执行者' : '主控'}</span>
+            <span>{isWorker ? (isDev ? '执行者' : '执行回报') : isDev ? '主控' : 'Telos 助手'}</span>
           </>
         )}
         <span className="msg-time">{clock(message.createdAt)}</span>
@@ -346,7 +434,7 @@ function MessageRow({ message, streaming }: { message: Message; streaming: boole
   )
 }
 
-function ToolRow({ tool }: { tool: ToolCallRecord }) {
+function ToolRow({ tool, isDev }: { tool: ToolCallRecord; isDev: boolean }) {
   const [open, setOpen] = useState(false)
   const [task, setTask] = useState<Task | null>(null)
   const tasks = useStore((s) => s.tasks)
@@ -357,32 +445,43 @@ function ToolRow({ tool }: { tool: ToolCallRecord }) {
     setTask(tasks[id] ?? null)
   }, [tool, tasks])
 
-  const args = tool.args as Record<string, unknown>
-  const summary =
-    (typeof args.objective === 'string' && args.objective) ||
-    (typeof args.title === 'string' && args.title) ||
-    (typeof args.command === 'string' && args.command) ||
-    (typeof args.path === 'string' && args.path) ||
-    (typeof args.url === 'string' && args.url) ||
-    (typeof args.id === 'string' && args.id) ||
-    ''
+  const args = (tool.args ?? {}) as Record<string, unknown>
+  const summary = (() => {
+    if (tool.name === 'delegate_task') {
+      const parts: string[] = []
+      if (typeof args.modelTier === 'string') parts.push(TIER_TEXT[args.modelTier] ?? args.modelTier)
+      if (typeof args.maxSteps === 'number') parts.push(`上限 ${args.maxSteps} 步`)
+      if (typeof args.rationale === 'string' && args.rationale) parts.push(args.rationale)
+      else if (typeof args.objective === 'string') parts.push(args.objective)
+      return parts.join(' · ')
+    }
+    return (
+      (typeof args.objective === 'string' && args.objective) ||
+      (typeof args.title === 'string' && args.title) ||
+      (typeof args.command === 'string' && args.command) ||
+      (typeof args.path === 'string' && args.path) ||
+      (typeof args.url === 'string' && args.url) ||
+      (typeof args.id === 'string' && args.id) ||
+      ''
+    )
+  })()
 
   return (
     <div className={`tool tool-${tool.status}`}>
       <button className="tool-head" onClick={() => setOpen((v) => !v)}>
         <span className={`tool-dot tool-dot-${tool.status}`} />
         <span className="tool-name">{TOOL_LABELS[tool.name] ?? tool.name}</span>
-        <span className="tool-code mono">{tool.name}</span>
-        {summary && <span className="tool-summary">{String(summary).slice(0, 90)}</span>}
+        {isDev && <span className="tool-code mono">{tool.name}</span>}
+        {summary && <span className="tool-summary">{String(summary).slice(0, 96)}</span>}
         <span className="tool-tail">
-          {tool.durationMs != null && <span className="mono">{tool.durationMs}ms</span>}
+          {isDev && tool.durationMs != null && <span className="mono">{tool.durationMs}ms</span>}
           <IconChevron size={12} className={open ? 'rot' : ''} />
         </span>
       </button>
       {open && (
         <div className="tool-detail">
           <div className="tool-block">
-            <span className="tool-label">入参</span>
+            <span className="tool-label">参数</span>
             <pre>{JSON.stringify(tool.args, null, 2)}</pre>
           </div>
           {(tool.result || tool.error) && (
@@ -391,7 +490,7 @@ function ToolRow({ tool }: { tool: ToolCallRecord }) {
               <pre>{tool.error ?? tool.result}</pre>
             </div>
           )}
-          {task && (
+          {task && isDev && (
             <div className="tool-block">
               <span className="tool-label">关联任务</span>
               <span className="mono">
@@ -421,19 +520,57 @@ function ApprovalRow({ approval }: { approval: Approval }) {
     }
   }
 
+  const meta = (() => {
+    if (approval.tool === 'resource_allocation') {
+      return {
+        kind: 'is-budget',
+        badge: '资源升级确认',
+        hint: '任务较复杂，助手申请超出当前预算档位的算力或步数：',
+        approveLabel: '同意升级',
+        denyLabel: '按原档位继续',
+      }
+    }
+    if (approval.tool === 'bash' || approval.tool === 'shell_exec') {
+      return {
+        kind: '',
+        badge: '运行本机命令',
+        hint: '助手准备在你的工作区内运行以下命令，请确认安全后再放行：',
+        approveLabel: '允许运行',
+        denyLabel: '拒绝',
+      }
+    }
+    if (approval.tool === 'fs_write') {
+      return {
+        kind: '',
+        badge: '修改工作区文件',
+        hint: '助手准备写入或覆盖以下文件：',
+        approveLabel: '允许写入',
+        denyLabel: '拒绝',
+      }
+    }
+    return {
+      kind: '',
+      badge: '需要你的批准',
+      hint: '',
+      approveLabel: '同意',
+      denyLabel: '拒绝',
+    }
+  })()
+
   return (
-    <div className="approval">
+    <div className={`approval ${meta.kind}`}>
       <div className="approval-head">
-        <span className="approval-badge">需要你的批准</span>
+        <span className="approval-badge">{meta.badge}</span>
         <span className="approval-title">{approval.title}</span>
       </div>
+      {meta.hint && <p className="approval-hint">{meta.hint}</p>}
       <pre className="approval-detail">{approval.detail}</pre>
       <div className="approval-actions">
         <button className="approve" disabled={busy} onClick={() => void decide('approved')}>
-          <IconCheck size={13} /> 批准
+          <IconCheck size={13} /> {meta.approveLabel}
         </button>
         <button className="deny" disabled={busy} onClick={() => void decide('denied')}>
-          <IconX size={13} /> 拒绝
+          <IconX size={13} /> {meta.denyLabel}
         </button>
       </div>
     </div>

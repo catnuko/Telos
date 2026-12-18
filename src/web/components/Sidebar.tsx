@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Session } from '../../shared/protocol'
+import type { BudgetPreset, Session } from '../../shared/protocol'
 import { api, timeAgo } from '../api'
 import { useStore } from '../store'
 import { applyTheme, getTheme, type Theme } from '../theme'
 import { IconDeer, IconMoon, IconPlus, IconSun, IconTrash } from './Icons'
+
+const PRESET_LABEL: Record<BudgetPreset, string> = {
+  saver: '省钱档',
+  balanced: '均衡档',
+  max: '全力档',
+}
 
 export function Sidebar() {
   const sessions = useStore((s) => s.sessions)
@@ -11,14 +17,20 @@ export function Sidebar() {
   const setActive = useStore((s) => s.setActive)
   const connected = useStore((s) => s.connected)
   const meta = useStore((s) => s.meta)
+  const settings = useStore((s) => s.settings)
+  const viewMode = useStore((s) => s.viewMode)
+  const openSettings = useStore((s) => s.openSettings)
   const notify = useStore((s) => s.notify)
+
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState<string | null>(null)
   const confirmRef = useRef<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>(() => getTheme())
 
-  // 确认态靠两条退出路径兜住：点到别处、按 Esc。删除按钮自己的 mousedown 不算“别处”
+  const isDev = viewMode === 'developer'
+  const enabledModels = settings ? settings.models.filter((m) => m.enabled).length : 0
+
   useEffect(() => {
     if (!confirming) return
     function clear() {
@@ -48,7 +60,7 @@ export function Sidebar() {
       const session = await api<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({}) })
       setActive(session.id)
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : '创建会话失败')
+      notify('error', err instanceof Error ? err.message : '创建对话失败')
     } finally {
       setBusy(false)
     }
@@ -73,6 +85,14 @@ export function Sidebar() {
     }
   }
 
+  const cardSubtitle = (() => {
+    if (!meta) return '连接中…'
+    if (isDev) return `${meta.provider} · ${meta.model}`
+    if (!meta.ready) return '待连接模型 · 点击去设置'
+    const preset = PRESET_LABEL[meta.budgetPreset ?? 'balanced']
+    return enabledModels > 0 ? `${preset} · ${enabledModels} 个模型在线` : `${preset} · ${meta.model}`
+  })()
+
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -81,7 +101,7 @@ export function Sidebar() {
         </span>
         <span className="brand-text">
           <strong>Telos</strong>
-          <em>agent harness</em>
+          <em>{isDev ? 'agent harness' : '个人 AI 助手'}</em>
         </span>
         <button
           className="theme-toggle"
@@ -95,16 +115,16 @@ export function Sidebar() {
 
       <button className="new-session" onClick={createSession} disabled={busy}>
         <IconPlus size={15} />
-        新建会话
+        {isDev ? '新建会话' : '开启新对话'}
       </button>
 
       <div className="side-label">
-        <span>会话</span>
+        <span>{isDev ? '会话' : '最近对话'}</span>
         <span className="side-count">{sessions.length}</span>
       </div>
 
       <div className="session-list">
-        {sessions.length === 0 && <p className="side-empty">还没有会话。新建一个，说清楚你要做什么。</p>}
+        {sessions.length === 0 && <p className="side-empty">还没有对话。点上方按钮开始交代第一件事。</p>}
         {sessions.map((s) => (
           <div
             key={s.id}
@@ -124,11 +144,10 @@ export function Sidebar() {
             <button
               className={`session-del${confirming === s.id ? ' is-confirming' : ''}`}
               disabled={removing === s.id}
-              title={confirming === s.id ? '再点一次确认删除' : '删除会话'}
-              aria-label={confirming === s.id ? '再点一次确认删除' : '删除会话'}
+              title={confirming === s.id ? '再点一次确认删除' : '删除对话'}
+              aria-label={confirming === s.id ? '再点一次确认删除' : '删除对话'}
               onClick={(e) => {
                 e.stopPropagation()
-                // 用 ref 判一次，避免快速连点两下时读到同一次渲染的旧 state
                 if (confirmRef.current === s.id) {
                   confirmRef.current = null
                   setConfirming(null)
@@ -145,13 +164,13 @@ export function Sidebar() {
         ))}
       </div>
 
-      <div className="daemon-card">
-        <span className={`dot ${connected ? 'dot-on' : 'dot-off'}`} />
+      <button className="daemon-card daemon-card-btn" onClick={() => openSettings('models')} title="打开模型与预算设置">
+        <span className={`dot ${connected ? (meta?.ready ? 'dot-on' : 'dot-warn') : 'dot-off'}`} />
         <div className="daemon-meta">
-          <strong>{connected ? 'daemon 在线' : 'daemon 断开'}</strong>
-          <span>{meta ? `${meta.provider} · ${meta.model}` : '连接中…'}</span>
+          <strong>{connected ? (isDev ? 'daemon 在线' : meta?.ready ? '助手在线' : '待连接模型') : '服务已断开'}</strong>
+          <span>{cardSubtitle}</span>
         </div>
-      </div>
+      </button>
     </aside>
   )
 }

@@ -4,6 +4,7 @@ import type {
   DaemonMeta,
   HarnessEvent,
   Message,
+  ModelProtocol,
   Resource,
   Run,
   Session,
@@ -14,12 +15,31 @@ import type {
 } from '../shared/protocol'
 
 export type SettingsSection = 'models' | 'workspace' | 'about'
+export type ViewMode = 'assistant' | 'developer'
 
 export interface Toast {
   id: string
   level: 'info' | 'warn' | 'error'
   text: string
   at: number
+}
+
+function loadViewMode(): ViewMode {
+  try {
+    const saved = localStorage.getItem('telos-view-mode')
+    if (saved === 'developer' || saved === 'assistant') return saved
+  } catch {
+    // 忽略受限存储环境
+  }
+  return 'assistant'
+}
+
+function persistViewMode(mode: ViewMode): void {
+  try {
+    localStorage.setItem('telos-view-mode', mode)
+  } catch {
+    // 忽略受限存储环境
+  }
 }
 
 interface State {
@@ -37,8 +57,10 @@ interface State {
   toasts: Toast[]
   settingsOpen: boolean
   settingsSection: SettingsSection
+  pendingAddProtocol: ModelProtocol | null
   settings: SettingsState | null
   asideCollapsed: boolean
+  viewMode: ViewMode
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
   setConnected(v: boolean): void
@@ -46,9 +68,12 @@ interface State {
   dismissToast(id: string): void
   notify(level: Toast['level'], text: string): void
   setSettingsOpen(v: boolean): void
-  openSettings(section?: SettingsSection): void
+  openSettings(section?: SettingsSection, addProtocol?: ModelProtocol): void
+  clearPendingAddProtocol(): void
   setSettings(s: SettingsState | null): void
   toggleAside(): void
+  setViewMode(mode: ViewMode): void
+  toggleViewMode(): void
 }
 
 function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
@@ -72,15 +97,25 @@ export const useStore = create<State>()((set, get) => ({
   toasts: [],
   settingsOpen: false,
   settingsSection: 'models',
+  pendingAddProtocol: null,
   settings: null,
   asideCollapsed: false,
+  viewMode: loadViewMode(),
 
   setSettingsOpen(v) {
-    set({ settingsOpen: v })
+    set({ settingsOpen: v, ...(!v ? { pendingAddProtocol: null } : {}) })
   },
 
-  openSettings(section) {
-    set({ settingsOpen: true, ...(section ? { settingsSection: section } : {}) })
+  openSettings(section, addProtocol) {
+    set({
+      settingsOpen: true,
+      ...(section ? { settingsSection: section } : {}),
+      pendingAddProtocol: addProtocol ?? null,
+    })
+  },
+
+  clearPendingAddProtocol() {
+    set({ pendingAddProtocol: null })
   },
 
   setSettings(s) {
@@ -89,6 +124,17 @@ export const useStore = create<State>()((set, get) => ({
 
   toggleAside() {
     set({ asideCollapsed: !get().asideCollapsed })
+  },
+
+  setViewMode(mode) {
+    persistViewMode(mode)
+    set({ viewMode: mode })
+  },
+
+  toggleViewMode() {
+    const next: ViewMode = get().viewMode === 'assistant' ? 'developer' : 'assistant'
+    persistViewMode(next)
+    set({ viewMode: next })
   },
 
   hydrate(state, meta) {
