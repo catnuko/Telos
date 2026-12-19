@@ -1,4 +1,6 @@
 import type {
+  DiscoveredModelOption,
+  DiscoveredModelSource,
   ModelEndpointConfig,
   ModelProtocol,
   ModelTestResult,
@@ -78,6 +80,213 @@ export function anthropicMessagesUrl(baseUrl: string): string {
   if (clean.endsWith('/messages')) return clean
   if (clean.endsWith('/v1')) return `${clean}/messages`
   return `${clean}/v1/messages`
+}
+
+export function gatewayModelsUrls(baseUrl: string): string[] {
+  const clean = baseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/(?:v1\/)?(?:messages|chat\/completions)$/i, '')
+  if (!clean) return []
+  const candidates =
+    clean.endsWith('/v1') || clean.endsWith('/v1beta')
+      ? [`${clean}/models`, `${clean.replace(/\/v1(?:beta)?$/, '')}/api/tags`]
+      : [`${clean}/v1/models`, `${clean}/models`, `${clean}/api/tags`]
+  return [...new Set(candidates)]
+}
+
+export function parseModelEntries(
+  payload: unknown,
+  source: DiscoveredModelSource,
+  fallbackProvider?: string,
+): DiscoveredModelOption[] {
+  let target: unknown = payload
+  if (typeof target === 'string') {
+    const trimmed = target.trim()
+    if (!trimmed) return []
+    try {
+      target = JSON.parse(trimmed)
+    } catch {
+      const lines = trimmed
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+        .filter((l) => /^[a-zA-Z0-9._:/\[\]-]{2,120}$/.test(l))
+      target = lines
+    }
+  }
+
+  let rawItems: unknown[] = []
+  if (Array.isArray(target)) {
+    rawItems = target
+  } else if (target && typeof target === 'object') {
+    const obj = target as Record<string, unknown>
+    if (Array.isArray(obj.data)) rawItems = obj.data
+    else if (Array.isArray(obj.models)) rawItems = obj.models
+    else if (Array.isArray(obj.availableModels)) rawItems = obj.availableModels
+    else if (Array.isArray(obj.items)) rawItems = obj.items
+    else if (obj.result !== undefined && obj.result !== target) {
+      return parseModelEntries(obj.result, source, fallbackProvider)
+    }
+  }
+
+  const seen = new Set<string>()
+  const out: DiscoveredModelOption[] = []
+
+  for (const raw of rawItems) {
+    if (typeof raw === 'string') {
+      const id = raw.trim()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      out.push({
+        id,
+        label: source === 'mcp' ? (fallbackProvider ? `${id} · MCP: ${fallbackProvider}` : `${id} · MCP`) : id,
+        source,
+        ...(fallbackProvider ? { provider: fallbackProvider } : {}),
+      })
+      continue
+    }
+    if (!raw || typeof raw !== 'object') continue
+    const rec = raw as Record<string, unknown>
+    const rawId =
+      typeof rec.id === 'string'
+        ? rec.id
+        : typeof rec.model === 'string'
+          ? rec.model
+          : typeof rec.name === 'string'
+            ? rec.name
+            : ''
+    let id = rawId.trim()
+    if (id.startsWith('models/') && Array.isArray(rec.supportedGenerationMethods)) {
+      id = id.slice('models/'.length)
+    }
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+
+    const displayName =
+      typeof rec.display_name === 'string'
+        ? rec.display_name.trim()
+        : typeof rec.displayName === 'string'
+          ? rec.displayName.trim()
+          : typeof rec.title === 'string'
+            ? rec.title.trim()
+            : ''
+    const owner =
+      typeof rec.owned_by === 'string'
+        ? rec.owned_by.trim()
+        : typeof rec.provider === 'string'
+          ? rec.provider.trim()
+          : (fallbackProvider ?? '')
+
+    let label: string
+    if (source === 'mcp') {
+      const base = displayName && displayName.toLowerCase() !== id.toLowerCase() ? `${displayName} (${id})` : id
+      label = fallbackProvider ? `${base} · MCP: ${fallbackProvider}` : `${base} · MCP`
+    } else if (displayName && displayName.toLowerCase() !== id.toLowerCase()) {
+      if (
+        owner &&
+        !id.toLowerCase().startsWith(`${owner.toLowerCase()}/`) &&
+        displayName.toLowerCase() !== owner.toLowerCase()
+      ) {
+        label = `${displayName} · ${owner} (${id})`
+      } else {
+        label = `${displayName} (${id})`
+      }
+    } else {
+      label = id
+    }
+
+    out.push({
+      id,
+      label,
+      source,
+      ...(owner ? { provider: owner } : {}),
+    })
+  }
+
+  return out
+}
+
+export async function discoverGatewayModels(input: {
+  protocol: ModelProtocol
+  baseUrl: string
+  apiKey: string
+}): Promise<{ models: DiscoveredModelOption[]; error?: string }> {
+  const baseUrl = input.baseUrl.trim()
+  if (!baseUrl) return { models: [] }
+  let parsedUrl: URL
+  try {
+    parsedUrl = new URL(baseUrl)
+  } catch {
+    return { models: [], error: `非法的接口地址：${baseUrl}` }
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return { models: [], error: `接口地址仅支持 http / https：${baseUrl}` }
+  }
+
+  const key = input.apiKey.trim()
+  const isOfficialAnthropic = parsedUrl.hostname.toLowerCase() === 'api.anthropic.com'
+  const primaryHeaders: Record<string, string> = { accept: 'application/json' }
+  let fallbackHeaders: Record<string, string> | null = null
+
+  if (input.protocol === 'anthropic') {
+    primaryHeaders['anthropic-version'] = '2023-06-01'
+    if (key) {
+      primaryHeaders['x-api-key'] = key
+      if (!isOfficialAnthropic) {
+        primaryHeaders.authorization = `Bearer ${key}`
+      }
+      fallbackHeaders = {
+        accept: 'application/json',
+        authorization: `Bearer ${key}`,
+      }
+    }
+  } else if (key) {
+    primaryHeaders.authorization = `Bearer ${key}`
+    fallbackHeaders = {
+      accept: 'application/json',
+      'x-api-key': key,
+      'anthropic-version': '2023-06-01',
+    }
+  }
+
+  const urls = gatewayModelsUrls(baseUrl)
+  let lastError = ''
+
+  for (const url of urls) {
+    try {
+      let res = await fetch(url, {
+        method: 'GET',
+        headers: primaryHeaders,
+        signal: AbortSignal.timeout(12_000),
+      })
+      if ((res.status === 401 || res.status === 403) && fallbackHeaders) {
+        res = await fetch(url, {
+          method: 'GET',
+          headers: fallbackHeaders,
+          signal: AbortSignal.timeout(12_000),
+        })
+      }
+      if (!res.ok) {
+        if (res.status !== 404) {
+          const errText = await res.text().catch(() => '')
+          lastError = `网关返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 180)}` : ''}`
+        }
+        continue
+      }
+      const data = (await res.json()) as unknown
+      const models = parseModelEntries(data, 'gateway')
+      if (models.length > 0) {
+        return { models }
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  return {
+    models: [],
+    error: lastError || '网关未返回可用模型列表（请确认网关支持 /v1/models 或填写正确密钥）',
+  }
 }
 
 async function* readSseFrames(

@@ -15,8 +15,8 @@ import {
   IconTask,
   IconTrash,
   IconX,
-  TelosOrb,
 } from './Icons'
+import { TelosCompanion, useCompanionMood } from './Companion'
 
 const PRESET_LABEL: Record<BudgetPreset, string> = {
   saver: '省钱档',
@@ -37,8 +37,6 @@ export function Sidebar() {
   const approvals = useStore((s) => s.approvals)
   const resources = useStore((s) => s.resources)
   const schedules = useStore((s) => s.schedules)
-  const viewMode = useStore((s) => s.viewMode)
-  const toggleViewMode = useStore((s) => s.toggleViewMode)
   const openSettings = useStore((s) => s.openSettings)
   const setMobileDrawer = useStore((s) => s.setMobileDrawer)
   const notify = useStore((s) => s.notify)
@@ -48,8 +46,8 @@ export function Sidebar() {
   const confirmRef = useRef<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>(() => getTheme())
+  const { mood: companionMood, triggerHappy } = useCompanionMood()
 
-  const isDev = viewMode === 'developer'
   const enabledModels = settings ? settings.models.filter((m) => m.enabled).length : 0
 
   const pendingApprovals = useMemo(
@@ -132,7 +130,7 @@ export function Sidebar() {
     { id: 'chat', label: '对话', icon: IconChat },
     {
       id: 'goals',
-      label: isDev ? '任务库' : '目标与事务',
+      label: '目标与事务',
       icon: IconTask,
       badge: pendingApprovals > 0 ? pendingApprovals : openTasks || undefined,
       urgent: pendingApprovals > 0,
@@ -145,7 +143,7 @@ export function Sidebar() {
     },
     {
       id: 'capabilities',
-      label: isDev ? '资源库' : '能力与连接',
+      label: '能力与连接',
       icon: IconResource,
       badge: Object.keys(resources).length || undefined,
     },
@@ -153,8 +151,8 @@ export function Sidebar() {
   ]
 
   const cardSubtitle = (() => {
+    if (!connected) return '服务已断开 · 点击查看'
     if (!meta) return '连接中…'
-    if (isDev) return `${meta.provider} · ${meta.model}`
     if (!meta.ready) return '待连接模型 · 点击配置'
     const preset = PRESET_LABEL[meta.budgetPreset ?? 'balanced']
     return enabledModels > 0 ? `${preset} · ${enabledModels} 个模型在线` : `${preset} · ${meta.model}`
@@ -164,7 +162,7 @@ export function Sidebar() {
     <aside className="sidebar">
       <div className="brand">
         <span className="brand-orb">
-          <TelosOrb size={36} />
+          <TelosCompanion mood={companionMood} size={38} interactive onInteract={triggerHappy} />
         </span>
         <span className="brand-text">
           <strong>Telos</strong>
@@ -211,7 +209,7 @@ export function Sidebar() {
       <div className="side-divider" />
 
       <div className="side-head-row">
-        <span className="side-label-text">{isDev ? '会话列表' : '对话线程'}</span>
+        <span className="side-label-text">对话线程</span>
         <button className="new-session-mini" onClick={createSession} disabled={busy} title="开启新对话">
           <IconPlus size={13} />
           新对话
@@ -260,26 +258,18 @@ export function Sidebar() {
       </div>
 
       <div className="side-footer">
-        <button className="daemon-card daemon-card-btn" onClick={() => openSettings('models')} title="打开设置（⌘,）">
+        <button
+          className="daemon-card daemon-card-btn"
+          onClick={() => openSettings(!meta?.ready ? 'models' : undefined)}
+          title="打开设置（⌘,）"
+        >
           <span className={`dot ${connected ? (meta?.ready ? 'dot-on' : 'dot-warn') : 'dot-off'}`} />
           <div className="daemon-meta">
-            <strong>{connected ? (meta?.ready ? '本机运行中' : '连接模型') : '服务已断开'}</strong>
+            <strong>设置</strong>
             <span>{cardSubtitle}</span>
           </div>
-          <IconSettings size={14} className="daemon-gear" />
+          <IconSettings size={15} className="daemon-gear" />
         </button>
-        <div className="side-foot-links">
-          <button className="side-foot-pill" onClick={() => openSettings('workspace')}>
-            手机扫码 / 局域网
-          </button>
-          <button
-            className={`side-foot-pill${isDev ? ' is-dev' : ''}`}
-            onClick={toggleViewMode}
-            title="切换普通助手视图与开发者视图"
-          >
-            {isDev ? '开发者视图' : '助手视图'}
-          </button>
-        </div>
       </div>
     </aside>
   )

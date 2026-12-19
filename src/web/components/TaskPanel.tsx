@@ -29,10 +29,7 @@ const FILTERS: Array<{ key: TaskPhase | 'all'; label: string }> = [
 export function TaskPanel() {
   const tasks = useStore((s) => s.tasks)
   const resources = useStore((s) => s.resources)
-  const viewMode = useStore((s) => s.viewMode)
   const [filter, setFilter] = useState<TaskPhase | 'all'>('all')
-
-  const isDev = viewMode === 'developer'
   const all = useMemo(() => taskList(tasks), [tasks])
   const counts = useMemo(() => {
     const c = { running: 0, pending: 0, blocked: 0, completed: 0 }
@@ -81,7 +78,6 @@ export function TaskPanel() {
           <TaskCard
             key={task.id}
             task={task}
-            isDev={isDev}
             resourceName={task.resourceId ? (resources[task.resourceId]?.name ?? task.resourceId) : null}
           />
         ))}
@@ -111,7 +107,7 @@ function Stat({
   )
 }
 
-function TaskCard({ task, resourceName, isDev }: { task: Task; resourceName: string | null; isDev: boolean }) {
+function TaskCard({ task, resourceName }: { task: Task; resourceName: string | null }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const setActive = useStore((s) => s.setActive)
@@ -141,7 +137,6 @@ function TaskCard({ task, resourceName, isDev }: { task: Task; resourceName: str
         </span>
         <span className="task-objective">{task.objective}</span>
         <span className="task-meta">
-          {isDev && <span className="mono">{task.id}</span>}
           {resourceName && <span className="meta-chip">{resourceName}</span>}
           {task.allocation && (
             <span className="meta-chip">
@@ -190,17 +185,9 @@ function TaskCard({ task, resourceName, isDev }: { task: Task; resourceName: str
             <dt>所在对话</dt>
             <dd>
               <button className="link-btn" onClick={() => setActive(task.sessionId)} title="跳转到该对话">
-                {isDev ? `${task.sessionId} ↗` : '跳转到原对话 ↗'}
+                跳转到原对话 ↗
               </button>
             </dd>
-            {isDev && (
-              <>
-                <dt>执行运行</dt>
-                <dd className="mono">{task.runId ?? '尚未派发'}</dd>
-                <dt>修订</dt>
-                <dd className="mono">rev.{task.revision}</dd>
-              </>
-            )}
           </dl>
           <div className="task-actions">
             {task.phase !== 'completed' && (

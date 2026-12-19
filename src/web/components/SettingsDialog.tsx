@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import type {
   BudgetPreset,
   CostTier,
+  DiscoveredModelOption,
   ExternalServerInput,
   ExternalServerProbeResult,
   McpToolSummary,
+  ModelDiscoverResult,
   ModelEndpointInput,
   ModelProtocol,
   ModelTestResult,
@@ -15,7 +17,7 @@ import type {
 } from '../../shared/protocol'
 import { api } from '../api'
 import { useStore, type SettingsSection } from '../store'
-import { IconCopy, IconPlus, IconQr, IconTerminal, IconTrash, IconX } from './Icons'
+import { IconCopy, IconPlus, IconQr, IconSmartphone, IconTerminal, IconTrash, IconX } from './Icons'
 import { QrCode } from './QrCode'
 
 const VAULT_LABELS: Record<VaultBackend, string> = {
@@ -30,8 +32,9 @@ type Section = SettingsSection
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
   { id: 'models', label: '模型资源池', hint: 'OpenAI / Anthropic' },
   { id: 'external', label: '外部服务与设备', hint: 'MCP / 远程电脑' },
+  { id: 'mobile', label: '移动端', hint: '局域网扫码配对' },
   { id: 'workspace', label: '预算与审批', hint: '资源分配护栏' },
-  { id: 'about', label: '关于与视图', hint: '模式与路径' },
+  { id: 'about', label: '关于', hint: '版本与路径' },
 ]
 
 const PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
@@ -53,6 +56,7 @@ const QUICK_TEMPLATES: Array<{
   baseUrl: string
   model: string
   tier: ModelTier
+  presetModels: DiscoveredModelOption[]
 }> = [
   {
     label: 'OpenAI',
@@ -61,6 +65,11 @@ const QUICK_TEMPLATES: Array<{
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
     tier: 'balanced',
+    presetModels: [
+      { id: 'gpt-4o-mini', label: 'gpt-4o-mini', source: 'gateway' },
+      { id: 'gpt-4o', label: 'gpt-4o', source: 'gateway' },
+      { id: 'o3-mini', label: 'o3-mini', source: 'gateway' },
+    ],
   },
   {
     label: 'DeepSeek',
@@ -69,6 +78,10 @@ const QUICK_TEMPLATES: Array<{
     baseUrl: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
     tier: 'fast',
+    presetModels: [
+      { id: 'deepseek-chat', label: 'deepseek-chat', source: 'gateway' },
+      { id: 'deepseek-reasoner', label: 'deepseek-reasoner', source: 'gateway' },
+    ],
   },
   {
     label: '本地 Ollama',
@@ -77,6 +90,11 @@ const QUICK_TEMPLATES: Array<{
     baseUrl: 'http://localhost:11434/v1',
     model: 'qwen2.5:14b',
     tier: 'fast',
+    presetModels: [
+      { id: 'qwen2.5:14b', label: 'qwen2.5:14b', source: 'gateway' },
+      { id: 'llama3.2', label: 'llama3.2', source: 'gateway' },
+      { id: 'deepseek-r1:14b', label: 'deepseek-r1:14b', source: 'gateway' },
+    ],
   },
   {
     label: 'Claude 官方',
@@ -85,6 +103,11 @@ const QUICK_TEMPLATES: Array<{
     baseUrl: 'https://api.anthropic.com',
     model: 'claude-sonnet-4-20250514',
     tier: 'strong',
+    presetModels: [
+      { id: 'claude-sonnet-4-20250514', label: 'claude-sonnet-4-20250514', source: 'gateway' },
+      { id: 'claude-opus-4-20250514', label: 'claude-opus-4-20250514', source: 'gateway' },
+      { id: 'claude-3-5-haiku-latest', label: 'claude-3-5-haiku-latest', source: 'gateway' },
+    ],
   },
 ]
 
@@ -105,13 +128,14 @@ interface DraftExternal extends ExternalServerInput {
 function emptyDraft(protocol: ModelProtocol = 'openai'): DraftModel {
   return {
     keyId: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: protocol === 'anthropic' ? 'Claude / Anthropic' : 'OpenAI 兼容',
+    name: protocol === 'anthropic' ? 'Anthropic 兼容网关' : 'OpenAI 兼容网关',
     protocol,
     baseUrl: protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1',
     apiKey: '',
-    model: protocol === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini',
+    model: '',
     tier: protocol === 'anthropic' ? 'strong' : 'balanced',
     enabled: true,
+    availableModels: [],
     hasSavedKey: false,
     apiKeyMask: '',
   }
@@ -137,7 +161,8 @@ function emptyExternal(kind: 'mcp' | 'device'): DraftExternal {
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<SettingsState | null>(null)
-  const [section, setSection] = useState<Section>(useStore.getState().settingsSection)
+  const storeSection = useStore((s) => s.settingsSection)
+  const [section, setSection] = useState<Section>(storeSection)
   const [models, setModels] = useState<DraftModel[]>([])
   const [externalServers, setExternalServers] = useState<DraftExternal[]>([])
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null)
@@ -151,8 +176,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const viewMode = useStore((s) => s.viewMode)
-  const setViewMode = useStore((s) => s.setViewMode)
+
+  useEffect(() => {
+    setSection(storeSection)
+  }, [storeSection])
+
+  const selectSection = (nextSection: Section) => {
+    setSection(nextSection)
+    useStore.setState({ settingsSection: nextSection })
+  }
 
   const syncFromState = (next: SettingsState, autoAdd?: ModelProtocol | null) => {
     setState(next)
@@ -167,6 +199,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       model: m.model,
       tier: m.tier,
       enabled: m.enabled,
+      availableModels: m.availableModels ?? [],
       hasSavedKey: m.hasApiKey,
       apiKeyMask: m.apiKeyMask,
     }))
@@ -207,7 +240,28 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     const pending = useStore.getState().pendingAddProtocol
     if (pending) useStore.getState().clearPendingAddProtocol()
     void api<SettingsState>('/api/settings')
-      .then((next) => syncFromState(next, pending))
+      .then((next) => {
+        syncFromState(next, pending)
+        // 对已保存但尚未缓存模型列表的网关，后台静默拉取一次可选模型供下拉框直接点选
+        for (const saved of next.models) {
+          if ((saved.availableModels?.length ?? 0) > 0 || !saved.baseUrl.trim()) continue
+          void api<ModelDiscoverResult>('/api/settings/models/discover', {
+            method: 'POST',
+            body: JSON.stringify({
+              protocol: saved.protocol,
+              baseUrl: saved.baseUrl,
+              endpointId: saved.id,
+            }),
+          })
+            .then((res) => {
+              if (!res.ok || res.models.length === 0) return
+              setModels((prev) =>
+                prev.map((m) => (m.id === saved.id ? { ...m, availableModels: res.models } : m)),
+              )
+            })
+            .catch(() => undefined)
+        }
+      })
       .catch((err) => setNote(err instanceof Error ? err.message : String(err)))
   }, [])
 
@@ -241,6 +295,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       model: tpl.model,
       tier: tpl.tier,
       enabled: true,
+      availableModels: tpl.presetModels,
       hasSavedKey: false,
       apiKeyMask: '',
     }
@@ -269,6 +324,84 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     setDirty(true)
   }
 
+  const persistSettingsSnapshot = async (nextModels: DraftModel[], successNote: string) => {
+    if (nextModels.some((m) => !m.baseUrl.trim() || !m.model.trim())) return false
+    const payloadModels: ModelEndpointInput[] = nextModels.map((m) => ({
+      ...(m.id ? { id: m.id } : {}),
+      name: m.name,
+      protocol: m.protocol,
+      baseUrl: m.baseUrl,
+      ...(m.apiKey?.trim() ? { apiKey: m.apiKey.trim() } : m.id ? {} : { apiKey: '' }),
+      model: m.model,
+      tier: m.tier,
+      enabled: m.enabled ?? true,
+      availableModels: m.availableModels ?? [],
+    }))
+    const next = await api<SettingsState>('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        models: payloadModels,
+        defaultModelId,
+      }),
+    })
+    syncFromState(next, null)
+    const meta = useStore.getState().meta
+    const primary = next.models.find((m) => m.id === next.defaultModelId) ?? next.models.find((m) => m.enabled)
+    if (meta) {
+      useStore.setState({
+        meta: {
+          ...meta,
+          provider: primary?.protocol ?? 'unconfigured',
+          model: primary?.model ?? '未配置',
+          ready: next.ready,
+        },
+      })
+    }
+    setNote(successNote)
+    return true
+  }
+
+  const discoverModels = async (item: DraftModel) => {
+    setBusy(`discover:${item.keyId}`)
+    setNote(`正在从网关与 MCP 获取可用模型…`)
+    try {
+      const res = await api<ModelDiscoverResult>('/api/settings/models/discover', {
+        method: 'POST',
+        body: JSON.stringify({
+          protocol: item.protocol,
+          baseUrl: item.baseUrl,
+          apiKey: item.apiKey?.trim() ? item.apiKey.trim() : undefined,
+          endpointId: item.id,
+        }),
+      })
+      if (res.ok && res.models.length > 0) {
+        const keepCurrent = Boolean(item.model && res.models.some((m) => m.id === item.model))
+        const nextModel = keepCurrent ? item.model : res.models[0]!.id
+        const nextList = models.map((m) =>
+          m.keyId === item.keyId
+            ? { ...m, availableModels: res.models, model: nextModel }
+            : m,
+        )
+        setModels(nextList)
+        const parts: string[] = []
+        if (res.gatewayCount > 0) parts.push(`网关 ${res.gatewayCount}`)
+        if (res.mcpCount > 0) parts.push(`MCP ${res.mcpCount}`)
+        const summary = `已获取 ${res.models.length} 个模型（${parts.join(' · ') || '已合并'}，${res.latencyMs}ms）`
+        const autoSaved = await persistSettingsSnapshot(nextList, `${summary}，已自动保存到本地`).catch(() => false)
+        if (!autoSaved) {
+          if (!keepCurrent || !item.id) setDirty(true)
+          setNote(summary)
+        }
+      } else {
+        setNote(`获取模型失败：${res.error ?? '未返回可用模型'}`)
+      }
+    } catch (err) {
+      setNote(`获取模型失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const testEndpoint = async (item: DraftModel) => {
     setBusy(`test:${item.keyId}`)
     setNote(`正在测试 ${item.name}…`)
@@ -283,8 +416,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           model: item.model,
         }),
       })
-      if (res.ok) setNote(`连接成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`)
-      else setNote(`测试失败：${res.error ?? '未知错误'}`)
+      if (res.ok) {
+        const summary = `连接成功（${res.latencyMs}ms）：${res.reply ?? 'OK'}`
+        const autoSaved = await persistSettingsSnapshot(models, `${summary} · 已自动保存到本地`).catch(() => false)
+        if (!autoSaved) setNote(summary)
+      } else {
+        setNote(`测试失败：${res.error ?? '未知错误'}`)
+      }
     } catch (err) {
       setNote(`测试失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -373,6 +511,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   }
 
   const save = async () => {
+    if (models.some((m) => !m.model.trim())) {
+      setNote('请先点击「获取模型」并从下拉框中选择模型后再保存')
+      return
+    }
     setBusy('save')
     setNote('')
     try {
@@ -385,6 +527,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         model: m.model,
         tier: m.tier,
         enabled: m.enabled ?? true,
+        availableModels: m.availableModels ?? [],
       }))
       const payloadExternal: ExternalServerInput[] = externalServers.map((s) => ({
         ...(s.id ? { id: s.id } : {}),
@@ -457,12 +600,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               <button
                 key={item.id}
                 className={`rail-item ${section === item.id ? 'rail-on' : ''}`}
-                onClick={() => setSection(item.id)}
+                onClick={() => selectSection(item.id)}
               >
                 <span className="rail-label">{item.label}</span>
                 <span className="rail-hint">{item.hint}</span>
                 {item.id === 'models' && state && (
                   <span className={`rail-dot ${state.ready ? 'ok' : 'warn'}`} />
+                )}
+                {item.id === 'mobile' && state?.lanEnabled && (
+                  <span className="rail-dot ok" title="局域网访问已开启" />
                 )}
               </button>
             ))}
@@ -562,19 +708,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         />
                       </label>
                       <label className="field">
-                        <span>模型名（Model ID）</span>
-                        <input
-                          className="mono"
-                          value={item.model}
-                          placeholder={item.protocol === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini'}
-                          onChange={(e) => updateModel(item.keyId, { model: e.target.value })}
-                        />
-                      </label>
-                    </div>
-
-                    <div className="field-row">
-                      <label className="field">
-                        <span>API Key（本机 Ollama 可留空）</span>
+                        <span>API Key（本机免鉴权服务可留空）</span>
                         <input
                           className="mono"
                           type="password"
@@ -583,6 +717,76 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           onChange={(e) => updateModel(item.keyId, { apiKey: e.target.value })}
                         />
                       </label>
+                    </div>
+
+                    <div className="field-row">
+                      <div className="field">
+                        <span>选择模型</span>
+                        <div className="select-row">
+                          <select
+                            value={item.model}
+                            onChange={(e) => {
+                              const picked = e.target.value
+                              const nextList = models.map((m) => (m.keyId === item.keyId ? { ...m, model: picked } : m))
+                              setModels(nextList)
+                              setDirty(true)
+                              if (picked && item.id) {
+                                void persistSettingsSnapshot(nextList, `已切换为 ${picked} 并保存到本地`).catch(() => undefined)
+                              }
+                            }}
+                            aria-label="选择模型"
+                          >
+                            {(() => {
+                              const opts = item.availableModels ?? []
+                              const gwOpts = opts.filter((o) => o.source === 'gateway')
+                              const mcpOpts = opts.filter((o) => o.source === 'mcp')
+                              const inOpts = Boolean(item.model && opts.some((o) => o.id === item.model))
+                              return (
+                                <>
+                                  {!item.model && (
+                                    <option value="">
+                                      {opts.length > 0 ? '请选择模型…' : '请先点击右侧「获取模型」…'}
+                                    </option>
+                                  )}
+                                  {item.model && !inOpts && (
+                                    <option value={item.model}>{item.model}（当前已选）</option>
+                                  )}
+                                  {gwOpts.length > 0 && (
+                                    <optgroup label={`网关模型 (${gwOpts.length})`}>
+                                      {gwOpts.map((opt) => (
+                                        <option key={`gw-${opt.id}`} value={opt.id}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  {mcpOpts.length > 0 && (
+                                    <optgroup label={`MCP 模型 (${mcpOpts.length})`}>
+                                      {mcpOpts.map((opt) => (
+                                        <option key={`mcp-${opt.id}`} value={opt.id}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </>
+                              )
+                            })()}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={() => void discoverModels(item)}
+                            disabled={
+                              busy !== null ||
+                              (!item.baseUrl.trim() && !externalServers.some((s) => s.enabled !== false && s.url.trim()))
+                            }
+                            title="从当前网关与已启用的 MCP 服务拉取可用模型列表"
+                          >
+                            {busy === `discover:${item.keyId}` ? '获取中…' : '获取模型'}
+                          </button>
+                        </div>
+                      </div>
                       <label className="field">
                         <span>资源档位</span>
                         <select
@@ -599,7 +803,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     </div>
 
                     <div className="card-actions" style={{ marginTop: 10 }}>
-                      <button className="btn-ghost" onClick={() => void testEndpoint(item)} disabled={busy !== null}>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => void testEndpoint(item)}
+                        disabled={busy !== null || !item.model.trim()}
+                      >
                         {busy === `test:${item.keyId}` ? '测试中…' : '测试连接'}
                       </button>
                       {item.id && defaultModelId !== item.id && (
@@ -832,10 +1040,19 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <input className="mono" value={state.workspace} readOnly />
                   <em>所有文件与终端命令默认限定在此目录内执行。</em>
                 </label>
+              </>
+            )}
 
-                <div className="card" style={{ marginTop: 14 }}>
+            {state && section === 'mobile' && (
+              <>
+                <p className="pane-lead">
+                  让手机在同一局域网（或 Tailscale 异地组网）下直连本机 Telos，随时查看事务进度、确认审批或继续对话。
+                </p>
+
+                <div className="card">
                   <div className="card-head">
                     <div className="card-title">
+                      <IconSmartphone size={15} />
                       <span>一键局域网 &amp; 手机扫码配对</span>
                       <span className={`badge ${state.lanEnabled ? 'badge-ok' : 'badge-warn'}`}>
                         {state.lanEnabled ? `已开放局域网 (:${state.listenPort})` : '仅本机可连'}
@@ -972,25 +1189,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
             {state && section === 'about' && (
               <>
-                <fieldset className="fieldset">
-                  <legend>界面模式</legend>
-                  <div className="segmented">
-                    <button
-                      className={`seg ${viewMode === 'assistant' ? 'seg-on' : ''}`}
-                      onClick={() => setViewMode('assistant')}
-                    >
-                      助手视图（推荐）
-                    </button>
-                    <button
-                      className={`seg ${viewMode === 'developer' ? 'seg-on' : ''}`}
-                      onClick={() => setViewMode('developer')}
-                    >
-                      开发者视图
-                    </button>
-                  </div>
-                  <em>助手视图隐藏底层 ID 与技术黑话，适合日常使用；开发者视图展示完整会话/任务/资源 ID 与耗时。</em>
-                </fieldset>
-
                 <div className="about-grid">
                   <span>版本</span>
                   <span className="mono">{state.version}</span>

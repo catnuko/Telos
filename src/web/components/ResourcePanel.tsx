@@ -4,16 +4,7 @@ import { api } from '../api'
 import { resourceList, useStore } from '../store'
 import { IconLock, IconPlus, IconResource, IconX } from './Icons'
 
-const DEV_KIND_LABEL: Record<ResourceKind, string> = {
-  model: '模型脑力',
-  agent: '执行者',
-  tool: '工具',
-  skill: '技能',
-  mcp: 'MCP 服务',
-  device: '设备',
-}
-
-const ASSISTANT_KIND_LABEL: Record<ResourceKind, string> = {
+const KIND_LABEL: Record<ResourceKind, string> = {
   model: '思考脑力',
   agent: '执行助手',
   tool: '内置工具',
@@ -41,10 +32,7 @@ const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
 
 export function ResourcePanel() {
   const resources = useStore((s) => s.resources)
-  const viewMode = useStore((s) => s.viewMode)
   const [adding, setAdding] = useState(false)
-  const isDev = viewMode === 'developer'
-  const kindLabels = isDev ? DEV_KIND_LABEL : ASSISTANT_KIND_LABEL
 
   const all = useMemo(() => resourceList(resources), [resources])
   const online = all.filter((r) => r.online).length
@@ -63,7 +51,7 @@ export function ResourcePanel() {
     <div className="panel-body">
       <div className="panel-toolbar">
         <span className="toolbar-note">
-          <strong>{online}</strong> / {all.length} {isDev ? '在线' : '项能力可用'}
+          <strong>{online}</strong> / {all.length} 项能力可用
         </span>
         <button className="mini" onClick={() => setAdding((v) => !v)}>
           {adding ? <IconX size={12} /> : <IconPlus size={12} />}
@@ -71,7 +59,7 @@ export function ResourcePanel() {
         </button>
       </div>
 
-      {adding && <ResourceForm onDone={() => setAdding(false)} kindLabels={kindLabels} />}
+      {adding && <ResourceForm onDone={() => setAdding(false)} />}
 
       <div className="card-list">
         {all.length === 0 && (
@@ -83,11 +71,11 @@ export function ResourcePanel() {
         {groups.map(([kind, list]) => (
           <div key={kind} className="resource-group">
             <div className="group-label">
-              {kindLabels[kind]}
+              {KIND_LABEL[kind]}
               <span>{list.length}</span>
             </div>
             {list.map((r) => (
-              <ResourceCard key={r.id} resource={r} isDev={isDev} />
+              <ResourceCard key={r.id} resource={r} />
             ))}
           </div>
         ))}
@@ -96,7 +84,7 @@ export function ResourcePanel() {
   )
 }
 
-function ResourceCard({ resource, isDev }: { resource: Resource; isDev: boolean }) {
+function ResourceCard({ resource }: { resource: Resource }) {
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const notify = useStore((s) => s.notify)
@@ -144,7 +132,6 @@ function ResourceCard({ resource, isDev }: { resource: Resource; isDev: boolean 
             <IconLock size={11} />
           </span>
         )}
-        {isDev && <span className="res-id mono">{resource.id}</span>}
       </div>
       <p className="res-desc">{resource.description}</p>
       {resource.tags.length > 0 && (
@@ -191,13 +178,7 @@ function ResourceCard({ resource, isDev }: { resource: Resource; isDev: boolean 
   )
 }
 
-function ResourceForm({
-  onDone,
-  kindLabels,
-}: {
-  onDone: () => void
-  kindLabels: Record<ResourceKind, string>
-}) {
+function ResourceForm({ onDone }: { onDone: () => void }) {
   const [kind, setKind] = useState<ResourceKind>('agent')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -234,7 +215,7 @@ function ResourceForm({
         <select value={kind} onChange={(e) => setKind(e.target.value as ResourceKind)}>
           {KINDS.map((k) => (
             <option key={k} value={k}>
-              {kindLabels[k]}
+              {KIND_LABEL[k]}
             </option>
           ))}
         </select>

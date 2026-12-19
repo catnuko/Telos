@@ -3,14 +3,24 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import test from 'node:test'
 import type { ModelEndpointConfig } from '../src/shared/protocol'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { config } from '../src/daemon/config'
+import { Engine } from '../src/daemon/engine'
+import { discoverMcpModels } from '../src/daemon/mcp-client'
 import {
   anthropicMessagesUrl,
+  discoverGatewayModels,
   openaiChatUrl,
   streamAnthropic,
   streamOpenAI,
   testModelEndpoint,
   type StreamEvent,
 } from '../src/daemon/provider'
+import { createServer as createTelosServer } from '../src/daemon/server'
+import { saveSettings } from '../src/daemon/settings'
+import { EventStore } from '../src/daemon/store'
 
 async function withMockServer(
   handler: (req: IncomingMessage, body: string, res: ServerResponse) => void,
@@ -187,4 +197,190 @@ test('testModelEndpoint verifies live connectivity for OpenAI and Anthropic mock
       assert.equal(result.reply, 'OK')
     },
   )
+})
+
+test('discoverGatewayModels and discoverMcpModels fetch & merge gateway /v1/models and MCP models via /api/settings/models/discover', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'telos-discover-'))
+  const prevHome = config.home
+  const prevWorkspace = config.workspace
+  const prevModels = config.models
+  const prevExternal = config.externalServers
+  const prevToken = config.accessToken
+  config.home = dir
+  config.workspace = dir
+  config.accessToken = ''
+
+  await withMockServer(
+    (req, body, res) => {
+      if (req.url === '/v1/models' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'auto/glm-5.3-flash', display_name: 'GLM-5.3-Flash', owned_by: 'zcode' },
+              { id: 'zcode/GLM-5.3-Flash', display_name: 'GLM-5.3-Flash', owned_by: 'zcode' },
+            ],
+          }),
+        )
+        return
+      }
+      if (req.url === '/mcp' && req.method === 'POST') {
+        const rpc = JSON.parse(body || '{}') as { id?: unknown; method?: string; params?: Record<string, unknown> }
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'sess-1' })
+        if (rpc.method === 'initialize') {
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }))
+          return
+        }
+        if (rpc.method === 'notifications/initialized') {
+          res.end(JSON.stringify({ jsonrpc: '2.0', result: {} }))
+          return
+        }
+        if (rpc.method === 'models/list') {
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'Method not found' } }))
+          return
+        }
+        if (rpc.method === 'resources/list') {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { resources: [{ uri: 'models://available', name: 'Available Models' }] },
+            }),
+          )
+          return
+        }
+        if (rpc.method === 'resources/read') {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                contents: [
+                  {
+                    uri: 'models://available',
+                    text: JSON.stringify({ models: [{ id: 'mcp/qwen3-coder', display_name: 'Qwen3 Coder' }] }),
+                  },
+                ],
+              },
+            }),
+          )
+          return
+        }
+        if (rpc.method === 'tools/list') {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                tools: [{ name: 'list_models', description: 'List MCP models', inputSchema: { type: 'object', required: [] } }],
+              },
+            }),
+          )
+          return
+        }
+        if (rpc.method === 'tools/call' && rpc.params?.name === 'list_models') {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify(['mcp/deepseek-r2', 'zcode/GLM-5.3-Flash']) }],
+              },
+            }),
+          )
+          return
+        }
+      }
+      res.writeHead(404)
+      res.end()
+    },
+    async (baseUrl) => {
+      const gwOnly = await discoverGatewayModels({
+        protocol: 'anthropic',
+        baseUrl,
+        apiKey: 'sk-gw-test',
+      })
+      assert.equal(gwOnly.models.length, 2)
+      assert.equal(gwOnly.models[0]?.id, 'auto/glm-5.3-flash')
+      assert.equal(gwOnly.models[0]?.source, 'gateway')
+
+      saveSettings({
+        models: [
+          {
+            id: 'mdl-saved',
+            name: 'Local Gateway',
+            protocol: 'anthropic',
+            baseUrl,
+            apiKey: 'sk-gw-test',
+            model: 'zcode/GLM-5.3-Flash',
+            tier: 'balanced',
+            enabled: true,
+          },
+        ],
+        externalServers: [
+          {
+            id: 'mcp-hub',
+            kind: 'mcp',
+            name: 'ModelHub',
+            description: 'MCP Model Hub',
+            url: `${baseUrl}/mcp`,
+            bearerToken: '',
+            costTier: 'low',
+            needsApproval: false,
+            enabled: true,
+          },
+        ],
+      })
+
+      const mcpOnly = await discoverMcpModels(config.externalServers)
+      assert.equal(mcpOnly.models.length, 3)
+      assert.equal(mcpOnly.models[0]?.source, 'mcp')
+
+      const store = new EventStore(join(dir, 'events.jsonl'), join(dir, 'snapshot.json'))
+      const engine = new Engine(store)
+      const app = await createTelosServer(engine)
+      try {
+        const resp = await app.inject({
+          method: 'POST',
+          url: '/api/settings/models/discover',
+          payload: {
+            protocol: 'anthropic',
+            baseUrl,
+            endpointId: 'mdl-saved',
+          },
+        })
+        assert.equal(resp.statusCode, 200)
+        const data = resp.json() as {
+          ok: boolean
+          gatewayCount: number
+          mcpCount: number
+          models: Array<{ id: string; source: string }>
+        }
+        assert.equal(data.ok, true)
+        assert.equal(data.gatewayCount, 2)
+        assert.equal(data.mcpCount, 3)
+        // 去重后共 4 个（zcode/GLM-5.3-Flash 同时出现在网关与 MCP，保留网关优先）
+        assert.equal(data.models.length, 4)
+        assert.deepEqual(
+          data.models.map((m) => `${m.source}:${m.id}`),
+          [
+            'gateway:auto/glm-5.3-flash',
+            'gateway:zcode/GLM-5.3-Flash',
+            'mcp:mcp/qwen3-coder',
+            'mcp:mcp/deepseek-r2',
+          ],
+        )
+        assert.equal(config.models[0]?.availableModels?.length, 4)
+      } finally {
+        await app.close()
+      }
+    },
+  )
+
+  config.home = prevHome
+  config.workspace = prevWorkspace
+  config.models = prevModels
+  config.externalServers = prevExternal
+  config.accessToken = prevToken
+  rmSync(dir, { recursive: true, force: true })
 })

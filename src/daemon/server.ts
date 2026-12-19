@@ -10,7 +10,10 @@ import type {
   CreateScheduleBody,
   CreateTaskBody,
   DaemonMeta,
+  DiscoveredModelOption,
   HealthBody,
+  ModelDiscoverBody,
+  ModelDiscoverResult,
   ModelTestBody,
   PatchResourceBody,
   PatchScheduleBody,
@@ -33,13 +36,15 @@ import {
 } from './attachments'
 import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
-import { probeExternalServer } from './mcp-client'
+import { discoverMcpModels, probeExternalServer } from './mcp-client'
 import { consumePairCode, createPairCode } from './network'
-import { testModelEndpoint } from './provider'
+import { discoverGatewayModels, testModelEndpoint } from './provider'
 import {
   getExternalServerById,
   getModelEndpointById,
   hasReadyModel,
+  listExternalServers,
+  recordEndpointModels,
   recordExternalProbe,
   saveSettings,
   settingsState,
@@ -133,9 +138,9 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
         .type('text/html; charset=utf-8')
         .send(
           '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
-            '<body style="background:#0b0e13;color:#e5ebf4;font-family:system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center">' +
-            '<div><h2>配对二维码已过期或已被使用</h2><p style="color:#9aa4b2">请在电脑端「设置 → 预算与审批」重新生成二维码，或直接返回输入访问口令。</p>' +
-            '<a href="/" style="display:inline-block;margin-top:12px;padding:10px 18px;border-radius:8px;background:#e0a458;color:#14120f;text-decoration:none;font-weight:600">前往 Telos</a></div></body>',
+            '<body style="background:#0f151e;color:#e6eef8;font-family:system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center">' +
+            '<div><h2>配对二维码已过期或已被使用</h2><p style="color:#93a6be">请在电脑端「设置 → 移动端」重新生成二维码，或直接返回输入访问口令。</p>' +
+            '<a href="/" style="display:inline-block;margin-top:12px;padding:10px 18px;border-radius:10px;background:#4a8fd0;color:#ffffff;text-decoration:none;font-weight:600">前往 Telos</a></div></body>',
         )
     }
     const token = config.accessToken.trim()
@@ -386,6 +391,74 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
       apiKey,
       model: body.model,
     })
+  })
+
+  /** 并行从当前模型网关（/v1/models 等）与已启用的外部 MCP 服务拉取可用模型列表 */
+  app.post('/api/settings/models/discover', async (request, reply): Promise<ModelDiscoverResult> => {
+    const startedAt = Date.now()
+    const body = (request.body ?? {}) as ModelDiscoverBody
+    if (body.protocol !== 'openai' && body.protocol !== 'anthropic') {
+      return reply.code(400).send({
+        ok: false,
+        latencyMs: 0,
+        models: [],
+        gatewayCount: 0,
+        mcpCount: 0,
+        error: 'protocol 必须是 openai 或 anthropic',
+      })
+    }
+
+    const existing = body.endpointId ? getModelEndpointById(body.endpointId) : null
+    const baseUrl = (body.baseUrl ?? existing?.baseUrl ?? '').trim()
+    const apiKey =
+      body.apiKey !== undefined && body.apiKey.trim().length > 0
+        ? body.apiKey.trim()
+        : (existing?.apiKey ?? '')
+
+    const [gwRes, mcpRes] = await Promise.all([
+      baseUrl
+        ? discoverGatewayModels({ protocol: body.protocol, baseUrl, apiKey })
+        : Promise.resolve({ models: [] as DiscoveredModelOption[], error: undefined }),
+      discoverMcpModels(listExternalServers()),
+    ])
+
+    const seen = new Set<string>()
+    const merged: DiscoveredModelOption[] = []
+    for (const item of [...gwRes.models, ...mcpRes.models]) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      merged.push(item)
+    }
+
+    const warnings = [...mcpRes.warnings]
+    if (gwRes.error && merged.length > 0) {
+      warnings.unshift(gwRes.error)
+    }
+
+    if (merged.length === 0) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        models: [],
+        gatewayCount: 0,
+        mcpCount: 0,
+        ...(warnings.length > 0 ? { warnings } : {}),
+        error: gwRes.error || warnings[0] || '未获取到可用模型，请检查网关地址、API Key 或已启用的 MCP 服务',
+      }
+    }
+
+    if (existing) {
+      recordEndpointModels(existing.id, merged)
+    }
+
+    return {
+      ok: true,
+      latencyMs: Date.now() - startedAt,
+      models: merged,
+      gatewayCount: gwRes.models.length,
+      mcpCount: mcpRes.models.length,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    }
   })
 
   /** 探测外部 MCP 服务或远程设备并同步工具清单到统一资源池 */

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type {
   BudgetPreset,
   CostTier,
+  DiscoveredModelOption,
   ExternalServerConfig,
   ExternalServerInput,
   ExternalServerProbeResult,
@@ -52,6 +53,24 @@ export function tierToCost(tier: ModelTier): CostTier {
   return 'high'
 }
 
+function sanitizeAvailableModels(raw: unknown): DiscoveredModelOption[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: DiscoveredModelOption[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const source = rec.source === 'mcp' ? 'mcp' : 'gateway'
+    const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : id
+    const provider = typeof rec.provider === 'string' && rec.provider.trim() ? rec.provider.trim() : undefined
+    out.push({ id, label, source, ...(provider ? { provider } : {}) })
+  }
+  return out
+}
+
 export function toModelView(item: ModelEndpointConfig): ModelEndpointView {
   return {
     id: item.id,
@@ -63,6 +82,7 @@ export function toModelView(item: ModelEndpointConfig): ModelEndpointView {
     model: item.model,
     tier: item.tier,
     enabled: item.enabled,
+    availableModels: item.availableModels ?? [],
   }
 }
 
@@ -112,6 +132,12 @@ function normalizeEndpoint(
   const id = input.id?.trim() || `mdl-${randomUUID().slice(0, 8)}`
   const prev = existingById.get(id)
   const apiKey = input.apiKey !== undefined ? input.apiKey.trim() : (prev?.apiKey ?? '')
+  const availableModels =
+    input.availableModels !== undefined
+      ? sanitizeAvailableModels(input.availableModels)
+      : prev && prev.baseUrl === baseUrl && prev.protocol === protocol
+        ? (prev.availableModels ?? [])
+        : []
   return {
     id,
     name: input.name?.trim() || model,
@@ -121,6 +147,7 @@ function normalizeEndpoint(
     model,
     tier,
     enabled: input.enabled ?? true,
+    availableModels,
   }
 }
 
@@ -290,6 +317,14 @@ export function listModelEndpoints(): ModelEndpointConfig[] {
 
 export function getModelEndpointById(id: string): ModelEndpointConfig | null {
   return config.models.find((m) => m.id === id) ?? null
+}
+
+export function recordEndpointModels(id: string, models: DiscoveredModelOption[]): ModelEndpointConfig | null {
+  const target = config.models.find((m) => m.id === id)
+  if (!target) return null
+  target.availableModels = sanitizeAvailableModels(models)
+  persist()
+  return target
 }
 
 export function listExternalServers(): ExternalServerConfig[] {

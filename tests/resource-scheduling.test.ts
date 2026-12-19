@@ -12,6 +12,9 @@ process.env.TELOS_HOME = home
 process.env.TELOS_WORKSPACE = workspace
 process.env.TELOS_APPROVAL = 'auto'
 
+const { config } = await import('../src/daemon/config')
+config.home = home
+config.workspace = workspace
 const { Engine } = await import('../src/daemon/engine')
 const { saveSettings, resolveModelEndpoint } = await import('../src/daemon/settings')
 

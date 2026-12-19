@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { api } from '../api'
-import { IconLock, TelosOrb } from './Icons'
+import { TelosCompanion } from './Companion'
+import { IconLock } from './Icons'
 
 export function AuthGate({ onUnlocked }: { onUnlocked: () => void }) {
   const [token, setToken] = useState('')
@@ -31,7 +32,7 @@ export function AuthGate({ onUnlocked }: { onUnlocked: () => void }) {
       <div className="auth-card">
         <div className="auth-brand">
           <span className="brand-orb">
-            <TelosOrb size={54} />
+            <TelosCompanion mood="sleeping" size={56} />
           </span>
           <div>
             <h1>解锁 Telos</h1>

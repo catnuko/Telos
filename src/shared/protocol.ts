@@ -253,6 +253,15 @@ export interface DaemonMeta {
 
 /* ── 模型池、外部 MCP / 设备与设置 ──────────────────────── */
 
+export type DiscoveredModelSource = 'gateway' | 'mcp'
+
+export interface DiscoveredModelOption {
+  id: string
+  label: string
+  source: DiscoveredModelSource
+  provider?: string
+}
+
 export interface ModelEndpointConfig {
   id: string
   name: string
@@ -262,6 +271,7 @@ export interface ModelEndpointConfig {
   model: string
   tier: ModelTier
   enabled: boolean
+  availableModels?: DiscoveredModelOption[]
 }
 
 /** 返回给前端的模型视图：隐藏原始 API Key，仅保留掩码。 */
@@ -275,6 +285,7 @@ export interface ModelEndpointView {
   model: string
   tier: ModelTier
   enabled: boolean
+  availableModels?: DiscoveredModelOption[]
 }
 
 export interface ModelEndpointInput {
@@ -287,6 +298,7 @@ export interface ModelEndpointInput {
   model: string
   tier: ModelTier
   enabled?: boolean
+  availableModels?: DiscoveredModelOption[]
 }
 
 export interface McpToolSummary {
@@ -413,6 +425,23 @@ export interface ModelTestResult {
   ok: boolean
   latencyMs: number
   reply?: string
+  error?: string
+}
+
+export interface ModelDiscoverBody {
+  protocol: ModelProtocol
+  baseUrl?: string
+  apiKey?: string
+  endpointId?: string
+}
+
+export interface ModelDiscoverResult {
+  ok: boolean
+  latencyMs: number
+  models: DiscoveredModelOption[]
+  gatewayCount: number
+  mcpCount: number
+  warnings?: string[]
   error?: string
 }
 

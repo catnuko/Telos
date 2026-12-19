@@ -1,18 +1,34 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import type { BudgetPreset, ExternalServerConfig, ModelEndpointConfig, ModelTier } from '../shared/protocol'
 import { readPackageVersion, resolveAppRoot, resolveEnvFile, resolveHome, resolveWorkspace } from './paths'
 
-const INITIAL_HOME = resolveHome(process.env, process.cwd())
-export const ENV_FILE = process.env.TELOS_ENV_FILE?.trim()
-  ? resolveEnvFile(INITIAL_HOME, process.env)
-  : join(process.cwd(), '.env')
+const IS_NODE_TEST = Boolean(process.env.NODE_TEST_CONTEXT)
+const EFFECTIVE_ENV: NodeJS.ProcessEnv =
+  IS_NODE_TEST && !process.env.TELOS_HOME?.trim()
+    ? {
+        ...process.env,
+        TELOS_HOME: mkdtempSync(join(tmpdir(), 'telos-test-isolated-home-')),
+        TELOS_WORKSPACE:
+          process.env.TELOS_WORKSPACE?.trim() || mkdtempSync(join(tmpdir(), 'telos-test-isolated-ws-')),
+      }
+    : process.env
 
-loadEnv({ path: ENV_FILE })
+const INITIAL_HOME = resolveHome(EFFECTIVE_ENV, process.cwd())
+export const ENV_FILE = EFFECTIVE_ENV.TELOS_ENV_FILE?.trim()
+  ? resolveEnvFile(INITIAL_HOME, EFFECTIVE_ENV)
+  : IS_NODE_TEST
+    ? join(INITIAL_HOME, '.env')
+    : join(process.cwd(), '.env')
 
-export const APP_ROOT = resolveAppRoot(process.env, process.cwd())
-const HOME_DIR = resolveHome(process.env, process.cwd())
+if (!IS_NODE_TEST || EFFECTIVE_ENV.TELOS_ENV_FILE?.trim()) {
+  loadEnv({ path: ENV_FILE })
+}
+
+export const APP_ROOT = resolveAppRoot(EFFECTIVE_ENV, process.cwd())
+const HOME_DIR = resolveHome(EFFECTIVE_ENV, process.cwd())
 
 export interface BudgetLimit {
   maxTier: ModelTier
@@ -105,7 +121,7 @@ export const config: AppConfig = {
   port: Number(process.env.TELOS_PORT ?? 8787),
   host: process.env.TELOS_HOST ?? '127.0.0.1',
   home: ensureDir(HOME_DIR),
-  workspace: ensureDir(resolveWorkspace(process.env, process.cwd())),
+  workspace: ensureDir(resolveWorkspace(EFFECTIVE_ENV, process.cwd())),
   models: initialModels,
   defaultModelId: initialModels[0]?.id ?? null,
   externalServers: [],

@@ -37,10 +37,9 @@ if (!hasLock) {
   app.whenReady().then(async () => {
     debug('app ready')
     installAppMenu()
-    const userData = app.getPath('userData')
-    const home = join(userData, 'data')
-    const workspace = join(app.getPath('documents'), 'Telos')
-    const envFile = join(userData, '.env')
+    const home = process.env.TELOS_HOME?.trim() || join(app.getPath('home'), '.telos')
+    const workspace = process.env.TELOS_WORKSPACE?.trim() || join(app.getPath('documents'), 'Telos')
+    const envFile = process.env.TELOS_ENV_FILE?.trim() || join(home, '.env')
     await Promise.all([mkdir(home, { recursive: true }), mkdir(workspace, { recursive: true })])
 
     const port = Number(process.env.TELOS_PORT ?? 8787)

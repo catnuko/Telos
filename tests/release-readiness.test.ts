@@ -211,3 +211,51 @@ test('Docker one-click deployment files exist and define healthcheck & persisten
   assert.match(compose, /telos_home:\/data\/home/)
   assert.match(compose, /telos_workspace:\/data\/workspace/)
 })
+
+test('UI retains assistant view only, single bottom-left settings button, and standalone mobile pairing menu', () => {
+  assert.equal(existsSync('src/web/components/Aside.tsx'), false)
+  assert.equal(existsSync('src/web/components/StatusBar.tsx'), false)
+
+  const storeSrc = readFileSync('src/web/store.ts', 'utf8')
+  assert.doesNotMatch(storeSrc, /ViewMode|developer/)
+  assert.match(storeSrc, /'mobile'/)
+
+  const sidebarSrc = readFileSync('src/web/components/Sidebar.tsx', 'utf8')
+  assert.doesNotMatch(sidebarSrc, /side-foot-links|开发者视图|手机扫码 \/ 局域网/)
+  assert.match(sidebarSrc, /<strong>设置<\/strong>/)
+
+  const settingsSrc = readFileSync('src/web/components/SettingsDialog.tsx', 'utf8')
+  assert.doesNotMatch(settingsSrc, /开发者视图/)
+  assert.match(settingsSrc, /id:\s*'mobile',\s*label:\s*'移动端'/)
+  const workspaceIdx = settingsSrc.indexOf("section === 'workspace'")
+  const mobileIdx = settingsSrc.indexOf("section === 'mobile'")
+  const qrIdx = settingsSrc.indexOf('一键局域网 &amp; 手机扫码配对')
+  assert.ok(workspaceIdx > 0 && mobileIdx > workspaceIdx && qrIdx > mobileIdx)
+  // 模型选择必须是下拉框 (<select>) + 「获取模型」按钮，不再使用纯字符串 <input> 输入模型名
+  assert.match(settingsSrc, /获取模型/)
+  assert.match(settingsSrc, /aria-label="选择模型"/)
+  assert.doesNotMatch(settingsSrc, /模型名（Model ID）/)
+})
+
+test('Muse-style animated dolphin companion assets and 5-mood state machine are bundled cleanly', () => {
+  for (const file of [
+    'public/mascot/avatar.webp',
+    'public/mascot/idle.mp4',
+    'public/mascot/thinking.mp4',
+    'public/mascot/talking.mp4',
+    'public/mascot/happy.mp4',
+    'public/mascot/sleeping.mp4',
+    'assets/icon.icns',
+    'assets/icon.ico',
+    'assets/icon.png',
+  ]) {
+    assert.equal(existsSync(file), true, `Missing companion asset: ${file}`)
+  }
+
+  const companionSrc = readFileSync('src/web/components/Companion.tsx', 'utf8')
+  for (const mood of ['idle', 'thinking', 'talking', 'happy', 'sleeping']) {
+    assert.match(companionSrc, new RegExp(`'${mood}'`))
+  }
+  const chatSrc = readFileSync('src/web/components/Chat.tsx', 'utf8')
+  assert.match(chatSrc, /TelosCompanion/)
+})

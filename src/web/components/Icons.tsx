@@ -167,6 +167,15 @@ export function IconPaperclip({ size = 15, className }: IconProps) {
   )
 }
 
+export function IconSmartphone({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+      <path d="M10.5 18.5h3" />
+    </svg>
+  )
+}
+
 export function IconQr({ size = 15, className }: IconProps) {
   return (
     <svg {...base(size, className)}>
@@ -212,11 +221,11 @@ export function IconMenu({ size = 16, className }: IconProps) {
   )
 }
 
-/** Telos 晴空小白鲸伴侣形象（自适应深/浅双主题）。 */
+/** Telos 默认小海豚/小白鲸静态伴侣头像（历史消息轻量回退）。 */
 export function TelosOrb({ size = 28, className }: IconProps) {
   return (
     <img
-      src="/mascot.png"
+      src="/mascot/avatar.webp"
       alt="Telos"
       width={size}
       height={size}

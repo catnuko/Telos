@@ -12,6 +12,7 @@ import type {
 } from '../../shared/protocol'
 import { api, clock } from '../api'
 import { useStore } from '../store'
+import { COMPANION_MOOD_LABEL, TelosCompanion, useCompanionMood, type CompanionMood } from './Companion'
 import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconMenu, IconPaperclip, IconSend, IconSettings, IconStop, IconX, TelosOrb } from './Icons'
 import { Markdown } from './Markdown'
 
@@ -65,7 +66,6 @@ export function ChatPanel() {
   const connected = useStore((s) => s.connected)
   const settings = useStore((s) => s.settings)
   const meta = useStore((s) => s.meta)
-  const viewMode = useStore((s) => s.viewMode)
   const openSettings = useStore((s) => s.openSettings)
   const setActiveSpace = useStore((s) => s.setActiveSpace)
   const toggleMobileDrawer = useStore((s) => s.toggleMobileDrawer)
@@ -83,8 +83,8 @@ export function ChatPanel() {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const stickBottom = useRef(true)
+  const { mood: companionMood, isCelebrating, triggerHappy } = useCompanionMood()
 
-  const isDev = viewMode === 'developer'
   const session = sessions.find((s) => s.id === sessionId) ?? null
   const pendingApprovals = useMemo(
     () => Object.values(approvals).filter((a) => a.status === 'pending').length,
@@ -268,16 +268,10 @@ export function ChatPanel() {
           <div className="main-sub">
             {activeRun ? (
               <span className="run-chip is-live">
-                <span className="pulse" /> {isDev ? activeRun.title : '正在推进目标'} · 第 {activeRun.stepCount || 1} 步
+                <span className="pulse" /> 正在推进目标 · 第 {activeRun.stepCount || 1} 步
               </span>
             ) : (
               <span className="run-chip">{needsSetup ? '等待接入大脑' : '随时待命'}</span>
-            )}
-            {isDev && (
-              <>
-                <span className="sep">/</span>
-                <span className="mono">{sessionId ?? '—'}</span>
-              </>
             )}
           </div>
         </div>
@@ -316,24 +310,35 @@ export function ChatPanel() {
         {rows.length === 0 && (
           <EmptyState
             needsSetup={needsSetup}
+            mood={companionMood}
+            onInteract={triggerHappy}
             onPick={pickExample}
             onConnect={(proto) => openSettings('models', proto)}
           />
         )}
-        {rows.map((row) => {
+        {rows.map((row, idx) => {
           if (row.kind === 'message') {
+            const isLastRow = idx === rows.length - 1
             const streaming = Boolean(
-              activeRun && row.message.role === 'assistant' && row.message.runId === activeRun.id && row === rows[rows.length - 1],
+              activeRun && row.message.role === 'assistant' && row.message.runId === activeRun.id && isLastRow,
             )
-            return <MessageRow key={row.key} message={row.message} streaming={streaming} isDev={isDev} />
+            const celebrateLatest = Boolean(!activeRun && isCelebrating && row.message.role === 'assistant' && isLastRow)
+            return (
+              <MessageRow
+                key={row.key}
+                message={row.message}
+                streaming={streaming}
+                celebrating={celebrateLatest}
+              />
+            )
           }
-          if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} isDev={isDev} />
+          if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} />
           return <ApprovalRow key={row.key} approval={row.approval} />
         })}
         {showThinking && (
           <div className="thinking-row" aria-live="polite">
-            <TelosOrb size={22} />
-            <span>{isDev ? '主控正在调度' : '正在思考并规划资源'}</span>
+            <TelosCompanion mood="thinking" size={30} />
+            <span>正在思考并规划资源</span>
             <span className="thinking-dots" aria-hidden="true">
               <i />
               <i />
@@ -354,7 +359,7 @@ export function ChatPanel() {
         {!connected && (
           <div className="offline-banner" role="status">
             <span className="dot dot-off" />
-            <span>{isDev ? '与守护进程断开连接，正在自动重连…' : '本地服务暂时断开，正在自动重连…'}</span>
+            <span>本地服务暂时断开，正在自动重连…</span>
           </div>
         )}
         {needsSetup && rows.length > 0 && (
@@ -493,13 +498,19 @@ export function ChatPanel() {
 
 function EmptyState({
   needsSetup,
+  mood,
+  onInteract,
   onPick,
   onConnect,
 }: {
   needsSetup: boolean
+  mood: CompanionMood
+  onInteract: () => void
   onPick: (text: string) => void
   onConnect: (protocol: ModelProtocol) => void
 }) {
+  const [hoverMood, setHoverMood] = useState<CompanionMood | null>(null)
+  const stageMood: CompanionMood = hoverMood ?? mood
   const starters = [
     {
       icon: '🗂',
@@ -528,8 +539,14 @@ function EmptyState({
   ]
   return (
     <div className="empty muse-welcome">
-      <div className="welcome-orb-wrap">
-        <TelosOrb size={92} />
+      <div className="welcome-companion-stage">
+        <div className={`welcome-orb-wrap mood-${stageMood}`}>
+          <TelosCompanion mood={stageMood} size={138} interactive onInteract={onInteract} />
+        </div>
+        <button type="button" className="companion-mood-pill" onClick={onInteract}>
+          <span className={`companion-mood-dot mood-${stageMood}`} />
+          <span>{needsSetup && stageMood === 'sleeping' ? '等待接入大脑 · 点我唤醒' : COMPANION_MOOD_LABEL[stageMood]}</span>
+        </button>
       </div>
       <h2>嗨，今天想把什么事交给我？</h2>
       <p>
@@ -555,7 +572,13 @@ function EmptyState({
           </div>
         </div>
       ) : (
-        <div className="starter-grid">
+        <div
+          className="starter-grid"
+          onMouseEnter={() => {
+            if (mood === 'idle') setHoverMood('happy')
+          }}
+          onMouseLeave={() => setHoverMood(null)}
+        >
           {starters.map((item) => (
             <button key={item.title} className="starter-card" onClick={() => onPick(item.prompt)}>
               <span className="starter-icon">{item.icon}</span>
@@ -571,7 +594,15 @@ function EmptyState({
   )
 }
 
-function MessageRow({ message, streaming, isDev }: { message: Message; streaming: boolean; isDev: boolean }) {
+function MessageRow({
+  message,
+  streaming,
+  celebrating = false,
+}: {
+  message: Message
+  streaming: boolean
+  celebrating?: boolean
+}) {
   const [copied, setCopied] = useState(false)
   const isUser = message.role === 'user'
   const isWorker = message.agent === 'worker'
@@ -593,8 +624,14 @@ function MessageRow({ message, streaming, isDev }: { message: Message; streaming
           <span>你</span>
         ) : (
           <>
-            <TelosOrb size={24} />
-            <span>{isWorker ? (isDev ? '执行者' : '执行回报') : isDev ? '主控' : 'Telos'}</span>
+            {streaming ? (
+              <TelosCompanion mood="talking" size={26} />
+            ) : celebrating ? (
+              <TelosCompanion mood="happy" size={26} />
+            ) : (
+              <TelosOrb size={24} />
+            )}
+            <span>{isWorker ? '执行回报' : 'Telos'}</span>
           </>
         )}
         <span className="msg-time">{clock(message.createdAt)}</span>
@@ -632,16 +669,8 @@ function MessageRow({ message, streaming, isDev }: { message: Message; streaming
   )
 }
 
-function ToolRow({ tool, isDev }: { tool: ToolCallRecord; isDev: boolean }) {
+function ToolRow({ tool }: { tool: ToolCallRecord }) {
   const [open, setOpen] = useState(false)
-  const [task, setTask] = useState<Task | null>(null)
-  const tasks = useStore((s) => s.tasks)
-
-  useEffect(() => {
-    if (tool.name !== 'task_create' && tool.name !== 'task_update') return
-    const id = String((tool.args as Record<string, unknown>)?.id ?? '')
-    setTask(tasks[id] ?? null)
-  }, [tool, tasks])
 
   const args = (tool.args ?? {}) as Record<string, unknown>
   const summary = (() => {
@@ -669,10 +698,8 @@ function ToolRow({ tool, isDev }: { tool: ToolCallRecord; isDev: boolean }) {
       <button className="tool-head" onClick={() => setOpen((v) => !v)}>
         <span className={`tool-dot tool-dot-${tool.status}`} />
         <span className="tool-name">{TOOL_LABELS[tool.name] ?? tool.name}</span>
-        {isDev && <span className="tool-code mono">{tool.name}</span>}
         {summary && <span className="tool-summary">{String(summary).slice(0, 96)}</span>}
         <span className="tool-tail">
-          {isDev && tool.durationMs != null && <span className="mono">{tool.durationMs}ms</span>}
           <IconChevron size={12} className={open ? 'rot' : ''} />
         </span>
       </button>
@@ -686,14 +713,6 @@ function ToolRow({ tool, isDev }: { tool: ToolCallRecord; isDev: boolean }) {
             <div className="tool-block">
               <span className="tool-label">{tool.error ? '错误' : '结果'}</span>
               <pre>{tool.error ?? tool.result}</pre>
-            </div>
-          )}
-          {task && isDev && (
-            <div className="tool-block">
-              <span className="tool-label">关联任务</span>
-              <span className="mono">
-                {task.id} · {task.phase}
-              </span>
             </div>
           )}
         </div>

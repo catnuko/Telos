@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { extractTextFromHtml } from '../src/daemon/browser'
-import { callExternalTool, probeExternalServer } from '../src/daemon/mcp-client'
 import { computeNextRun, cronMatchesDate, SchedulerLoop, validateCron } from '../src/daemon/scheduler'
 
 const home = mkdtempSync(join(tmpdir(), 'telos-phase3-home-'))
@@ -15,6 +14,10 @@ process.env.TELOS_HOME = home
 process.env.TELOS_WORKSPACE = workspace
 process.env.TELOS_APPROVAL = 'auto'
 
+const { config } = await import('../src/daemon/config')
+config.home = home
+config.workspace = workspace
+const { callExternalTool, probeExternalServer } = await import('../src/daemon/mcp-client')
 const { Engine } = await import('../src/daemon/engine')
 const { saveSettings, recordExternalProbe } = await import('../src/daemon/settings')
 
