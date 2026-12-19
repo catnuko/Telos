@@ -1,5 +1,14 @@
-import { app, BrowserWindow, dialog, Menu, shell, type MenuItemConstructorOptions } from 'electron'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  nativeImage,
+  shell,
+  type MenuItemConstructorOptions,
+  type NativeImage,
+} from 'electron'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DaemonController } from './daemon'
@@ -36,6 +45,7 @@ if (!hasLock) {
 
   app.whenReady().then(async () => {
     debug('app ready')
+    applyMacDockIcon(app.getAppPath())
     installAppMenu()
     const home = process.env.TELOS_HOME?.trim() || join(app.getPath('home'), '.telos')
     const workspace = process.env.TELOS_WORKSPACE?.trim() || join(app.getPath('documents'), 'Telos')
@@ -87,13 +97,42 @@ if (!hasLock) {
   })
 }
 
+function resolveIconImage(appRoot: string, candidates: string[]): NativeImage | undefined {
+  for (const rel of candidates) {
+    const full = join(appRoot, rel)
+    if (!existsSync(full)) continue
+    const image = nativeImage.createFromPath(full)
+    if (!image.isEmpty()) return image
+  }
+  return undefined
+}
+
+function applyMacDockIcon(appRoot: string): void {
+  if (process.platform !== 'darwin' || !app.dock) return
+  const dockIcon = resolveIconImage(appRoot, [
+    join('assets', 'icon-dock.png'),
+    join('assets', 'icon.png'),
+    join('public', 'mascot.png'),
+    join('dist', 'web', 'mascot.png'),
+  ])
+  if (dockIcon) app.dock.setIcon(dockIcon)
+}
+
 function createWindow(dev: boolean, port: number): void {
+  const windowIcon = resolveIconImage(
+    app.getAppPath(),
+    process.platform === 'win32'
+      ? [join('assets', 'icon.ico'), join('assets', 'icon.png'), join('dist', 'web', 'mascot.png')]
+      : [join('assets', 'icon.png'), join('assets', 'icon-dock.png'), join('dist', 'web', 'mascot.png')],
+  )
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 680,
     minHeight: 560,
     title: 'Telos',
+    ...(windowIcon ? { icon: windowIcon } : {}),
     backgroundColor: '#f4f8fc',
     autoHideMenuBar: true,
     webPreferences: {

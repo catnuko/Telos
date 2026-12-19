@@ -40,3 +40,11 @@ test('windows packaging also creates a portable zip', () => {
   assert.match(source, /Compress-Archive/)
   assert.match(source, /Telos-0\.1\.0-win64\.zip/)
 })
+
+test('desktop main process sets real dolphin icon on macOS Dock and BrowserWindow in dev & prod', () => {
+  assert.equal(existsSync('assets/icon-dock.png'), true)
+  const mainSrc = readFileSync('desktop/main.ts', 'utf8')
+  assert.match(mainSrc, /app\.dock\.setIcon/)
+  assert.match(mainSrc, /icon-dock\.png/)
+  assert.match(mainSrc, /windowIcon \? \{ icon: windowIcon \}/)
+})
