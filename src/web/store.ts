@@ -3,6 +3,7 @@ import type {
   Approval,
   DaemonMeta,
   HarnessEvent,
+  LiveBrowserState,
   Message,
   ModelProtocol,
   Resource,
@@ -19,6 +20,7 @@ export type SettingsSection = 'models' | 'external' | 'mobile' | 'workspace' | '
 export type MobileDrawer = 'none' | 'sidebar'
 export type AuthStatus = 'checking' | 'ok' | 'locked'
 export type ActiveSpace = 'chat' | 'goals' | 'automations' | 'capabilities' | 'memory'
+export type LiveWorkspaceTab = 'browser' | 'terminal'
 
 export interface Toast {
   id: string
@@ -31,6 +33,7 @@ interface State {
   authStatus: AuthStatus
   authRequired: boolean
   connected: boolean
+  kickedReason: string | null
   meta: DaemonMeta | null
   sessions: Session[]
   messages: Record<string, Message>
@@ -49,10 +52,15 @@ interface State {
   settings: SettingsState | null
   mobileDrawer: MobileDrawer
   activeSpace: ActiveSpace
+  liveBrowser: LiveBrowserState | null
+  liveWorkspaceOpen: boolean
+  liveWorkspaceTab: LiveWorkspaceTab
+  composerFocused: boolean
   hydrate(state: WireState, meta: DaemonMeta): void
   apply(ev: HarnessEvent): void
   setAuth(status: AuthStatus, required?: boolean): void
   setConnected(v: boolean): void
+  setKickedReason(reason: string | null): void
   setActive(id: string): void
   dismissToast(id: string): void
   notify(level: Toast['level'], text: string): void
@@ -63,6 +71,11 @@ interface State {
   setMobileDrawer(drawer: MobileDrawer): void
   toggleMobileDrawer(drawer: Exclude<MobileDrawer, 'none'>): void
   setActiveSpace(space: ActiveSpace): void
+  setLiveBrowser(state: LiveBrowserState): void
+  setLiveWorkspaceOpen(open: boolean, tab?: LiveWorkspaceTab): void
+  toggleLiveWorkspace(tab?: LiveWorkspaceTab): void
+  setLiveWorkspaceTab(tab: LiveWorkspaceTab): void
+  setComposerFocused(focused: boolean): void
 }
 
 function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
@@ -71,10 +84,13 @@ function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
   return out
 }
 
+const BROWSER_TOOLS = new Set(['browser_open', 'browser_act', 'browser_screenshot'])
+
 export const useStore = create<State>()((set, get) => ({
   authStatus: 'checking',
   authRequired: false,
   connected: false,
+  kickedReason: null,
   meta: null,
   sessions: [],
   messages: {},
@@ -93,6 +109,10 @@ export const useStore = create<State>()((set, get) => ({
   settings: null,
   mobileDrawer: 'none',
   activeSpace: 'chat',
+  liveBrowser: null,
+  liveWorkspaceOpen: false,
+  liveWorkspaceTab: 'browser',
+  composerFocused: false,
 
   setSettingsOpen(v) {
     set({ settingsOpen: v, ...(!v ? { pendingAddProtocol: null } : {}) })
@@ -125,6 +145,43 @@ export const useStore = create<State>()((set, get) => ({
 
   setActiveSpace(space) {
     set({ activeSpace: space, mobileDrawer: 'none' })
+  },
+
+  setLiveBrowser(state) {
+    set((prev) => ({
+      liveBrowser: state,
+      // 当浏览器首次激活或进入接管模式时，若当前在聊天空间则自动展开实时视窗（类 Muse 行为）
+      liveWorkspaceOpen:
+        prev.liveWorkspaceOpen || (state.active && !prev.liveBrowser?.active && prev.activeSpace === 'chat'),
+    }))
+  },
+
+  setLiveWorkspaceOpen(open, tab) {
+    set((prev) => ({
+      liveWorkspaceOpen: open,
+      ...(tab ? { liveWorkspaceTab: tab } : {}),
+      ...(open && !tab ? { liveWorkspaceTab: prev.liveWorkspaceTab } : {}),
+    }))
+  },
+
+  toggleLiveWorkspace(tab) {
+    set((prev) => {
+      if (tab && prev.liveWorkspaceOpen && prev.liveWorkspaceTab !== tab) {
+        return { liveWorkspaceTab: tab }
+      }
+      return {
+        liveWorkspaceOpen: !prev.liveWorkspaceOpen,
+        ...(tab ? { liveWorkspaceTab: tab } : {}),
+      }
+    })
+  },
+
+  setLiveWorkspaceTab(tab) {
+    set({ liveWorkspaceTab: tab })
+  },
+
+  setComposerFocused(focused) {
+    set({ composerFocused: focused })
   },
 
   hydrate(state, meta) {
@@ -189,7 +246,14 @@ export const useStore = create<State>()((set, get) => ({
       case 'tool.started':
       case 'tool.finished': {
         const tool = ev.payload as ToolCallRecord
-        set({ tools: { ...s.tools, [tool.callId]: tool } })
+        const autoOpenBrowser =
+          ev.type === 'tool.started' &&
+          tool.sessionId === s.activeSessionId &&
+          BROWSER_TOOLS.has(tool.name)
+        set({
+          tools: { ...s.tools, [tool.callId]: tool },
+          ...(autoOpenBrowser ? { liveWorkspaceOpen: true, liveWorkspaceTab: 'browser' as const } : {}),
+        })
         break
       }
       case 'task.upsert': {
@@ -248,12 +312,17 @@ export const useStore = create<State>()((set, get) => ({
     set((prev) => ({
       authStatus: status,
       authRequired: required ?? prev.authRequired,
+      ...(status === 'ok' ? { kickedReason: null } : {}),
       ...(status === 'locked' ? { connected: false, settingsOpen: false } : {}),
     }))
   },
 
   setConnected(v) {
     set({ connected: v })
+  },
+
+  setKickedReason(reason) {
+    set({ kickedReason: reason, ...(reason ? { connected: false } : {}) })
   },
 
   setActive(id) {

@@ -13,7 +13,7 @@ import type {
   TaskAllocation,
   TaskPhase,
 } from '../shared/protocol'
-import { browserOpen, browserScreenshot } from './browser'
+import { browserAct, browserOpen, browserScreenshot } from './browser'
 import { callExternalTool, probeExternalServer } from './mcp-client'
 import type { ToolSchema } from './provider'
 import { getExternalServerById, recordExternalProbe } from './settings'
@@ -513,11 +513,63 @@ export const workerTools: ToolDef[] = [
   },
   {
     name: 'browser_open',
-    description: '用真实无头浏览器打开并渲染网页（支持 JS 动态内容、SPA、比价与资讯页），提取页面标题与正文文本。',
+    description: '用真实无头浏览器打开并渲染网页（支持 JS 动态内容、SPA、比价与资讯页），画面会同步到用户界面的实时浏览器视窗，提取页面标题、正文文本与可交互元素。',
     effect: 'read',
     parameters: schema({ url: { type: 'string', description: '完整 http/https 网页地址' } }, ['url']),
     async run(args) {
       const text = await browserOpen(str(args.url, 'url'))
+      return { text }
+    },
+  },
+  {
+    name: 'browser_act',
+    description:
+      '在当前已打开的实时浏览器页面中点击按钮/链接、输入文字、按键、滚动或重新读取页面（如遇到登录或验证码，也可提示用户在右侧「实时浏览器」点击「接管操作」完成后交还）。',
+    effect: 'write',
+    parameters: schema(
+      {
+        action: {
+          type: 'string',
+          enum: ['click_text', 'click_selector', 'click_xy', 'type', 'key', 'scroll', 'read'],
+          description: '操作类型：按可见文字点击 / 按 CSS 选择器点击 / 按比例坐标点击 / 输入文本 / 按键 / 滚动 / 读取最新页面',
+        },
+        text: { type: 'string', description: 'click_text 的目标文字，或 type 要输入的文本' },
+        selector: { type: 'string', description: 'click_selector 的 CSS 选择器' },
+        xRatio: { type: 'number', description: 'click_xy 的横向比例坐标（0~1）' },
+        yRatio: { type: 'number', description: 'click_xy 的纵向比例坐标（0~1）' },
+        key: { type: 'string', description: 'key 操作的按键名，如 Enter、Tab、Escape、Backspace、ArrowDown' },
+        deltaY: { type: 'number', description: 'scroll 的纵向像素偏移，正数向下、负数向上，默认 420' },
+        submit: { type: 'boolean', description: 'type 输入后是否自动按回车提交' },
+      },
+      ['action'],
+    ),
+    async run(args, ctx) {
+      const action = str(args.action, 'action') as
+        | 'click_selector'
+        | 'click_text'
+        | 'click_xy'
+        | 'type'
+        | 'key'
+        | 'scroll'
+        | 'read'
+      if (action !== 'read' && action !== 'scroll') {
+        const ok = await ctx.requestApproval({
+          tool: 'browser_act',
+          title: `浏览器操作：${action}`,
+          detail: JSON.stringify(args, null, 2),
+        })
+        if (!ok) throw new Error('用户拒绝浏览器交互操作')
+      }
+      const text = await browserAct({
+        action,
+        ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
+        ...(typeof args.text === 'string' ? { text: args.text } : {}),
+        ...(typeof args.xRatio === 'number' ? { xRatio: args.xRatio } : {}),
+        ...(typeof args.yRatio === 'number' ? { yRatio: args.yRatio } : {}),
+        ...(typeof args.key === 'string' ? { key: args.key } : {}),
+        ...(typeof args.deltaY === 'number' ? { deltaY: args.deltaY } : {}),
+        ...(typeof args.submit === 'boolean' ? { submit: args.submit } : {}),
+      })
       return { text }
     },
   },

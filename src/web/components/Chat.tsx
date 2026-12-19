@@ -7,13 +7,26 @@ import type {
   ModelProtocol,
   Run,
   SettingsState,
-  Task,
   ToolCallRecord,
 } from '../../shared/protocol'
 import { api, clock } from '../api'
 import { useStore } from '../store'
 import { COMPANION_MOOD_LABEL, TelosCompanion, useCompanionMood, type CompanionMood } from './Companion'
-import { IconArrowDown, IconCheck, IconChevron, IconCopy, IconMenu, IconPaperclip, IconSend, IconSettings, IconStop, IconX, TelosOrb } from './Icons'
+import {
+  IconArrowDown,
+  IconCheck,
+  IconChevron,
+  IconCopy,
+  IconMenu,
+  IconPaperclip,
+  IconSend,
+  IconSettings,
+  IconStop,
+  IconTerminal,
+  IconX,
+  TelosOrb,
+} from './Icons'
+import { LiveWorkspace } from './LiveWorkspace'
 import { Markdown } from './Markdown'
 
 const TOOL_LABELS: Record<string, string> = {
@@ -30,6 +43,7 @@ const TOOL_LABELS: Record<string, string> = {
   fs_write: '写入文件',
   web_fetch: '抓取网页',
   browser_open: '浏览器访问网页',
+  browser_act: '浏览器页面交互',
   browser_screenshot: '网页截图',
   mcp_list_tools: '查看外部工具',
   mcp_call: '调用外部服务/设备',
@@ -69,6 +83,10 @@ export function ChatPanel() {
   const openSettings = useStore((s) => s.openSettings)
   const setActiveSpace = useStore((s) => s.setActiveSpace)
   const toggleMobileDrawer = useStore((s) => s.toggleMobileDrawer)
+  const liveBrowser = useStore((s) => s.liveBrowser)
+  const liveWorkspaceOpen = useStore((s) => s.liveWorkspaceOpen)
+  const toggleLiveWorkspace = useStore((s) => s.toggleLiveWorkspace)
+  const setComposerFocused = useStore((s) => s.setComposerFocused)
   const notify = useStore((s) => s.notify)
 
   const [draft, setDraft] = useState('')
@@ -82,6 +100,7 @@ export function ChatPanel() {
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const blurTimerRef = useRef<number | undefined>(undefined)
   const stickBottom = useRef(true)
   const { mood: companionMood, isCelebrating, triggerHappy } = useCompanionMood()
 
@@ -92,6 +111,8 @@ export function ChatPanel() {
   )
   const currentPreset: BudgetPreset = settings?.budgetPreset ?? meta?.budgetPreset ?? 'balanced'
   const needsSetup = Boolean(settings && !settings.ready)
+  const isBrowserActive = Boolean(liveBrowser?.active)
+  const isUserTakeover = liveBrowser?.controlMode === 'user'
 
   const activeRun = useMemo(() => {
     const list = Object.values(runs).filter(
@@ -99,6 +120,15 @@ export function ChatPanel() {
     )
     return list[list.length - 1] ?? null
   }, [runs, sessionId])
+
+  const runningToolLabel = useMemo(() => {
+    const activeTools = Object.values(tools)
+      .filter((t) => t.sessionId === sessionId && t.status === 'running')
+      .sort((a, b) => b.seq - a.seq)
+    const top = activeTools[0]
+    if (!top) return ''
+    return TOOL_LABELS[top.name] ?? top.name
+  }, [tools, sessionId])
 
   const rows = useMemo<Row[]>(() => {
     if (!sessionId) return []
@@ -137,6 +167,14 @@ export function ChatPanel() {
     setShowJump(false)
   }, [sessionId])
 
+  useEffect(
+    () => () => {
+      window.clearTimeout(blurTimerRef.current)
+      setComposerFocused(false)
+    },
+    [setComposerFocused],
+  )
+
   useEffect(() => {
     const el = scroller.current
     if (!el || !stickBottom.current) return
@@ -147,7 +185,9 @@ export function ChatPanel() {
     const el = inputRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(220, Math.max(68, el.scrollHeight))}px`
+    const cap = window.innerWidth <= 800 ? 116 : 220
+    const floor = window.innerWidth <= 800 ? 48 : 64
+    el.style.height = `${Math.min(cap, Math.max(floor, el.scrollHeight))}px`
   }, [draft])
 
   function jumpToBottom() {
@@ -252,6 +292,21 @@ export function ChatPanel() {
     await api(`/api/runs/${activeRun.id}/cancel`, { method: 'POST' }).catch(() => undefined)
   }
 
+  const companionSubtitle = useMemo(() => {
+    if (isUserTakeover) return '你已接管实时浏览器，操作完点右侧可交还给我'
+    if (runningToolLabel) return `正在执行：${runningToolLabel}…`
+    if (activeRun) return `正在推进目标 · 第 ${activeRun.stepCount || 1} 步`
+    if (isBrowserActive && liveBrowser?.url) {
+      try {
+        return `浏览器在线 · ${new URL(liveBrowser.url).host}`
+      } catch {
+        return '实时浏览器已就绪'
+      }
+    }
+    if (needsSetup) return '点击右侧设置连接模型大脑即可启程'
+    return '随时陪伴在侧 · 轻点小海豚可互动'
+  }, [isUserTakeover, runningToolLabel, activeRun, isBrowserActive, liveBrowser?.url, needsSetup])
+
   return (
     <main className="main">
       <header className="main-head">
@@ -287,6 +342,17 @@ export function ChatPanel() {
             </button>
           )}
           <button
+            className={`status-pill-btn${liveWorkspaceOpen || isUserTakeover ? ' is-live-ws' : ''}`}
+            onClick={() => toggleLiveWorkspace()}
+            title="打开或收起本机实时浏览器与终端视窗"
+          >
+            <span className={`live-ws-dot${isBrowserActive ? (isUserTakeover ? ' is-user' : ' is-on') : ''}`} />
+            <IconTerminal size={13} />
+            <span className="hide-mobile">
+              {isUserTakeover ? '接管中' : liveWorkspaceOpen ? '收起视窗' : '本机视窗'}
+            </span>
+          </button>
+          <button
             className={`status-pill-btn${needsSetup ? ' is-attn' : ''}`}
             onClick={() => openSettings('models')}
             title="打开设置（⌘,）"
@@ -297,200 +363,251 @@ export function ChatPanel() {
         </div>
       </header>
 
-      <div
-        className="stream"
-        ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-          stickBottom.current = gap < 96
-          setShowJump(gap > 180)
-        }}
-      >
-        {rows.length === 0 && (
-          <EmptyState
-            needsSetup={needsSetup}
-            mood={companionMood}
-            onInteract={triggerHappy}
-            onPick={pickExample}
-            onConnect={(proto) => openSettings('models', proto)}
-          />
-        )}
-        {rows.map((row, idx) => {
-          if (row.kind === 'message') {
-            const isLastRow = idx === rows.length - 1
-            const streaming = Boolean(
-              activeRun && row.message.role === 'assistant' && row.message.runId === activeRun.id && isLastRow,
-            )
-            const celebrateLatest = Boolean(!activeRun && isCelebrating && row.message.role === 'assistant' && isLastRow)
-            return (
-              <MessageRow
-                key={row.key}
-                message={row.message}
-                streaming={streaming}
-                celebrating={celebrateLatest}
-              />
-            )
-          }
-          if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} />
-          return <ApprovalRow key={row.key} approval={row.approval} />
-        })}
-        {showThinking && (
-          <div className="thinking-row" aria-live="polite">
-            <TelosCompanion mood="thinking" size={30} />
-            <span>正在思考并规划资源</span>
-            <span className="thinking-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </div>
-        )}
-      </div>
-
-      <div className="composer-wrap">
-        {showJump && (
-          <button className={`jump-bottom${activeRun ? ' is-live' : ''}`} onClick={jumpToBottom}>
-            {activeRun && <span className="pulse" />}
-            <IconArrowDown size={13} />
-            <span>{activeRun ? '正在输出 · 回到底部' : '回到底部'}</span>
-          </button>
-        )}
-        {!connected && (
-          <div className="offline-banner" role="status">
-            <span className="dot dot-off" />
-            <span>本地服务暂时断开，正在自动重连…</span>
-          </div>
-        )}
-        {needsSetup && rows.length > 0 && (
-          <button className="setup-banner" onClick={() => openSettings('models')}>
-            <span>还没有连接可用的模型。添加一个 OpenAI 或 Anthropic 兼容接口即可继续。</span>
-            <span className="setup-go">去连接 →</span>
-          </button>
-        )}
-        {error && <div className="composer-error">{error}</div>}
-        <div
-          className={`composer${dragging ? ' is-dragging' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault()
-            if (!dragging) setDragging(true)
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget === e.target) setDragging(false)
-          }}
-          onDrop={(e) => {
-            e.preventDefault()
-            setDragging(false)
-            if (e.dataTransfer.files?.length) void uploadFiles(e.dataTransfer.files)
-          }}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.py,.ts,.tsx,.js,.log,.yaml,.yml"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              if (e.target.files?.length) void uploadFiles(e.target.files)
-              e.target.value = ''
-            }}
-          />
-          {(pendingAttachments.length > 0 || uploadingCount > 0) && (
-            <div className="attach-strip">
-              {pendingAttachments.map((att) => (
-                <div key={att.id} className={`attach-chip${att.kind === 'image' ? ' is-img' : ''}`}>
-                  {att.kind === 'image' ? (
-                    <img src={att.url} alt={att.name} className="attach-thumb" />
-                  ) : (
-                    <span className="attach-file-icon">📄</span>
-                  )}
-                  <span className="attach-meta">
-                    <strong title={att.name}>{att.name}</strong>
-                    <em>{Math.max(1, Math.round(att.size / 1024))} KB</em>
-                  </span>
-                  <button
-                    className="attach-rm"
-                    onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
-                    title="移除附件"
-                    aria-label="移除附件"
-                  >
-                    <IconX size={12} />
-                  </button>
+      <div className={`chat-stage${liveWorkspaceOpen ? ' has-live-ws' : ''}`}>
+        <div className="chat-main-col">
+          {rows.length > 0 && (
+            <div className="companion-dock-wrap">
+              <div className={`companion-dock mood-${companionMood}`}>
+                <div className={`companion-dock-avatar mood-${companionMood}`}>
+                  <TelosCompanion mood={companionMood} size={50} interactive onInteract={triggerHappy} />
                 </div>
-              ))}
-              {uploadingCount > 0 && <span className="attach-uploading">正在上传 {uploadingCount} 个文件…</span>}
+                <div className="companion-dock-info">
+                  <div className="companion-dock-title">
+                    <strong>Telos</strong>
+                    <span className={`companion-mood-tag mood-${companionMood}`}>
+                      <i className={`companion-mood-dot mood-${companionMood}`} />
+                      {COMPANION_MOOD_LABEL[companionMood]}
+                    </span>
+                  </div>
+                  <p className="companion-dock-sub">{companionSubtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  className={`companion-ws-btn${liveWorkspaceOpen || isBrowserActive ? ' is-active' : ''}`}
+                  onClick={() => toggleLiveWorkspace('browser')}
+                >
+                  <span className={`live-ws-dot${isBrowserActive ? (isUserTakeover ? ' is-user' : ' is-on') : ''}`} />
+                  <span>{isUserTakeover ? '浏览器接管中' : liveWorkspaceOpen ? '隐藏浏览器' : '实时浏览器'}</span>
+                </button>
+              </div>
             </div>
           )}
-          <textarea
-            ref={inputRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onPaste={(e) => {
-              const items = Array.from(e.clipboardData?.items ?? [])
-              const pastedFiles = items
-                .filter((it) => it.kind === 'file')
-                .map((it) => it.getAsFile())
-                .filter((f): f is File => f !== null)
-              if (pastedFiles.length > 0) {
-                e.preventDefault()
-                void uploadFiles(pastedFiles)
-              }
+
+          <div
+            className="stream"
+            ref={scroller}
+            onScroll={(e) => {
+              const el = e.currentTarget
+              const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+              stickBottom.current = gap < 96
+              setShowJump(gap > 180)
             }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault()
-                void send()
+          >
+            {rows.length === 0 && (
+              <EmptyState
+                needsSetup={needsSetup}
+                mood={companionMood}
+                onInteract={triggerHappy}
+                onPick={pickExample}
+                onConnect={(proto) => openSettings('models', proto)}
+              />
+            )}
+            {rows.map((row, idx) => {
+              if (row.kind === 'message') {
+                const isLastRow = idx === rows.length - 1
+                const streaming = Boolean(
+                  activeRun && row.message.role === 'assistant' && row.message.runId === activeRun.id && isLastRow,
+                )
+                const celebrateLatest = Boolean(!activeRun && isCelebrating && row.message.role === 'assistant' && isLastRow)
+                return (
+                  <MessageRow
+                    key={row.key}
+                    message={row.message}
+                    streaming={streaming}
+                    celebrating={celebrateLatest}
+                  />
+                )
               }
-            }}
-            placeholder={
-              !connected
-                ? '等待重新连接本地服务…'
-                : needsSetup
-                  ? '先点击上方连接一个模型接口，然后在这里交代任务…'
-                  : activeRun
-                    ? '助手正在处理中…可随时点右上角停止'
-                    : '直接告诉我你想办什么事——支持拖入/粘贴截图与文档，复杂任务自动分配模型与工具。'
-            }
-            rows={2}
-          />
-          <div className="composer-foot">
-            <div className="composer-left">
-              <button
-                className="attach-btn"
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={!connected || uploadingCount > 0}
-                title="上传图片或文件（支持拖拽与粘贴截图）"
-                aria-label="上传图片或文件"
-              >
-                <IconPaperclip size={15} />
-                <span className="hide-mobile">附件</span>
-              </button>
-              <div className="budget-pills" role="group" aria-label="资源预算档位">
-                {BUDGET_PRESETS.map((p) => (
-                  <button
-                    key={p.value}
-                    className={`budget-pill${currentPreset === p.value ? ' is-on' : ''}`}
-                    onClick={() => void switchBudget(p.value)}
-                    disabled={switchingBudget || !connected}
-                    title={p.hint}
-                  >
-                    {p.label}
-                  </button>
-                ))}
+              if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} />
+              return <ApprovalRow key={row.key} approval={row.approval} />
+            })}
+            {showThinking && (
+              <div className="thinking-row-wrap">
+                <div className="thinking-row" aria-live="polite">
+                  <TelosCompanion mood="thinking" size={30} />
+                  <span>正在思考并规划资源</span>
+                  <span className="thinking-dots" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </div>
               </div>
-              <span className="hint hide-mobile">Enter 发送 · ⌘, 设置</span>
-            </div>
-            <button
-              className="send-btn"
-              onClick={() => void send()}
-              disabled={(!draft.trim() && pendingAttachments.length === 0) || sending || uploadingCount > 0 || !!activeRun || !connected}
+            )}
+          </div>
+
+          <div className="composer-wrap">
+            {showJump && (
+              <button className={`jump-bottom${activeRun ? ' is-live' : ''}`} onClick={jumpToBottom}>
+                {activeRun && <span className="pulse" />}
+                <IconArrowDown size={13} />
+                <span>{activeRun ? '正在输出 · 回到底部' : '回到底部'}</span>
+              </button>
+            )}
+            {!connected && (
+              <div className="offline-banner" role="status">
+                <span className="dot dot-off" />
+                <span>本地服务暂时断开，正在自动重连…</span>
+              </div>
+            )}
+            {needsSetup && rows.length > 0 && (
+              <button className="setup-banner" onClick={() => openSettings('models')}>
+                <span>还没有连接可用的模型。添加一个 OpenAI 或 Anthropic 兼容接口即可继续。</span>
+                <span className="setup-go">去连接 →</span>
+              </button>
+            )}
+            {error && <div className="composer-error">{error}</div>}
+            <div
+              className={`composer${dragging ? ' is-dragging' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault()
+                if (!dragging) setDragging(true)
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget === e.target) setDragging(false)
+              }}
+              onDrop={(e) => {
+                e.preventDefault()
+                setDragging(false)
+                if (e.dataTransfer.files?.length) void uploadFiles(e.dataTransfer.files)
+              }}
             >
-              <IconSend size={15} />
-              发送
-            </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.py,.ts,.tsx,.js,.log,.yaml,.yml"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files?.length) void uploadFiles(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+              {(pendingAttachments.length > 0 || uploadingCount > 0) && (
+                <div className="attach-strip">
+                  {pendingAttachments.map((att) => (
+                    <div key={att.id} className={`attach-chip${att.kind === 'image' ? ' is-img' : ''}`}>
+                      {att.kind === 'image' ? (
+                        <img src={att.url} alt={att.name} className="attach-thumb" />
+                      ) : (
+                        <span className="attach-file-icon">📄</span>
+                      )}
+                      <span className="attach-meta">
+                        <strong title={att.name}>{att.name}</strong>
+                        <em>{Math.max(1, Math.round(att.size / 1024))} KB</em>
+                      </span>
+                      <button
+                        className="attach-rm"
+                        onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                        title="移除附件"
+                        aria-label="移除附件"
+                      >
+                        <IconX size={12} />
+                      </button>
+                    </div>
+                  ))}
+                  {uploadingCount > 0 && <span className="attach-uploading">正在上传 {uploadingCount} 个文件…</span>}
+                </div>
+              )}
+              <textarea
+                ref={inputRef}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onFocus={() => {
+                  window.clearTimeout(blurTimerRef.current)
+                  setComposerFocused(true)
+                  if (stickBottom.current) {
+                    window.setTimeout(() => {
+                      scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
+                    }, 120)
+                    window.setTimeout(() => {
+                      scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
+                    }, 340)
+                  }
+                }}
+                onBlur={() => {
+                  blurTimerRef.current = window.setTimeout(() => setComposerFocused(false), 120)
+                }}
+                onPaste={(e) => {
+                  const items = Array.from(e.clipboardData?.items ?? [])
+                  const pastedFiles = items
+                    .filter((it) => it.kind === 'file')
+                    .map((it) => it.getAsFile())
+                    .filter((f): f is File => f !== null)
+                  if (pastedFiles.length > 0) {
+                    e.preventDefault()
+                    void uploadFiles(pastedFiles)
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    e.preventDefault()
+                    void send()
+                  }
+                }}
+                placeholder={
+                  !connected
+                    ? '等待重新连接本地服务…'
+                    : needsSetup
+                      ? '先点击上方连接一个模型接口，然后在这里交代任务…'
+                      : activeRun
+                        ? '助手正在处理中…可随时点右上角停止'
+                        : '直接告诉我你想办什么事——支持拖入/粘贴截图与文档，复杂任务自动分配模型与工具。'
+                }
+                rows={2}
+              />
+              <div className="composer-foot">
+                <div className="composer-left">
+                  <button
+                    className="attach-btn"
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={!connected || uploadingCount > 0}
+                    title="上传图片或文件（支持拖拽与粘贴截图）"
+                    aria-label="上传图片或文件"
+                  >
+                    <IconPaperclip size={15} />
+                    <span className="hide-mobile">附件</span>
+                  </button>
+                  <div className="budget-pills" role="group" aria-label="资源预算档位">
+                    {BUDGET_PRESETS.map((p) => (
+                      <button
+                        key={p.value}
+                        className={`budget-pill${currentPreset === p.value ? ' is-on' : ''}`}
+                        onClick={() => void switchBudget(p.value)}
+                        disabled={switchingBudget || !connected}
+                        title={p.hint}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="hint hide-mobile">Enter 发送 · ⌘, 设置</span>
+                </div>
+                <button
+                  className="send-btn"
+                  onClick={() => void send()}
+                  disabled={(!draft.trim() && pendingAttachments.length === 0) || sending || uploadingCount > 0 || !!activeRun || !connected}
+                >
+                  <IconSend size={15} />
+                  发送
+                </button>
+              </div>
+            </div>
           </div>
         </div>
+
+        <LiveWorkspace />
       </div>
     </main>
   )
@@ -526,9 +643,9 @@ function EmptyState({
     },
     {
       icon: '🌐',
-      title: '网页调研与对比',
-      desc: '调用本机无头浏览器浏览网页并汇总结论',
-      prompt: '用无头浏览器帮我调研今天值得关注的 AI 工具动态，整理成 5 条简报',
+      title: '可视化网页浏览与接管',
+      desc: '调用实时浏览器打开网页，你可随时在右侧视窗接管操作',
+      prompt: '用浏览器打开 Hacker News 首页，帮我挑出今天最值得看的 5 条技术讨论',
     },
     {
       icon: '⏰',
@@ -671,8 +788,10 @@ function MessageRow({
 
 function ToolRow({ tool }: { tool: ToolCallRecord }) {
   const [open, setOpen] = useState(false)
+  const setLiveWorkspaceOpen = useStore((s) => s.setLiveWorkspaceOpen)
 
   const args = (tool.args ?? {}) as Record<string, unknown>
+  const isBrowserTool = tool.name === 'browser_open' || tool.name === 'browser_act' || tool.name === 'browser_screenshot'
   const summary = (() => {
     if (tool.name === 'delegate_task') {
       const parts: string[] = []
@@ -688,6 +807,7 @@ function ToolRow({ tool }: { tool: ToolCallRecord }) {
       (typeof args.command === 'string' && args.command) ||
       (typeof args.path === 'string' && args.path) ||
       (typeof args.url === 'string' && args.url) ||
+      (typeof args.text === 'string' && args.text) ||
       (typeof args.id === 'string' && args.id) ||
       ''
     )
@@ -695,14 +815,25 @@ function ToolRow({ tool }: { tool: ToolCallRecord }) {
 
   return (
     <div className={`tool tool-${tool.status}`}>
-      <button className="tool-head" onClick={() => setOpen((v) => !v)}>
-        <span className={`tool-dot tool-dot-${tool.status}`} />
-        <span className="tool-name">{TOOL_LABELS[tool.name] ?? tool.name}</span>
-        {summary && <span className="tool-summary">{String(summary).slice(0, 96)}</span>}
-        <span className="tool-tail">
-          <IconChevron size={12} className={open ? 'rot' : ''} />
-        </span>
-      </button>
+      <div className="tool-head-wrap">
+        <button className="tool-head" onClick={() => setOpen((v) => !v)}>
+          <span className={`tool-dot tool-dot-${tool.status}`} />
+          <span className="tool-name">{TOOL_LABELS[tool.name] ?? tool.name}</span>
+          {summary && <span className="tool-summary">{String(summary).slice(0, 96)}</span>}
+          <span className="tool-tail">
+            <IconChevron size={12} className={open ? 'rot' : ''} />
+          </span>
+        </button>
+        {isBrowserTool && (
+          <button
+            type="button"
+            className="tool-live-link"
+            onClick={() => setLiveWorkspaceOpen(true, 'browser')}
+          >
+            查看画面 →
+          </button>
+        )}
+      </div>
       {open && (
         <div className="tool-detail">
           <div className="tool-block">
@@ -771,6 +902,15 @@ function ApprovalRow({ approval }: { approval: Approval }) {
         badge: '调用外部服务 / 远程设备',
         hint: '助手准备通过 MCP 调用以下外部能力，请确认参数与目标：',
         approveLabel: '允许调用',
+        denyLabel: '拒绝',
+      }
+    }
+    if (approval.tool === 'browser_act') {
+      return {
+        kind: '',
+        badge: '浏览器页面交互',
+        hint: '助手准备在实时浏览器中点击或输入（你也可以在右侧视窗直接接管操作）：',
+        approveLabel: '允许操作',
         denyLabel: '拒绝',
       }
     }

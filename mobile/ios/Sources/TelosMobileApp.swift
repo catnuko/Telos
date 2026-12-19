@@ -12,32 +12,6 @@ struct TelosMobileApp: App {
     }
 }
 
-/// 跟踪软键盘遮挡高度，让 WebView 底部输入区始终浮在键盘上方。
-final class KeyboardCover: ObservableObject {
-    @Published var height: CGFloat = 0
-
-    init() {
-        let center = NotificationCenter.default
-        center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
-                           object: nil, queue: .main) { [weak self] note in
-            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            self?.height = Self.covered(frame)
-        }
-        center.addObserver(forName: UIResponder.keyboardWillHideNotification,
-                           object: nil, queue: .main) { [weak self] _ in
-            self?.height = 0
-        }
-    }
-
-    private static func covered(_ frame: CGRect) -> CGFloat {
-        guard let window = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .flatMap({ $0.windows })
-                .first(where: { $0.isKeyWindow }) else { return 0 }
-        return max(0, window.screen.bounds.maxY - frame.minY)
-    }
-}
-
 enum TelosURLPolicy {
     #if targetEnvironment(simulator)
     static let defaultAddress = "http://localhost:8787"
@@ -120,7 +94,6 @@ struct ConnectView: View {
     @State private var errorMessage: String?
     @State private var webLoadError: String?
     @State private var showingScanner = false
-    @StateObject private var keyboard = KeyboardCover()
 
     var body: some View {
         NavigationStack {
@@ -130,6 +103,8 @@ struct ConnectView: View {
                         Color(red: 244 / 255, green: 248 / 255, blue: 252 / 255)
                             .ignoresSafeArea()
 
+                        // 仅忽略底部 Home Indicator 容器安全区（保留 .keyboard 安全区避让），
+                        // 让系统原生在弹起软键盘时精准收缩 WKWebView 高度，聊天输入框永不被挡。
                         TelosWebView(
                             url: url,
                             reloadToken: reloadToken,
@@ -140,8 +115,7 @@ struct ConnectView: View {
                                 webLoadError = err
                             }
                         )
-                        .ignoresSafeArea(edges: .bottom)
-                        .padding(.bottom, keyboard.height)
+                        .ignoresSafeArea(.container, edges: .bottom)
 
                         if let webLoadError {
                             VStack(spacing: 14) {
@@ -298,21 +272,23 @@ struct TelosWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        // 标记原生客户端身份，供电脑端「设置 → 移动端 → 已连接设备管理」精准展示
+        configuration.applicationNameForUserAgent = "TelosMobile/1.0"
         // 允许小海豚五态伴侣视频在 iPhone WebView 内联静音自动循环播放，不弹出系统全屏播放器
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
 
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
+        view.scrollView.delegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
         view.isOpaque = false
         view.backgroundColor = UIColor(red: 244 / 255, green: 248 / 255, blue: 252 / 255, alpha: 1)
         view.scrollView.contentInsetAdjustmentBehavior = .never
+        // 禁用外层 WKWebView 自身滚动与回弹（内部消息流 .stream 独立滚动），防止聚焦输入框时顶栏被外推错位
+        view.scrollView.isScrollEnabled = false
+        view.scrollView.bounces = false
         view.scrollView.keyboardDismissMode = .interactive
-
-        let refresh = UIRefreshControl()
-        refresh.addTarget(context.coordinator, action: #selector(Coordinator.handlePullRefresh(_:)), for: .valueChanged)
-        view.scrollView.refreshControl = refresh
 
         context.coordinator.webView = view
         context.coordinator.lastReloadToken = reloadToken
@@ -328,7 +304,7 @@ struct TelosWebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         var originURL: URL
         let onLoadSuccess: () -> Void
         let onLoadFailure: (String) -> Void
@@ -341,10 +317,9 @@ struct TelosWebView: UIViewRepresentable {
             self.onLoadFailure = onLoadFailure
         }
 
-        @objc func handlePullRefresh(_ sender: UIRefreshControl) {
-            webView?.reload()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                sender.endRefreshing()
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if scrollView.contentOffset.y != 0 || scrollView.contentOffset.x != 0 {
+                scrollView.contentOffset = .zero
             }
         }
 

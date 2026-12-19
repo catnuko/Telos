@@ -445,6 +445,50 @@ export interface ModelDiscoverResult {
   error?: string
 }
 
+/* ── 已连接设备与本机实时浏览器视窗 ───────────────────────── */
+
+export type ConnectedDeviceKind = 'mobile' | 'desktop' | 'web' | 'cli'
+
+export interface ConnectedClientView {
+  id: string
+  name: string
+  kind: ConnectedDeviceKind
+  os: string
+  app: string
+  ip: string
+  isLocal: boolean
+  isCurrent: boolean
+  online: boolean
+  wsCount: number
+  firstSeenAt: number
+  lastSeenAt: number
+}
+
+export type BrowserControlMode = 'agent' | 'user'
+
+export interface LiveBrowserState {
+  available: boolean
+  active: boolean
+  controlMode: BrowserControlMode
+  url: string
+  title: string
+  loading: boolean
+  viewportWidth: number
+  viewportHeight: number
+  updatedAt: number
+  frameSeq: number
+  lastAction?: string
+  error?: string | null
+}
+
+export type LiveBrowserActionBody =
+  | { action: 'open'; url: string }
+  | { action: 'click'; xRatio: number; yRatio: number }
+  | { action: 'type'; text: string; submit?: boolean }
+  | { action: 'key'; key: string }
+  | { action: 'scroll'; deltaY: number }
+  | { action: 'back' | 'forward' | 'reload' | 'takeover' | 'handback' | 'close' }
+
 /* ── 终端 -> 守护进程 ───────────────────────────────────── */
 
 export type ClientMsg = { t: 'ping' } | { t: 'subscribe'; sessionId?: string }
@@ -454,6 +498,8 @@ export type ClientMsg = { t: 'ping' } | { t: 'subscribe'; sessionId?: string }
 export type ServerMsg =
   | { t: 'ready'; state: WireState; meta: DaemonMeta }
   | { t: 'event'; event: HarnessEvent }
+  | { t: 'browser'; state: LiveBrowserState }
+  | { t: 'kicked'; reason: string }
   | { t: 'pong'; ts: number }
 
 /* ── HTTP 请求体 ───────────────────────────────────────── */

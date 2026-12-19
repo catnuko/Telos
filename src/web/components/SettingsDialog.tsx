@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type {
   BudgetPreset,
+  ConnectedClientView,
   CostTier,
   DiscoveredModelOption,
   ExternalServerInput,
@@ -17,7 +18,7 @@ import type {
 } from '../../shared/protocol'
 import { api } from '../api'
 import { useStore, type SettingsSection } from '../store'
-import { IconCopy, IconPlus, IconQr, IconSmartphone, IconTerminal, IconTrash, IconX } from './Icons'
+import { IconChevron, IconCopy, IconPlus, IconQr, IconSmartphone, IconTerminal, IconTrash, IconX } from './Icons'
 import { QrCode } from './QrCode'
 
 const VAULT_LABELS: Record<VaultBackend, string> = {
@@ -32,7 +33,7 @@ type Section = SettingsSection
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
   { id: 'models', label: '模型资源池', hint: 'OpenAI / Anthropic' },
   { id: 'external', label: '外部服务与设备', hint: 'MCP / 远程电脑' },
-  { id: 'mobile', label: '移动端', hint: '局域网扫码配对' },
+  { id: 'mobile', label: '移动端', hint: '扫码配对与设备管理' },
   { id: 'workspace', label: '预算与审批', hint: '资源分配护栏' },
   { id: 'about', label: '关于', hint: '版本与路径' },
 ]
@@ -159,11 +160,51 @@ function emptyExternal(kind: 'mcp' | 'device'): DraftExternal {
   }
 }
 
+function extractHost(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return '未填地址'
+  try {
+    return new URL(trimmed).host
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, '').split('/')[0] || trimmed
+  }
+}
+
+function compactKeyMask(item: DraftModel): string {
+  const draft = item.apiKey?.trim() ?? ''
+  if (draft.length > 8) return `${draft.slice(0, 4)}...${draft.slice(-4)}`
+  if (draft.length > 0) return '••••'
+  const saved = (item.apiKeyMask ?? '').trim()
+  if (saved) return saved.replace(/•+/g, '...')
+  return item.hasSavedKey ? '已存密钥' : '免密'
+}
+
+function providerBadgeInfo(item: DraftModel): { glyph: string; tone: string } {
+  const hay = `${item.name} ${item.baseUrl}`.toLowerCase()
+  if (hay.includes('deepseek')) return { glyph: 'DS', tone: 'blue' }
+  if (hay.includes('ollama') || hay.includes('11434')) return { glyph: 'OL', tone: 'slate' }
+  if (item.protocol === 'anthropic' || hay.includes('claude')) return { glyph: 'AN', tone: 'amber' }
+  const first = (item.name || 'AI').trim().slice(0, 1).toUpperCase()
+  return { glyph: first || 'AI', tone: 'teal' }
+}
+
+function formatAgo(ts: number): string {
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000))
+  if (diffSec < 15) return '刚刚活跃'
+  if (diffSec < 60) return `${diffSec} 秒前`
+  const min = Math.floor(diffSec / 60)
+  if (min < 60) return `${min} 分钟前`
+  const hr = Math.floor(min / 60)
+  if (hr < 24) return `${hr} 小时前`
+  return `${Math.floor(hr / 24)} 天前`
+}
+
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<SettingsState | null>(null)
   const storeSection = useStore((s) => s.settingsSection)
   const [section, setSection] = useState<Section>(storeSection)
   const [models, setModels] = useState<DraftModel[]>([])
+  const [expandedModelIds, setExpandedModelIds] = useState<Set<string>>(() => new Set())
   const [externalServers, setExternalServers] = useState<DraftExternal[]>([])
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null)
   const [budgetPreset, setBudgetPreset] = useState<BudgetPreset>('balanced')
@@ -173,6 +214,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [clearAccessToken, setClearAccessToken] = useState(false)
   const [pairInfo, setPairInfo] = useState<PairCodeResult | null>(null)
   const [pairIndex, setPairIndex] = useState(0)
+  const [devices, setDevices] = useState<ConnectedClientView[]>([])
+  const [loadingDevices, setLoadingDevices] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -184,6 +227,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const selectSection = (nextSection: Section) => {
     setSection(nextSection)
     useStore.setState({ settingsSection: nextSection })
+  }
+
+  const toggleModelExpanded = (keyId: string) => {
+    setExpandedModelIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(keyId)) next.delete(keyId)
+      else next.add(keyId)
+      return next
+    })
   }
 
   const syncFromState = (next: SettingsState, autoAdd?: ModelProtocol | null) => {
@@ -204,7 +256,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       apiKeyMask: m.apiKeyMask,
     }))
     if (autoAdd) {
-      mapped.push(emptyDraft(autoAdd))
+      const draft = emptyDraft(autoAdd)
+      mapped.push(draft)
+      setExpandedModelIds((prev) => new Set([...prev, draft.keyId]))
       setDirty(true)
     } else {
       setDirty(false)
@@ -242,7 +296,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     void api<SettingsState>('/api/settings')
       .then((next) => {
         syncFromState(next, pending)
-        // 对已保存但尚未缓存模型列表的网关，后台静默拉取一次可选模型供下拉框直接点选
         for (const saved of next.models) {
           if ((saved.availableModels?.length ?? 0) > 0 || !saved.baseUrl.trim()) continue
           void api<ModelDiscoverResult>('/api/settings/models/discover', {
@@ -265,6 +318,40 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       .catch((err) => setNote(err instanceof Error ? err.message : String(err)))
   }, [])
 
+  const loadDevices = useCallback(async (silent = false) => {
+    if (!silent) setLoadingDevices(true)
+    try {
+      const res = await api<{ devices: ConnectedClientView[] }>('/api/devices')
+      setDevices(res.devices ?? [])
+    } catch {
+      // ignore
+    } finally {
+      if (!silent) setLoadingDevices(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (section !== 'mobile') return
+    void loadDevices(false)
+    const timer = window.setInterval(() => {
+      void loadDevices(true)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [section, loadDevices])
+
+  const kickDevice = async (dev: ConnectedClientView) => {
+    setBusy(`kick:${dev.id}`)
+    try {
+      await api(`/api/devices/${encodeURIComponent(dev.id)}`, { method: 'DELETE' })
+      setNote(`已断开设备「${dev.name}」`)
+      await loadDevices(true)
+    } catch (err) {
+      setNote(`断开设备失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && busy === null) onClose()
@@ -281,6 +368,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const addModel = (protocol: ModelProtocol) => {
     const created = emptyDraft(protocol)
     setModels((prev) => [...prev, created])
+    setExpandedModelIds((prev) => new Set([...prev, created.keyId]))
     if (!defaultModelId) setDefaultModelId(created.id ?? null)
     setDirty(true)
   }
@@ -300,11 +388,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       apiKeyMask: '',
     }
     setModels((prev) => [...prev, created])
+    setExpandedModelIds((prev) => new Set([...prev, created.keyId]))
     setDirty(true)
   }
 
   const removeModel = (keyId: string) => {
     setModels((prev) => prev.filter((m) => m.keyId !== keyId))
+    setExpandedModelIds((prev) => {
+      const next = new Set(prev)
+      next.delete(keyId)
+      return next
+    })
     if (defaultModelId === keyId) setDefaultModelId(null)
     setDirty(true)
   }
@@ -359,6 +453,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     }
     setNote(successNote)
     return true
+  }
+
+  const toggleModelEnabledQuick = async (item: DraftModel) => {
+    const nextEnabled = !(item.enabled ?? true)
+    const nextList = models.map((m) => (m.keyId === item.keyId ? { ...m, enabled: nextEnabled } : m))
+    setModels(nextList)
+    setDirty(true)
+    if (item.id && item.model.trim() && item.baseUrl.trim()) {
+      await persistSettingsSnapshot(nextList, `已${nextEnabled ? '启用' : '停用'}「${item.name}」`).catch(() => undefined)
+    }
   }
 
   const discoverModels = async (item: DraftModel) => {
@@ -502,7 +606,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       const res = await api<PairCodeResult>('/api/auth/pair-code', { method: 'POST' })
       setPairInfo(res)
       setPairIndex(0)
-      setNote('已生成 5 分钟单次有效配对二维码，请用 iPhone 相机扫码')
+      setNote('已生成 5 分钟单次有效配对二维码，请用 iPhone 相机或移动端扫码')
     } catch (err) {
       setNote(`生成二维码失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -512,6 +616,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   const save = async () => {
     if (models.some((m) => !m.model.trim())) {
+      const missing = models.find((m) => !m.model.trim())
+      if (missing) setExpandedModelIds((prev) => new Set([...prev, missing.keyId]))
       setNote('请先点击「获取模型」并从下拉框中选择模型后再保存')
       return
     }
@@ -557,6 +663,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         }),
       })
       syncFromState(next, null)
+      setExpandedModelIds(new Set())
       const meta = useStore.getState().meta
       const primary = next.models.find((m) => m.id === next.defaultModelId) ?? next.models.find((m) => m.enabled)
       if (meta) {
@@ -571,13 +678,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           },
         })
       }
-      setNote('已保存并同步到资源池')
+      setNote('已保存并折叠归档到模型资源池')
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(null)
     }
   }
+
+  const onlineMobileCount = devices.filter((d) => d.online && d.kind === 'mobile').length
 
   return (
     <div className="settings-mask" onClick={onClose}>
@@ -620,8 +729,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {state && section === 'models' && (
               <>
                 <p className="pane-lead">
-                  支持同时添加多条 OpenAI 兼容与 Anthropic 兼容接口，并标注速度与成本档位。
-                  你可以放一个便宜快模型处理日常琐事，再放一个强模型处理难题，由助手自动调度。
+                  已保存的模型网关默认收起为简洁卡片，点击右侧详情图标即可展开修改地址、拉取模型或切换档位。
                 </p>
 
                 <div className="quick-templates">
@@ -652,189 +760,243 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   </div>
                 )}
 
-                {models.map((item) => (
-                  <div className="card" key={item.keyId} style={{ marginBottom: 12 }}>
-                    <div className="card-head">
-                      <span className="card-title">
-                        <IconTerminal size={14} />
-                        {item.name || item.model || '未命名模型'}
-                      </span>
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <span className="badge">{item.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'}</span>
-                        {item.id && defaultModelId === item.id && <span className="badge badge-ok">主控默认</span>}
-                      </div>
-                    </div>
+                <div className="magpie-model-list">
+                  {models.map((item) => {
+                    const isExpanded = expandedModelIds.has(item.keyId) || !item.id
+                    const isEnabled = item.enabled !== false
+                    const isDefault = Boolean(item.id && defaultModelId === item.id)
+                    const badge = providerBadgeInfo(item)
+                    const count = item.availableModels?.length ?? 0
+                    const subParts = [
+                      extractHost(item.baseUrl),
+                      item.model || '待选模型',
+                      count > 0 ? `${count} 个模型` : '',
+                    ].filter(Boolean)
 
-                    <div className="field-row" style={{ marginTop: 10 }}>
-                      <label className="field">
-                        <span>显示名称</span>
-                        <input
-                          value={item.name}
-                          placeholder="例如：DeepSeek 快模型"
-                          onChange={(e) => updateModel(item.keyId, { name: e.target.value })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>接口协议</span>
-                        <select
-                          value={item.protocol}
-                          onChange={(e) => {
-                            const nextProto = e.target.value as ModelProtocol
-                            updateModel(item.keyId, {
-                              protocol: nextProto,
-                              baseUrl:
-                                nextProto === 'anthropic' && item.baseUrl.includes('openai.com')
-                                  ? 'https://api.anthropic.com'
-                                  : nextProto === 'openai' && item.baseUrl.includes('anthropic.com')
-                                    ? 'https://api.openai.com/v1'
-                                    : item.baseUrl,
-                            })
-                          }}
-                        >
-                          <option value="openai">OpenAI 兼容（/chat/completions）</option>
-                          <option value="anthropic">Anthropic 兼容（/v1/messages）</option>
-                        </select>
-                      </label>
-                    </div>
+                    return (
+                      <div
+                        className={`magpie-model-card${isExpanded ? ' is-expanded' : ''}${!isEnabled ? ' is-disabled' : ''}`}
+                        key={item.keyId}
+                      >
+                        <div className="magpie-model-row" onClick={() => toggleModelExpanded(item.keyId)}>
+                          <div className="magpie-model-left">
+                            <span className={`magpie-provider-icon tone-${badge.tone}`}>{badge.glyph}</span>
+                            <div className="magpie-model-info">
+                              <div className="magpie-model-title-line">
+                                <strong>{item.name || item.model || '未命名网关'}</strong>
+                                {isDefault && <span className="magpie-default-pill">默认</span>}
+                                {!item.id && <span className="magpie-draft-pill">待保存</span>}
+                              </div>
+                              <div className="magpie-model-sub">{subParts.join(' · ')}</div>
+                            </div>
+                          </div>
 
-                    <div className="field-row">
-                      <label className="field">
-                        <span>接口地址（Base URL）</span>
-                        <input
-                          className="mono"
-                          value={item.baseUrl}
-                          placeholder={item.protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'}
-                          onChange={(e) => updateModel(item.keyId, { baseUrl: e.target.value })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>API Key（本机免鉴权服务可留空）</span>
-                        <input
-                          className="mono"
-                          type="password"
-                          value={item.apiKey ?? ''}
-                          placeholder={item.hasSavedKey ? `已保存（${item.apiKeyMask}），留空保持不变` : 'sk-...'}
-                          onChange={(e) => updateModel(item.keyId, { apiKey: e.target.value })}
-                        />
-                      </label>
-                    </div>
-
-                    <div className="field-row">
-                      <div className="field">
-                        <span>选择模型</span>
-                        <div className="select-row">
-                          <select
-                            value={item.model}
-                            onChange={(e) => {
-                              const picked = e.target.value
-                              const nextList = models.map((m) => (m.keyId === item.keyId ? { ...m, model: picked } : m))
-                              setModels(nextList)
-                              setDirty(true)
-                              if (picked && item.id) {
-                                void persistSettingsSnapshot(nextList, `已切换为 ${picked} 并保存到本地`).catch(() => undefined)
-                              }
-                            }}
-                            aria-label="选择模型"
-                          >
-                            {(() => {
-                              const opts = item.availableModels ?? []
-                              const gwOpts = opts.filter((o) => o.source === 'gateway')
-                              const mcpOpts = opts.filter((o) => o.source === 'mcp')
-                              const inOpts = Boolean(item.model && opts.some((o) => o.id === item.model))
-                              return (
-                                <>
-                                  {!item.model && (
-                                    <option value="">
-                                      {opts.length > 0 ? '请选择模型…' : '请先点击右侧「获取模型」…'}
-                                    </option>
-                                  )}
-                                  {item.model && !inOpts && (
-                                    <option value={item.model}>{item.model}（当前已选）</option>
-                                  )}
-                                  {gwOpts.length > 0 && (
-                                    <optgroup label={`网关模型 (${gwOpts.length})`}>
-                                      {gwOpts.map((opt) => (
-                                        <option key={`gw-${opt.id}`} value={opt.id}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  )}
-                                  {mcpOpts.length > 0 && (
-                                    <optgroup label={`MCP 模型 (${mcpOpts.length})`}>
-                                      {mcpOpts.map((opt) => (
-                                        <option key={`mcp-${opt.id}`} value={opt.id}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  )}
-                                </>
-                              )
-                            })()}
-                          </select>
-                          <button
-                            type="button"
-                            className="btn-ghost"
-                            onClick={() => void discoverModels(item)}
-                            disabled={
-                              busy !== null ||
-                              (!item.baseUrl.trim() && !externalServers.some((s) => s.enabled !== false && s.url.trim()))
-                            }
-                            title="从当前网关与已启用的 MCP 服务拉取可用模型列表"
-                          >
-                            {busy === `discover:${item.keyId}` ? '获取中…' : '获取模型'}
-                          </button>
+                          <div className="magpie-model-right" onClick={(e) => e.stopPropagation()}>
+                            <span className="magpie-key-status" title="当前密钥状态">
+                              <i className={`magpie-status-dot${isEnabled && item.model ? ' is-ok' : ''}`} />
+                              <span className="mono">{compactKeyMask(item)}</span>
+                            </span>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isEnabled}
+                              aria-label={isEnabled ? `停用 ${item.name}` : `启用 ${item.name}`}
+                              className={`magpie-switch${isEnabled ? ' is-on' : ''}`}
+                              onClick={() => void toggleModelEnabledQuick(item)}
+                              disabled={busy !== null}
+                            >
+                              <span className="magpie-switch-thumb" />
+                            </button>
+                            <button
+                              type="button"
+                              className={`magpie-expand-btn${isExpanded ? ' is-open' : ''}`}
+                              onClick={() => toggleModelExpanded(item.keyId)}
+                              title={isExpanded ? '收起详情' : '展开详情'}
+                              aria-label={isExpanded ? '收起详情' : '展开详情'}
+                            >
+                              <IconChevron size={14} />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                      <label className="field">
-                        <span>资源档位</span>
-                        <select
-                          value={item.tier}
-                          onChange={(e) => updateModel(item.keyId, { tier: e.target.value as ModelTier })}
-                        >
-                          {TIER_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
 
-                    <div className="card-actions" style={{ marginTop: 10 }}>
-                      <button
-                        className="btn-ghost"
-                        onClick={() => void testEndpoint(item)}
-                        disabled={busy !== null || !item.model.trim()}
-                      >
-                        {busy === `test:${item.keyId}` ? '测试中…' : '测试连接'}
-                      </button>
-                      {item.id && defaultModelId !== item.id && (
-                        <button
-                          className="btn-ghost"
-                          onClick={() => {
-                            setDefaultModelId(item.id!)
-                            setDirty(true)
-                          }}
-                          disabled={busy !== null}
-                        >
-                          设为主控默认
-                        </button>
-                      )}
-                      <button
-                        className="btn-ghost"
-                        onClick={() => updateModel(item.keyId, { enabled: !(item.enabled ?? true) })}
-                        disabled={busy !== null}
-                      >
-                        {item.enabled === false ? '已停用（点击启用）' : '已启用'}
-                      </button>
-                      <button className="btn-ghost" onClick={() => removeModel(item.keyId)} disabled={busy !== null}>
-                        <IconTrash size={13} /> 删除
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                        {isExpanded && (
+                          <div className="magpie-model-detail">
+                            <div className="field-row">
+                              <label className="field">
+                                <span>显示名称</span>
+                                <input
+                                  value={item.name}
+                                  placeholder="例如：Magpie / DeepSeek"
+                                  onChange={(e) => updateModel(item.keyId, { name: e.target.value })}
+                                />
+                              </label>
+                              <label className="field">
+                                <span>接口协议</span>
+                                <select
+                                  value={item.protocol}
+                                  onChange={(e) => {
+                                    const nextProto = e.target.value as ModelProtocol
+                                    updateModel(item.keyId, {
+                                      protocol: nextProto,
+                                      baseUrl:
+                                        nextProto === 'anthropic' && item.baseUrl.includes('openai.com')
+                                          ? 'https://api.anthropic.com'
+                                          : nextProto === 'openai' && item.baseUrl.includes('anthropic.com')
+                                            ? 'https://api.openai.com/v1'
+                                            : item.baseUrl,
+                                    })
+                                  }}
+                                >
+                                  <option value="openai">OpenAI 兼容（/chat/completions）</option>
+                                  <option value="anthropic">Anthropic 兼容（/v1/messages）</option>
+                                </select>
+                              </label>
+                            </div>
+
+                            <div className="field-row">
+                              <label className="field">
+                                <span>接口地址（Base URL）</span>
+                                <input
+                                  className="mono"
+                                  value={item.baseUrl}
+                                  placeholder={item.protocol === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'}
+                                  onChange={(e) => updateModel(item.keyId, { baseUrl: e.target.value })}
+                                />
+                              </label>
+                              <label className="field">
+                                <span>API Key（本机免鉴权服务可留空）</span>
+                                <input
+                                  className="mono"
+                                  type="password"
+                                  value={item.apiKey ?? ''}
+                                  placeholder={item.hasSavedKey ? `已保存（${item.apiKeyMask}），留空保持不变` : 'sk-...'}
+                                  onChange={(e) => updateModel(item.keyId, { apiKey: e.target.value })}
+                                />
+                              </label>
+                            </div>
+
+                            <div className="field-row">
+                              <div className="field">
+                                <span>当前选用模型</span>
+                                <div className="select-row">
+                                  <select
+                                    value={item.model}
+                                    onChange={(e) => {
+                                      const picked = e.target.value
+                                      const nextList = models.map((m) => (m.keyId === item.keyId ? { ...m, model: picked } : m))
+                                      setModels(nextList)
+                                      setDirty(true)
+                                      if (picked && item.id) {
+                                        void persistSettingsSnapshot(nextList, `已切换为 ${picked} 并保存到本地`).catch(() => undefined)
+                                      }
+                                    }}
+                                    aria-label="选择模型"
+                                  >
+                                    {(() => {
+                                      const opts = item.availableModels ?? []
+                                      const gwOpts = opts.filter((o) => o.source === 'gateway')
+                                      const mcpOpts = opts.filter((o) => o.source === 'mcp')
+                                      const inOpts = Boolean(item.model && opts.some((o) => o.id === item.model))
+                                      return (
+                                        <>
+                                          {!item.model && (
+                                            <option value="">
+                                              {opts.length > 0 ? '请选择模型…' : '请先点击右侧「获取模型」…'}
+                                            </option>
+                                          )}
+                                          {item.model && !inOpts && (
+                                            <option value={item.model}>{item.model}（当前已选）</option>
+                                          )}
+                                          {gwOpts.length > 0 && (
+                                            <optgroup label={`网关模型 (${gwOpts.length})`}>
+                                              {gwOpts.map((opt) => (
+                                                <option key={`gw-${opt.id}`} value={opt.id}>
+                                                  {opt.label}
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          )}
+                                          {mcpOpts.length > 0 && (
+                                            <optgroup label={`MCP 模型 (${mcpOpts.length})`}>
+                                              {mcpOpts.map((opt) => (
+                                                <option key={`mcp-${opt.id}`} value={opt.id}>
+                                                  {opt.label}
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          )}
+                                        </>
+                                      )
+                                    })()}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    className="btn-ghost"
+                                    onClick={() => void discoverModels(item)}
+                                    disabled={
+                                      busy !== null ||
+                                      (!item.baseUrl.trim() && !externalServers.some((s) => s.enabled !== false && s.url.trim()))
+                                    }
+                                    title="从当前网关与已启用的 MCP 服务拉取可用模型列表"
+                                  >
+                                    {busy === `discover:${item.keyId}` ? '获取中…' : '获取模型'}
+                                  </button>
+                                </div>
+                              </div>
+                              <label className="field">
+                                <span>资源档位</span>
+                                <select
+                                  value={item.tier}
+                                  onChange={(e) => updateModel(item.keyId, { tier: e.target.value as ModelTier })}
+                                >
+                                  {TIER_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+
+                            <div className="card-actions" style={{ marginTop: 10 }}>
+                              <button
+                                className="btn-ghost"
+                                onClick={() => void testEndpoint(item)}
+                                disabled={busy !== null || !item.model.trim()}
+                              >
+                                {busy === `test:${item.keyId}` ? '测试中…' : '测试连接'}
+                              </button>
+                              {item.id && defaultModelId !== item.id && (
+                                <button
+                                  className="btn-ghost"
+                                  onClick={() => {
+                                    setDefaultModelId(item.id!)
+                                    setDirty(true)
+                                  }}
+                                  disabled={busy !== null}
+                                >
+                                  设为主控默认
+                                </button>
+                              )}
+                              <button className="btn-ghost" onClick={() => removeModel(item.keyId)} disabled={busy !== null}>
+                                <IconTrash size={13} /> 删除
+                              </button>
+                              {item.id && (
+                                <button
+                                  className="btn-ghost"
+                                  style={{ marginLeft: 'auto' }}
+                                  onClick={() => toggleModelExpanded(item.keyId)}
+                                >
+                                  收起
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
               </>
             )}
 
@@ -846,9 +1008,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
                 <div className="card" style={{ marginBottom: 14 }}>
                   <div className="card-head">
-                    <span className="card-title">内置无头浏览器（自动探测）</span>
+                    <span className="card-title">内置实时浏览器（自动探测）</span>
                     <span className={`badge ${state.browser?.available ? 'badge-ok' : 'badge-warn'}`}>
-                      {state.browser?.available ? '已就绪' : '未检测到 Chrome/Edge'}
+                      {state.browser?.available ? '已就绪 · 支持实时接管' : '未检测到 Chrome/Edge'}
                     </span>
                   </div>
                   <div className="card-path mono">{state.browser?.path ?? '—'}</div>
@@ -1046,13 +1208,86 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {state && section === 'mobile' && (
               <>
                 <p className="pane-lead">
-                  让手机在同一局域网（或 Tailscale 异地组网）下直连本机 Telos，随时查看事务进度、确认审批或继续对话。
+                  让手机在同一局域网（或 Tailscale 异地组网）下直连本机 Telos，实时查看哪些终端正在连接并支持随时断开。
                 </p>
+
+                <div className="card" style={{ marginBottom: 14 }}>
+                  <div className="card-head">
+                    <div className="card-title">
+                      <IconSmartphone size={15} />
+                      <span>已连接设备管理</span>
+                      <span className={`badge ${devices.some((d) => d.online) ? 'badge-ok' : 'badge-warn'}`}>
+                        在线 {devices.filter((d) => d.online).length} 台
+                        {onlineMobileCount > 0 ? ` · 手机 ${onlineMobileCount} 台` : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ padding: '4px 10px', fontSize: 11.5 }}
+                      onClick={() => void loadDevices(false)}
+                      disabled={loadingDevices}
+                    >
+                      {loadingDevices ? '刷新中…' : '刷新'}
+                    </button>
+                  </div>
+
+                  {devices.length === 0 ? (
+                    <p className="card-note" style={{ marginTop: 8 }}>
+                      暂无活跃连接设备。手机端连接后会自动显示在这里。
+                    </p>
+                  ) : (
+                    <div className="device-list">
+                      {devices.map((dev) => {
+                        const icon =
+                          dev.kind === 'mobile'
+                            ? '📱'
+                            : dev.kind === 'desktop'
+                              ? '💻'
+                              : dev.kind === 'cli'
+                                ? '⌨️'
+                                : '🌐'
+                        return (
+                          <div key={dev.id} className={`device-row${dev.online ? ' is-online' : ''}`}>
+                            <span className="device-icon" aria-hidden="true">
+                              {icon}
+                            </span>
+                            <div className="device-info">
+                              <div className="device-title-line">
+                                <strong>{dev.name}</strong>
+                                <span className={`device-state-pill${dev.online ? ' is-on' : ''}`}>
+                                  <i className={`magpie-status-dot${dev.online ? ' is-ok' : ''}`} />
+                                  {dev.wsCount > 0 ? '实时在线' : dev.online ? '在线' : '近期访问'}
+                                </span>
+                                {dev.isCurrent && <span className="magpie-default-pill">当前窗口</span>}
+                              </div>
+                              <div className="device-sub">
+                                <span className="mono">{dev.ip}</span>
+                                <span>· {formatAgo(dev.lastSeenAt)}</span>
+                                {dev.wsCount > 1 && <span>· {dev.wsCount} 个会话窗口</span>}
+                              </div>
+                            </div>
+                            {!dev.isCurrent && (
+                              <button
+                                type="button"
+                                className="btn-ghost device-kick-btn"
+                                onClick={() => void kickDevice(dev)}
+                                disabled={busy !== null}
+                              >
+                                {busy === `kick:${dev.id}` ? '断开中…' : '断开连接'}
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <div className="card">
                   <div className="card-head">
                     <div className="card-title">
-                      <IconSmartphone size={15} />
+                      <IconQr size={15} />
                       <span>一键局域网 &amp; 手机扫码配对</span>
                       <span className={`badge ${state.lanEnabled ? 'badge-ok' : 'badge-warn'}`}>
                         {state.lanEnabled ? `已开放局域网 (:${state.listenPort})` : '仅本机可连'}
@@ -1061,7 +1296,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   </div>
                   <p className="card-note" style={{ marginTop: 6, marginBottom: 10 }}>
                     当前监听 <code className="mono">{state.listenHost}:{state.listenPort}</code> · 凭证保护：
-                    <strong style={{ color: 'var(--text-2)' }}>{VAULT_LABELS[state.vaultBackend]}</strong>。开启局域网后，iPhone 相机扫码即可自动免输口令解锁，并在 Safari 点「分享 → 添加到主屏幕」长期全屏使用。
+                    <strong style={{ color: 'var(--text-2)' }}>{VAULT_LABELS[state.vaultBackend]}</strong>。开启局域网后，打开手机 Telos 客户端或相机扫码即可自动配对直连。
                   </p>
                   <div className="card-actions" style={{ marginTop: 4, marginBottom: 12, flexWrap: 'wrap' }}>
                     {!state.lanEnabled ? (
@@ -1101,7 +1336,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       <div className="qr-box">
                         <QrCode value={activeEp.pairUrl} size={168} />
                         <div className="qr-info">
-                          <strong>用手机相机扫描此码即可直连</strong>
+                          <strong>用手机客户端或相机扫描此码即可直连</strong>
                           <p>一次性配对码 5 分钟内有效，扫码后自动签发 30 天安全会话 Cookie，不暴露长期口令。</p>
                           {pairInfo.endpoints.length > 1 && (
                             <div className="qr-endpoints">

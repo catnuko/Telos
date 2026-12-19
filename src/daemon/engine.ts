@@ -38,9 +38,9 @@ const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
 
 const PROFILE_TOOLS: Record<WorkerProfile, string[]> = {
   bash: ['bash'],
-  general: ['fs_list', 'fs_read', 'fs_write', 'bash', 'web_fetch', 'browser_open', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
+  general: ['fs_list', 'fs_read', 'fs_write', 'bash', 'web_fetch', 'browser_open', 'browser_act', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
   coder: ['fs_list', 'fs_read', 'fs_write', 'bash'],
-  researcher: ['fs_list', 'fs_read', 'web_fetch', 'browser_open', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
+  researcher: ['fs_list', 'fs_read', 'web_fetch', 'browser_open', 'browser_act', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
 }
 
 const TIER_LABEL: Record<ModelTier, string> = {

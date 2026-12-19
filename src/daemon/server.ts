@@ -6,12 +6,15 @@ import fastifyStatic from '@fastify/static'
 import type {
   ApprovalBody,
   AuthStatusBody,
+  ConnectedClientView,
   CreateResourceBody,
   CreateScheduleBody,
   CreateTaskBody,
   DaemonMeta,
   DiscoveredModelOption,
   HealthBody,
+  LiveBrowserActionBody,
+  LiveBrowserState,
   ModelDiscoverBody,
   ModelDiscoverResult,
   ModelTestBody,
@@ -34,6 +37,20 @@ import {
   resolveAttachmentsByIds,
   saveUploadedAttachment,
 } from './attachments'
+import {
+  getLiveBrowserFrame,
+  getLiveBrowserState,
+  performLiveBrowserAction,
+  subscribeBrowserState,
+} from './browser'
+import {
+  attachClientSocket,
+  clearClientRevocation,
+  disconnectClient,
+  isClientRevoked,
+  listConnectedClients,
+  touchClient,
+} from './clients'
 import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
 import { discoverMcpModels, probeExternalServer } from './mcp-client'
@@ -65,13 +82,23 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
 
   const PUBLIC_API_PATHS = new Set(['/api/health', '/api/auth/status', '/api/auth/login', '/api/auth/logout'])
   app.addHook('onRequest', async (request, reply) => {
+    const urlPath = (request.raw.url ?? '/').split('?')[0] ?? '/'
+    const isApiOrWs = urlPath.startsWith('/api') || urlPath === '/ws'
+    if (isApiOrWs && !PUBLIC_API_PATHS.has(urlPath) && isClientRevoked(request)) {
+      reply.header('Set-Cookie', buildClearSessionCookie())
+      return reply.code(401).send({ error: '该设备会话已被主控端断开，请重新配对或验证口令', code: 'device_revoked' })
+    }
+
     const token = config.accessToken.trim()
-    if (!token) return
-    const urlPath = (request.raw.url ?? '/').split('?')[0]
-    if (!urlPath.startsWith('/api') && urlPath !== '/ws') return
-    if (PUBLIC_API_PATHS.has(urlPath)) return
-    if (isRequestAuthorized(request, token)) return
-    return reply.code(401).send({ error: '需要访问口令验证', code: 'auth_required' })
+    if (token && isApiOrWs && !PUBLIC_API_PATHS.has(urlPath)) {
+      if (!isRequestAuthorized(request, token)) {
+        return reply.code(401).send({ error: '需要访问口令验证', code: 'auth_required' })
+      }
+    }
+
+    if (isApiOrWs) {
+      touchClient(request)
+    }
   })
 
   const meta = (): DaemonMeta => ({
@@ -103,19 +130,24 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
 
   app.get('/api/auth/status', async (request): Promise<AuthStatusBody> => {
     const required = config.accessToken.trim().length > 0
+    const revoked = isClientRevoked(request)
     return {
-      required,
-      authenticated: !required || isRequestAuthorized(request, config.accessToken),
+      required: required || revoked,
+      authenticated: !revoked && (!required || isRequestAuthorized(request, config.accessToken)),
     }
   })
 
   app.post('/api/auth/login', async (request, reply) => {
     const required = config.accessToken.trim()
-    if (!required) return { ok: true }
+    if (!required) {
+      clearClientRevocation(request)
+      return { ok: true }
+    }
     const body = (request.body ?? {}) as { token?: string }
     if (!verifyAccessToken(String(body.token ?? ''), required)) {
       return reply.code(401).send({ error: '访问口令不正确' })
     }
+    clearClientRevocation(request)
     reply.header('Set-Cookie', buildSessionCookie(required, isSecureRequest(request)))
     return { ok: true }
   })
@@ -143,11 +175,51 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
             '<a href="/" style="display:inline-block;margin-top:12px;padding:10px 18px;border-radius:10px;background:#4a8fd0;color:#ffffff;text-decoration:none;font-weight:600">前往 Telos</a></div></body>',
         )
     }
+    clearClientRevocation(request)
     const token = config.accessToken.trim()
     if (token) {
       reply.header('Set-Cookie', buildSessionCookie(token, isSecureRequest(request)))
     }
     return reply.redirect('/')
+  })
+
+  /* ── 已连接设备管理（手机端 / 桌面端 / 浏览器实时连接列表与断开） ── */
+
+  app.get('/api/devices', async (request): Promise<{ devices: ConnectedClientView[] }> => ({
+    devices: listConnectedClients(request),
+  }))
+
+  app.delete('/api/devices/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const ok = disconnectClient(id)
+    if (!ok) return reply.code(404).send({ error: '设备不存在或已断开' })
+    return { ok: true }
+  })
+
+  /* ── 本机实时浏览器视窗（Muse 式观察、点击/输入与接管/交还） ──── */
+
+  app.get('/api/live/browser', async (): Promise<LiveBrowserState> => getLiveBrowserState())
+
+  app.get('/api/live/browser/frame', async (request, reply) => {
+    const query = (request.query ?? {}) as { refresh?: string }
+    const frame = await getLiveBrowserFrame(query.refresh === '1')
+    if (!frame) return reply.code(204).send()
+    reply.header('Content-Type', 'image/jpeg')
+    reply.header('Cache-Control', 'no-store, max-age=0')
+    return reply.send(frame)
+  })
+
+  app.post('/api/live/browser/action', async (request, reply) => {
+    const body = (request.body ?? {}) as LiveBrowserActionBody
+    if (!body || typeof body.action !== 'string') {
+      return reply.code(400).send({ error: '缺少 action 字段' })
+    }
+    try {
+      const state = await performLiveBrowserAction(body, 'user')
+      return state
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err), state: getLiveBrowserState() })
+    }
   })
 
   /* ── 多模态附件上传与访问 ───────────────────────────────── */
@@ -498,26 +570,33 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     }
     const push = (msg: ServerMsg) => safeWrite(`data: ${JSON.stringify(msg)}\n\n`)
     push({ t: 'ready', state: toWireState(engine.state), meta: meta() })
+    push({ t: 'browser', state: getLiveBrowserState() })
 
     const off = engine.subscribe((event) => push({ t: 'event', event }))
+    const offBrowser = subscribeBrowserState((state) => push({ t: 'browser', state }))
     const ping = setInterval(() => safeWrite(': ping\n\n'), 20_000)
     const cleanup = () => {
       clearInterval(ping)
       off()
+      offBrowser()
       if (!raw.writableEnded) raw.end()
     }
     request.raw.on('close', cleanup)
     raw.on('error', cleanup)
   })
 
-  app.get('/ws', { websocket: true }, (socket) => {
+  app.get('/ws', { websocket: true }, (socket, request) => {
+    const detachClient = attachClientSocket(request, socket)
     const send = (msg: ServerMsg) => {
       if (socket.readyState === 1) socket.send(JSON.stringify(msg))
     }
     send({ t: 'ready', state: toWireState(engine.state), meta: meta() })
+    send({ t: 'browser', state: getLiveBrowserState() })
 
     const off = engine.subscribe((event) => send({ t: 'event', event }))
+    const offBrowser = subscribeBrowserState((state) => send({ t: 'browser', state }))
     socket.on('message', (raw: Buffer) => {
+      touchClient(request)
       try {
         const msg = JSON.parse(raw.toString()) as { t?: string }
         if (msg.t === 'ping') send({ t: 'pong', ts: Date.now() })
@@ -525,8 +604,13 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
         // 忽略非法帧
       }
     })
-    socket.on('close', off)
-    socket.on('error', off)
+    const cleanup = () => {
+      detachClient()
+      off()
+      offBrowser()
+    }
+    socket.on('close', cleanup)
+    socket.on('error', cleanup)
   })
 
   const webDir = join(APP_ROOT, 'dist', 'web')
