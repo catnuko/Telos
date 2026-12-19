@@ -29,6 +29,7 @@ import {
   buildSessionCookie,
   isRequestAuthorized,
   isSecureRequest,
+  issueDeviceSessionCookie,
   verifyAccessToken,
 } from './auth'
 import {
@@ -68,13 +69,14 @@ import {
   type SettingsPatch,
 } from './settings'
 import { toWireState } from './store'
+import { relayTunnel } from './tunnel'
 
 export interface ServerHooks {
   onRebindHost?: (nextHost: string) => void
 }
 
 export async function createServer(engine: Engine, hooks?: ServerHooks): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 })
+  const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024, forceCloseConnections: true })
   await app.register(websocket)
 
   const startedAt = Date.now()
@@ -148,8 +150,15 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     if (!verifyAccessToken(String(body.token ?? ''), required)) {
       return reply.code(401).send({ error: '访问口令不正确' })
     }
+    const { cookieHeader } = issueDeviceSessionCookie({
+      token: required,
+      secure: isSecureRequest(request),
+      ip: String(request.headers['x-forwarded-for'] ?? request.ip ?? ''),
+      ua: String(request.headers['user-agent'] ?? ''),
+    })
+    request.headers.cookie = cookieHeader.split(';')[0]
     clearClientRevocation(request)
-    reply.header('Set-Cookie', buildSessionCookie(required, isSecureRequest(request)))
+    reply.header('Set-Cookie', cookieHeader)
     return { ok: true }
   })
 
@@ -161,7 +170,7 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   /** 生成 5 分钟内单次有效的手机扫码配对码（避免把长期口令明文放进二维码） */
   app.post('/api/auth/pair-code', async () => createPairCode(config.port))
 
-  /** 手机扫码入口：消费一次性配对码 -> 签发 30 天 HttpOnly 会话 Cookie -> 重定向到主页 */
+  /** 手机扫码入口：消费一次性配对码 -> 签发 30 天设备绑定 HttpOnly 会话 Cookie -> 重定向到主页 */
   app.get('/pair', async (request, reply) => {
     const query = (request.query ?? {}) as { code?: string }
     const code = String(query.code ?? '').trim()
@@ -176,11 +185,16 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
             '<a href="/" style="display:inline-block;margin-top:12px;padding:10px 18px;border-radius:10px;background:#4a8fd0;color:#ffffff;text-decoration:none;font-weight:600">前往 Telos</a></div></body>',
         )
     }
-    clearClientRevocation(request)
     const token = config.accessToken.trim()
-    if (token) {
-      reply.header('Set-Cookie', buildSessionCookie(token, isSecureRequest(request)))
-    }
+    const { cookieHeader } = issueDeviceSessionCookie({
+      token,
+      secure: isSecureRequest(request),
+      ip: String(request.headers['x-forwarded-for'] ?? request.ip ?? ''),
+      ua: String(request.headers['user-agent'] ?? ''),
+    })
+    request.headers.cookie = cookieHeader.split(';')[0]
+    clearClientRevocation(request)
+    reply.header('Set-Cookie', cookieHeader)
     return reply.redirect('/')
   })
 
@@ -473,6 +487,13 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     try {
       saveSettings(body)
       engine.reloadProvider()
+      if (
+        body.relayEnabled !== undefined ||
+        body.relayServerUrl !== undefined ||
+        body.relayAuthToken !== undefined
+      ) {
+        relayTunnel.syncFromConfig()
+      }
       if (body.accessToken !== undefined) {
         const nextToken = config.accessToken.trim()
         reply.header(

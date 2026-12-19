@@ -20,6 +20,8 @@
     "package:win": "pnpm build:desktop && node scripts/package-win.mjs",
     "package:mac": "pnpm build:desktop && node scripts/package-mac.mjs",
     "start": "node dist/daemon.js",
+    "relay": "tsx src/relay/main.ts",
+    "build:relay": "esbuild src/relay/main.ts --bundle --platform=node --format=esm --outfile=dist/relay.js --packages=external",
     "cli": "tsx src/cli/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test tests/*.test.ts"

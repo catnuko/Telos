@@ -102,6 +102,10 @@ export interface AppConfig {
   historyMessages: number
   accessToken: string
   lanEnabled: boolean
+  publicUrl: string
+  relayEnabled: boolean
+  relayServerUrl: string
+  relayAuthToken: string
 }
 
 export const LOOPBACK_HOST = ['127', '0', '0', '1'].join('.')
@@ -169,6 +173,10 @@ export const config: AppConfig = {
   historyMessages: Number(process.env.TELOS_HISTORY ?? 24),
   accessToken: (process.env.TELOS_ACCESS_TOKEN ?? '').trim(),
   lanEnabled: (process.env.TELOS_HOST ?? '').trim() === '0.0.0.0',
+  publicUrl: (process.env.TELOS_PUBLIC_URL ?? '').trim().replace(/\/+$/, ''),
+  relayEnabled: process.env.TELOS_RELAY_ENABLED === '1' || process.env.TELOS_RELAY_ENABLED === 'true',
+  relayServerUrl: (process.env.TELOS_RELAY_URL ?? '').trim().replace(/\/+$/, ''),
+  relayAuthToken: (process.env.TELOS_RELAY_AUTH_TOKEN ?? '').trim(),
 }
 
 export function dataFile(name: string): string {

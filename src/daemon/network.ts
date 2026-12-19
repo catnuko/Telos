@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
 import type { LanEndpoint, PairCodeResult } from '../shared/protocol'
+import { config } from './config'
+import { relayTunnel } from './tunnel'
 
 const PAIR_CODE_TTL_MS = 5 * 60 * 1000
 
@@ -49,6 +51,44 @@ export function discoverLanEndpoints(port: number): LanEndpoint[] {
   return [...lan, ...tailscale]
 }
 
+export function discoverRemoteEndpoints(): LanEndpoint[] {
+  const out: LanEndpoint[] = []
+  const seen = new Set<string>()
+
+  const relayStatus = relayTunnel.status()
+  if (relayStatus.connected && relayStatus.publicRelayUrl) {
+    const cleanRelay = relayStatus.publicRelayUrl.replace(/\/+$/, '')
+    try {
+      const parsed = new URL(cleanRelay)
+      seen.add(cleanRelay)
+      out.push({
+        label: `远程中继 (${parsed.host})`,
+        host: parsed.host,
+        url: cleanRelay,
+      })
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  const pub = config.publicUrl.trim().replace(/\/+$/, '')
+  if (pub && !seen.has(pub)) {
+    try {
+      const parsed = new URL(pub)
+      seen.add(pub)
+      out.push({
+        label: `外网随身 (${parsed.host})`,
+        host: parsed.host,
+        url: pub,
+      })
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  return out
+}
+
 function purgeExpiredCodes(now = Date.now()): void {
   for (const [code, entry] of activePairCodes.entries()) {
     if (entry.expiresAt <= now) activePairCodes.delete(code)
@@ -62,8 +102,14 @@ export function createPairCode(port: number): PairCodeResult {
   const expiresAt = now + PAIR_CODE_TTL_MS
   activePairCodes.set(code, { expiresAt })
 
+  const remote = discoverRemoteEndpoints()
   const discovered = discoverLanEndpoints(port)
-  const fallback = discovered.length > 0 ? discovered : [{ label: '本机地址', host: 'localhost', url: `http://localhost:${port}` }]
+  const combined = [...remote, ...(config.lanEnabled || remote.length === 0 ? discovered : [])]
+  const fallback =
+    combined.length > 0
+      ? combined
+      : [{ label: '本机地址', host: 'localhost', url: `http://localhost:${port}` }]
+
   return {
     code,
     expiresAt,

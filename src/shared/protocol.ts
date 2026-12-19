@@ -412,6 +412,17 @@ export interface PairCodeResult {
   endpoints: Array<{ label: string; url: string; pairUrl: string }>
 }
 
+export interface RelayTunnelStatus {
+  enabled: boolean
+  connected: boolean
+  relayServerUrl: string
+  nodeId: string | null
+  publicRelayUrl: string | null
+  hasAuthToken?: boolean
+  lastConnectedAt: number | null
+  lastError: string | null
+}
+
 export interface SettingsState {
   version: string
   home: string
@@ -427,6 +438,8 @@ export interface SettingsState {
   accessTokenMask: string
   lanEnabled: boolean
   lanEndpoints: LanEndpoint[]
+  publicUrl: string
+  relay: RelayTunnelStatus
   vaultBackend: VaultBackend
   listenHost: string
   listenPort: number
@@ -445,6 +458,12 @@ export interface SettingsPatch {
   accessToken?: string
   /** 一键开启/关闭局域网监听（0.0.0.0 <-> 本机回环） */
   lanEnabled?: boolean
+  /** 自定义公网 HTTPS 访问地址（如 Cloudflare Tunnel / Caddy 反代域名）；传空字符串清除 */
+  publicUrl?: string
+  /** 内置 Telos Relay 远程中继配置 */
+  relayEnabled?: boolean
+  relayServerUrl?: string
+  relayAuthToken?: string
 }
 
 export interface AuthStatusBody {

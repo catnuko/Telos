@@ -19,6 +19,7 @@ import type {
 import { detectBrowser } from './browser'
 import { asBudgetPreset, config, dataFile, LOOPBACK_HOST } from './config'
 import { discoverLanEndpoints } from './network'
+import { normalizeRelayWsUrl, relayTunnel } from './tunnel'
 import { sealSecret, unsealSecret, vaultBackendInfo } from './vault'
 
 export interface PersistedSettings {
@@ -30,6 +31,10 @@ export interface PersistedSettings {
   maxSteps: number
   accessToken?: string
   lanEnabled?: boolean
+  publicUrl?: string
+  relayEnabled?: boolean
+  relayServerUrl?: string
+  relayAuthToken?: string
 }
 
 export type { SettingsPatch, SettingsState }
@@ -119,6 +124,22 @@ function validateHttpUrl(raw: string, label: string): string {
   return trimmed.replace(/\/+$/, '')
 }
 
+function validatePublicOriginUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const withScheme = trimmed.includes('://') ? trimmed : `https://${trimmed}`
+  let parsed: URL
+  try {
+    parsed = new URL(withScheme)
+  } catch {
+    throw new Error(`非法公网访问地址：${trimmed}`)
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`公网访问地址仅支持 https（或本机测试 http）：${trimmed}`)
+  }
+  return parsed.origin
+}
+
 function normalizeEndpoint(
   input: ModelEndpointInput,
   existingById: Map<string, ModelEndpointConfig>,
@@ -195,6 +216,10 @@ function snapshot(): PersistedSettings {
     maxSteps: config.maxSteps,
     accessToken: sealSecret(config.accessToken),
     lanEnabled: config.lanEnabled,
+    publicUrl: config.publicUrl,
+    relayEnabled: config.relayEnabled,
+    relayServerUrl: config.relayServerUrl,
+    relayAuthToken: sealSecret(config.relayAuthToken),
   }
 }
 
@@ -256,6 +281,22 @@ export function loadSettings(): void {
       config.lanEnabled = saved.lanEnabled
       config.host = saved.lanEnabled ? '0.0.0.0' : LOOPBACK_HOST
     }
+    if (typeof saved.publicUrl === 'string' && !process.env.TELOS_PUBLIC_URL?.trim()) {
+      try {
+        config.publicUrl = validatePublicOriginUrl(saved.publicUrl)
+      } catch {
+        // ignore invalid saved publicUrl
+      }
+    }
+    if (typeof saved.relayEnabled === 'boolean' && !process.env.TELOS_RELAY_ENABLED?.trim()) {
+      config.relayEnabled = saved.relayEnabled
+    }
+    if (typeof saved.relayServerUrl === 'string' && !process.env.TELOS_RELAY_URL?.trim()) {
+      config.relayServerUrl = saved.relayServerUrl.trim().replace(/\/+$/, '')
+    }
+    if (typeof saved.relayAuthToken === 'string' && !process.env.TELOS_RELAY_AUTH_TOKEN?.trim()) {
+      config.relayAuthToken = unsealSecret(saved.relayAuthToken).trim()
+    }
     ensureDefaultModelId()
   } catch {
     // 文件损坏就当没配置过
@@ -302,6 +343,23 @@ function apply(patch: SettingsPatch): void {
   if (typeof patch.lanEnabled === 'boolean') {
     config.lanEnabled = patch.lanEnabled
     config.host = patch.lanEnabled ? '0.0.0.0' : LOOPBACK_HOST
+  }
+  if (patch.publicUrl !== undefined) {
+    config.publicUrl = validatePublicOriginUrl(patch.publicUrl)
+  }
+  if (patch.relayServerUrl !== undefined) {
+    const cleanRelay = patch.relayServerUrl.trim().replace(/\/+$/, '')
+    if (cleanRelay) normalizeRelayWsUrl(cleanRelay)
+    config.relayServerUrl = cleanRelay
+  }
+  if (patch.relayAuthToken !== undefined) {
+    config.relayAuthToken = patch.relayAuthToken.trim()
+  }
+  if (typeof patch.relayEnabled === 'boolean') {
+    if (patch.relayEnabled && !config.relayServerUrl.trim()) {
+      throw new Error('请先填写中继服务器地址（Relay Server URL）后再开启远程中继')
+    }
+    config.relayEnabled = patch.relayEnabled
   }
   ensureDefaultModelId()
 }
@@ -386,6 +444,7 @@ export function hasReadyModel(): boolean {
 
 export function settingsState(): SettingsState {
   const ready = hasReadyModel()
+  const relayStatus = relayTunnel.status()
   return {
     version: config.version,
     home: config.home,
@@ -401,6 +460,11 @@ export function settingsState(): SettingsState {
     accessTokenMask: maskSecret(config.accessToken),
     lanEnabled: config.lanEnabled || config.host === '0.0.0.0',
     lanEndpoints: discoverLanEndpoints(config.port),
+    publicUrl: config.publicUrl,
+    relay: {
+      ...relayStatus,
+      hasAuthToken: config.relayAuthToken.trim().length > 0,
+    },
     vaultBackend: vaultBackendInfo(),
     listenHost: config.host,
     listenPort: config.port,

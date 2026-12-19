@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import type { ConnectedClientView, ConnectedDeviceKind } from '../shared/protocol'
-import { LOOPBACK_HOST } from './config'
+import { isSessionGrantRevoked, revokeSessionGrant, verifiedGrantIdFromRequest } from './auth'
+import { config, LOOPBACK_HOST } from './config'
 
 export interface LiveClientSocket {
   readyState: number
@@ -11,6 +12,7 @@ export interface LiveClientSocket {
 
 interface ClientRecord {
   id: string
+  grantId: string | null
   name: string
   kind: ConnectedDeviceKind
   os: string
@@ -97,15 +99,27 @@ export function parseUserAgent(uaRaw: string): {
   }
 }
 
+function isSocketLoopback(request: FastifyRequest): boolean {
+  const remote = String(request.raw.socket?.remoteAddress ?? request.ip ?? '')
+    .replace(/^::ffff:/i, '')
+    .trim()
+  return !remote || remote === '::1' || remote === 'localhost' || remote === LOOPBACK_HOST
+}
+
 function extractRawIp(request: FastifyRequest): string {
-  const fwd = String(request.headers['x-forwarded-for'] ?? '')
-    .split(',')[0]
-    ?.trim()
-  return fwd || request.ip || ''
+  // 仅当物理连接来自本机反向隧道（如 cloudflared / 内置 Telos Relay 客户端）时信任 X-Forwarded-For，防止局域网伪造源 IP
+  if (isSocketLoopback(request)) {
+    const fwd = String(request.headers['x-forwarded-for'] ?? '')
+      .split(',')[0]
+      ?.trim()
+    if (fwd) return fwd
+  }
+  return request.ip || ''
 }
 
 export function clientKeyFromRequest(request: FastifyRequest): {
   id: string
+  grantId: string | null
   ip: string
   isLocal: boolean
   ua: string
@@ -113,18 +127,20 @@ export function clientKeyFromRequest(request: FastifyRequest): {
   const { ip, isLocal } = normalizeIp(extractRawIp(request))
   const ua = String(request.headers['user-agent'] ?? '').trim()
   const hint = String(request.headers['x-telos-client-id'] ?? '').trim()
-  const id = createHash('sha256')
-    .update(`telos-dev-v1|${ip}|${hint || ua}`)
-    .digest('hex')
-    .slice(0, 12)
-  return { id, ip, isLocal, ua }
+  const grantId = verifiedGrantIdFromRequest(request, config.accessToken)
+
+  // 已签发 SessionGrant 的配对设备优先按 grantId 锁定身份，手机在 5G 基站间漫游换公网 IP 时不会分裂新设备记录
+  const seed = grantId ? `telos-grant-dev-v1|${grantId}` : `telos-dev-v1|${ip}|${hint || ua}`
+  const id = createHash('sha256').update(seed).digest('hex').slice(0, 12)
+  return { id, grantId, ip, isLocal, ua }
 }
 
 function ensureRecord(request: FastifyRequest, now = Date.now()): ClientRecord {
-  const { id, ip, isLocal, ua } = clientKeyFromRequest(request)
+  const { id, grantId, ip, isLocal, ua } = clientKeyFromRequest(request)
   const existing = clients.get(id)
   const parsed = parseUserAgent(ua)
   if (existing) {
+    existing.grantId = grantId ?? existing.grantId
     existing.ip = ip
     existing.isLocal = isLocal
     existing.name = parsed.name
@@ -136,6 +152,7 @@ function ensureRecord(request: FastifyRequest, now = Date.now()): ClientRecord {
   }
   const created: ClientRecord = {
     id,
+    grantId,
     name: parsed.name,
     kind: parsed.kind,
     os: parsed.os,
@@ -162,12 +179,12 @@ function pruneStale(now = Date.now()): void {
 export function touchClient(request: FastifyRequest): void {
   const ua = String(request.headers['user-agent'] ?? '').trim()
   const urlPath = (request.raw.url ?? '/').split('?')[0] ?? '/'
-  // 跳过无 UA 的内部健康探针，避免污染设备列表
   if (!ua && urlPath === '/api/health') return
   ensureRecord(request)
 }
 
 export function isClientRevoked(request: FastifyRequest): boolean {
+  if (isSessionGrantRevoked(request)) return true
   const { id } = clientKeyFromRequest(request)
   const rec = clients.get(id)
   return Boolean(rec?.revokedAt)
@@ -232,6 +249,9 @@ export function disconnectClient(id: string): boolean {
   const rec = clients.get(id)
   if (!rec) return false
   rec.revokedAt = Date.now()
+  if (rec.grantId) {
+    revokeSessionGrant(rec.grantId)
+  }
   const payload = JSON.stringify({ t: 'kicked', reason: '该设备连接已被主控端移除' })
   for (const ws of [...rec.sockets]) {
     try {
