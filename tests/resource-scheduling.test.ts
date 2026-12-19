@@ -32,7 +32,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void
   throw new Error('waitFor timed out')
 }
 
-test('model pool syncs into unified resource registry and supports dynamic bash worker allocation', async () => {
+test('Omni Main Brain directly executes bash with deterministic runtime tier routing and zero virtual agent clutter', async () => {
   saveSettings({
     models: [
       {
@@ -46,6 +46,16 @@ test('model pool syncs into unified resource registry and supports dynamic bash 
         enabled: true,
       },
       {
+        id: 'mdl-balanced',
+        name: 'Balanced Claude Haiku',
+        protocol: 'anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        apiKey: 'sk-bal',
+        model: 'claude-3-5-haiku',
+        tier: 'balanced',
+        enabled: true,
+      },
+      {
         id: 'mdl-strong',
         name: 'Strong Anthropic',
         protocol: 'anthropic',
@@ -56,63 +66,121 @@ test('model pool syncs into unified resource registry and supports dynamic bash 
         enabled: true,
       },
     ],
-    defaultModelId: 'mdl-fast',
+    defaultModelId: 'mdl-balanced',
     budgetPreset: 'max',
     approval: 'auto',
   })
 
-  const capturedRequests: Array<{ kind: string; tier?: ModelTier | null; tools: string[]; model?: string }> = []
-  let dispatcherTurn = 0
-  let workerTurn = 0
-  let createdTaskId = ''
+  const capturedMainModels: string[] = []
+  let turn = 0
 
   const mockProvider: Provider = {
     name: 'mock',
-    model: 'gpt-4o-mini',
+    model: 'claude-3-5-haiku',
     resolve(req) {
       return resolveModelEndpoint(req)
     },
     async *stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
-      capturedRequests.push({
-        kind: req.kind,
-        tier: req.tier,
-        tools: req.tools.map((t) => t.name),
-        model: req.endpoint?.model,
-      })
-
-      if (req.kind === 'dispatcher') {
-        dispatcherTurn += 1
-        if (dispatcherTurn === 1) {
-          yield {
-            type: 'done',
-            toolCalls: [
-              {
-                id: 'c1',
-                name: 'task_create',
-                args: { title: '检查工作区', objective: '用 bash 打印一行确认标记' },
-              },
-            ],
-            usage: { in: 50, out: 20 },
-          }
-          return
+      capturedMainModels.push(req.endpoint?.model ?? 'unknown')
+      turn += 1
+      if (turn === 1) {
+        // Main brain directly has bash, fs_read, browser_open, spawn_subagents
+        const toolNames = req.tools.map((t) => t.name)
+        assert.ok(toolNames.includes('bash'))
+        assert.ok(toolNames.includes('fs_read'))
+        assert.ok(toolNames.includes('spawn_subagents'))
+        assert.equal(toolNames.includes('delegate_task'), false)
+        yield {
+          type: 'done',
+          toolCalls: [{ id: 'c1', name: 'bash', args: { command: 'echo DIRECT_MAIN_OK' } }],
+          usage: { in: 80, out: 20 },
         }
-        if (dispatcherTurn === 2) {
-          const toolMsg = req.messages.filter((m) => m.role === 'tool').pop()?.content ?? ''
-          const match = toolMsg.match(/task-[a-z0-9]+/i)
-          createdTaskId = match?.[0] ?? ''
+        return
+      }
+      const bashOut = req.messages.filter((m) => m.role === 'tool').pop()?.content ?? ''
+      yield { type: 'text', text: `主脑已直接执行完毕：${bashOut}` }
+      yield { type: 'done', toolCalls: [], usage: { in: 90, out: 25 } }
+    },
+  }
+
+  const engine = new Engine(mockProvider)
+  engine.init()
+
+  // Virtual agent clutter must be purged; physical local device and models remain
+  assert.equal(engine.state.resources['res-coder'], undefined)
+  assert.equal(engine.state.resources['res-researcher'], undefined)
+  assert.equal(engine.state.resources['res-worker'], undefined)
+  assert.equal(engine.state.resources['res-device-local']?.kind, 'device')
+  assert.equal(engine.state.resources['mdl-strong']?.kind, 'model')
+
+  // Deterministic routing check across saver / balanced / max
+  assert.equal(engine.resolveRuntimeRoute('main', 'saver').modelTier, 'fast')
+  assert.equal(engine.resolveRuntimeRoute('main', 'balanced').modelTier, null)
+  assert.equal(engine.resolveRuntimeRoute('subagent', 'balanced').modelTier, 'fast')
+  assert.equal(engine.resolveRuntimeRoute('main', 'max').modelTier, 'strong')
+
+  const session = engine.createSession('主脑直连测试')
+  engine.postUserMessage(session.id, '帮我直接跑 echo DIRECT_MAIN_OK')
+
+  await waitFor(() => !engine.isBusy(session.id) && turn >= 2)
+
+  // Under 'max' preset, Main Brain deterministically routed to strong model without asking LLM
+  assert.equal(capturedMainModels[0], 'claude-sonnet-4-20250514')
+  const assistantReplies = Object.values(engine.state.messages).filter(
+    (m) => m.sessionId === session.id && m.role === 'assistant',
+  )
+  assert.equal(assistantReplies.length, 1)
+  assert.match(assistantReplies[0]!.text, /DIRECT_MAIN_OK/)
+})
+
+test('spawn_subagents runs parallel & cross-device tasks, inherits session digest, and auto-routes subagents to fast tier', async () => {
+  saveSettings({
+    defaultModelId: 'mdl-strong',
+    budgetPreset: 'balanced',
+    approval: 'auto',
+    externalServers: [
+      {
+        id: 'dev-company-pc',
+        kind: 'device',
+        name: '公司电脑',
+        description: 'Windows 工作站远程终端',
+        url: 'https://company-pc.example.com/mcp',
+        bearerToken: '',
+        costTier: 'free',
+        needsApproval: false,
+        enabled: true,
+      },
+    ],
+  })
+
+  const subCalls: Array<{ model?: string; tools: string[]; userPrompt: string }> = []
+  let mainStep = 0
+
+  const mockProvider: Provider = {
+    name: 'mock',
+    model: 'claude-sonnet-4-20250514',
+    resolve(req): ModelEndpointConfig | null {
+      return resolveModelEndpoint(req)
+    },
+    async *stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
+      if (req.kind === 'dispatcher') {
+        mainStep += 1
+        if (mainStep === 1) {
           yield {
             type: 'done',
             toolCalls: [
               {
-                id: 'c2',
-                name: 'delegate_task',
+                id: 's1',
+                name: 'spawn_subagents',
                 args: {
-                  taskId: createdTaskId,
-                  resourceId: 'res-bash',
-                  objective: '运行 echo TELOS_BASH_OK',
-                  modelTier: 'strong',
-                  maxSteps: 4,
-                  rationale: '测试高档位脑力 + 单一 bash 工具调度',
+                  tasks: [
+                    { title: '本机整理日志', objective: '统计本地日志行数' },
+                    {
+                      title: '检查公司电脑状态',
+                      objective: '查询公司电脑构建目录状态',
+                      targetDeviceId: 'dev-company-pc',
+                    },
+                  ],
                 },
               },
             ],
@@ -120,64 +188,64 @@ test('model pool syncs into unified resource registry and supports dynamic bash 
           }
           return
         }
-        yield { type: 'text', text: '任务已完成，结果已确认。' }
-        yield { type: 'done', toolCalls: [], usage: { in: 40, out: 15 } }
+        const combined = req.messages.filter((m) => m.role === 'tool').pop()?.content ?? ''
+        yield { type: 'text', text: `汇总完成：\n${combined}` }
+        yield { type: 'done', toolCalls: [], usage: { in: 80, out: 40 } }
         return
       }
 
-      // Worker turn: minimalist bash worker must ONLY receive the single 'bash' tool
-      workerTurn += 1
-      if (workerTurn === 1) {
-        yield {
-          type: 'done',
-          toolCalls: [{ id: 'w1', name: 'bash', args: { command: 'echo TELOS_BASH_OK' } }],
-          usage: { in: 100, out: 40 },
-        }
-        return
-      }
-      const bashOut = req.messages.filter((m) => m.role === 'tool').pop()?.content ?? ''
-      yield { type: 'text', text: `执行成功：${bashOut}` }
-      yield { type: 'done', toolCalls: [], usage: { in: 120, out: 30 } }
+      // Subagent calls
+      const userMsg = req.messages.find((m) => m.role === 'user')?.content ?? ''
+      subCalls.push({
+        model: req.endpoint?.model,
+        tools: req.tools.map((t) => t.name),
+        userPrompt: userMsg,
+      })
+      yield { type: 'text', text: userMsg.includes('dev-company-pc') ? '公司电脑状态正常' : '本机日志共 128 行' }
+      yield { type: 'done', toolCalls: [], usage: { in: 50, out: 20 } }
     },
   }
 
   const engine = new Engine(mockProvider)
   engine.init()
+  const session = engine.createSession('并行与跨设备测试')
+  engine.postUserMessage(session.id, '暗号 ALPHA_99：同时统计本机日志并检查公司电脑状态')
 
-  // Unified resource pool must include models, minimalist bash agent, and local device
-  assert.equal(engine.state.resources['mdl-fast']?.kind, 'model')
-  assert.equal(engine.state.resources['mdl-strong']?.kind, 'model')
-  assert.equal(engine.state.resources['res-bash']?.profile, 'bash')
-  assert.equal(engine.state.resources['res-device-local']?.kind, 'device')
+  await waitFor(() => mainStep >= 2 && !engine.isBusy(session.id))
 
-  const session = engine.createSession('资源调度测试')
-  engine.postUserMessage(session.id, '帮我用 bash 测试下工作区')
+  assert.equal(subCalls.length, 2)
+  // Under 'balanced' preset, subagents deterministically route to 'fast' model ('gpt-4o-mini')
+  for (const call of subCalls) {
+    assert.equal(call.model, 'gpt-4o-mini')
+    // Inherited session context digest must include the user's message
+    assert.match(call.userPrompt, /ALPHA_99/)
+  }
 
-  await waitFor(() => Boolean(createdTaskId && engine.state.tasks[createdTaskId]?.phase === 'completed'))
+  const remoteSub = subCalls.find((c) => c.userPrompt.includes('dev-company-pc'))!
+  const localSub = subCalls.find((c) => !c.userPrompt.includes('dev-company-pc'))!
+  // Remote device subagent must NOT expose local bash/fs_write, preventing accidental local execution
+  assert.equal(remoteSub.tools.includes('mcp_call'), true)
+  assert.equal(remoteSub.tools.includes('bash'), false)
+  assert.equal(localSub.tools.includes('bash'), true)
 
-  const task = engine.state.tasks[createdTaskId]!
-  assert.equal(task.allocation?.modelTier, 'strong')
-  assert.equal(task.allocation?.modelId, 'mdl-strong')
-  assert.equal(task.allocation?.maxSteps, 4)
-  assert.equal(task.usage?.steps, 2)
-  assert.equal((task.usage?.tokenIn ?? 0) + (task.usage?.tokenOut ?? 0), 290)
-
-  const workerCall = capturedRequests.find((r) => r.kind === 'worker')
-  assert.ok(workerCall)
-  assert.deepEqual(workerCall.tools, ['bash'])
-  assert.equal(workerCall.model, 'claude-sonnet-4-20250514')
+  // Subagents must NOT pollute main chat with intermediate bubbles (only 1 final dispatcher bubble)
+  const assistantBubbles = Object.values(engine.state.messages).filter(
+    (m) => m.sessionId === session.id && m.role === 'assistant',
+  )
+  assert.equal(assistantBubbles.length, 1)
+  assert.match(assistantBubbles[0]!.text, /公司电脑状态正常/)
+  assert.match(assistantBubbles[0]!.text, /本机日志共 128 行/)
 })
 
-test('worker exceeding allocated token budget blocks task with budget_exhausted', async () => {
+test('subagent exceeding runtime token guardrail marks task as budget_exhausted cleanly', async () => {
   saveSettings({
-    budgetPreset: 'max',
+    budgetPreset: 'saver',
     approval: 'auto',
   })
 
-  let dispatcherTurn = 0
-  let taskId = ''
+  let mainTurn = 0
 
-  const heavyWorkerProvider: Provider = {
+  const heavySubProvider: Provider = {
     name: 'mock',
     model: 'gpt-4o-mini',
     resolve(req): ModelEndpointConfig | null {
@@ -185,57 +253,41 @@ test('worker exceeding allocated token budget blocks task with budget_exhausted'
     },
     async *stream(req: StreamRequest): AsyncGenerator<StreamEvent> {
       if (req.kind === 'dispatcher') {
-        dispatcherTurn += 1
-        if (dispatcherTurn === 1) {
-          yield {
-            type: 'done',
-            toolCalls: [{ id: 'b1', name: 'task_create', args: { title: '超预算测试', objective: '测试 token 上限' } }],
-            usage: { in: 10, out: 10 },
-          }
-          return
-        }
-        if (dispatcherTurn === 2) {
-          const toolMsg = req.messages.filter((m) => m.role === 'tool').pop()?.content ?? ''
-          taskId = toolMsg.match(/task-[a-z0-9]+/i)?.[0] ?? ''
+        mainTurn += 1
+        if (mainTurn === 1) {
           yield {
             type: 'done',
             toolCalls: [
               {
-                id: 'b2',
-                name: 'delegate_task',
-                args: {
-                  taskId,
-                  resourceId: 'res-bash',
-                  objective: '消耗超过 500 tokens',
-                  modelTier: 'fast',
-                  maxSteps: 3,
-                  maxTokens: 500,
-                },
+                id: 'b1',
+                name: 'spawn_subagents',
+                args: { tasks: [{ title: '超限子任务', objective: '模拟超大 token 消耗' }] },
               },
             ],
-            usage: { in: 10, out: 10 },
+            usage: { in: 20, out: 20 },
           }
           return
         }
-        yield { type: 'text', text: '任务因预算耗尽已暂停。' }
-        yield { type: 'done', toolCalls: [], usage: { in: 10, out: 10 } }
+        yield { type: 'text', text: '子任务触及预算护栏已安全停机。' }
+        yield { type: 'done', toolCalls: [], usage: { in: 20, out: 20 } }
         return
       }
 
-      yield { type: 'text', text: '正在处理…' }
-      yield { type: 'done', toolCalls: [], usage: { in: 400, out: 300 } }
+      // Saver subagentTokens is 40,000 -> emit 50,000 tokens
+      yield { type: 'text', text: '大量输出…' }
+      yield { type: 'done', toolCalls: [], usage: { in: 30_000, out: 20_000 } }
     },
   }
 
-  const engine = new Engine(heavyWorkerProvider)
+  const engine = new Engine(heavySubProvider)
   engine.init()
-  const session = engine.createSession('预算护栏测试')
-  engine.postUserMessage(session.id, '跑一个超预算任务')
+  const session = engine.createSession('护栏测试')
+  engine.postUserMessage(session.id, '跑一个超限子任务')
 
-  await waitFor(() => Boolean(taskId && engine.state.tasks[taskId]?.phase === 'blocked'))
+  await waitFor(() => mainTurn >= 2 && !engine.isBusy(session.id))
 
-  const task = engine.state.tasks[taskId]!
-  assert.equal(task.phase, 'blocked')
-  assert.equal(task.blockerCode, 'budget_exhausted')
-  assert.match(task.blockerNote ?? '', /token 预算/)
+  const blockedTask = Object.values(engine.state.tasks).find((t) => t.sessionId === session.id)
+  assert.ok(blockedTask)
+  assert.equal(blockedTask!.phase, 'blocked')
+  assert.equal(blockedTask!.blockerCode, 'budget_exhausted')
 })

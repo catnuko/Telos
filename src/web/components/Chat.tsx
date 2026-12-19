@@ -27,11 +27,15 @@ import {
 import { Markdown } from './Markdown'
 
 const TOOL_LABELS: Record<string, string> = {
+  memory_read: '查阅个人记忆',
+  memory_write: '记住关键信息',
+  memory_search: '检索记忆档案',
   skill_read: '查看已学流程',
-  task_create: '记录新事务',
-  task_update: '更新事务状态',
-  task_list: '查看当前事务',
-  resource_list: '盘点可用能力',
+  task_create: '登记待办目标',
+  task_update: '更新目标状态',
+  task_list: '查看当前目标',
+  resource_list: '查看设备与能力',
+  spawn_subagents: '并行/跨设备子任务',
   delegate_task: '分配资源并执行',
   bash: '运行本机命令',
   shell_exec: '运行本机命令',
@@ -51,9 +55,9 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 const BUDGET_PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
-  { value: 'saver', label: '省钱', hint: '优先快速低成本模型，最多 6 步' },
-  { value: 'balanced', label: '均衡', hint: '日常推荐，均衡模型，最多 12 步' },
-  { value: 'max', label: '全力', hint: '允许直接调用强力模型，最多 24 步' },
+  { value: 'saver', label: '省钱', hint: '自动路由快速低成本模型，最多 8 步' },
+  { value: 'balanced', label: '均衡', hint: '主对话用默认模型、子任务自动走快速档，最多 16 步' },
+  { value: 'max', label: '全力', hint: '主对话自动路由强力推理模型，最多 28 步' },
 ]
 
 const TIER_TEXT: Record<string, string> = {

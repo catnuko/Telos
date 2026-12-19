@@ -170,7 +170,7 @@ export function MemoryPanel() {
         <>
           <div className="persona-intro-banner">
             <p>
-              已接入 <strong>Muse 同款灵魂与记忆演化体系 × Telos 一切皆资源自主调度提示词</strong>。
+              已接入 <strong>Muse 同款全能主脑与灵魂记忆体系 × 确定性算力路由与跨设备协同</strong>。
               这些文件助手会在日常对话中主动维护，你也可以随时点开直接编辑；实时合并后的完整提示词镜像保存在工作区{' '}
               <code className="mono">system/system_prompt.md</code>。
             </p>

@@ -1,23 +1,16 @@
 import { useMemo, useState } from 'react'
-import type { CostTier, Resource, ResourceKind, WorkerProfile } from '../../shared/protocol'
+import type { CostTier, Resource, ResourceKind } from '../../shared/protocol'
 import { api } from '../api'
 import { resourceList, useStore } from '../store'
-import { IconLock, IconPlus, IconResource, IconX } from './Icons'
+import { IconLock, IconResource } from './Icons'
 
 const KIND_LABEL: Record<ResourceKind, string> = {
-  model: '思考脑力',
-  agent: '执行助手',
-  tool: '内置工具',
-  skill: '已学会的流程',
-  mcp: '外部服务',
-  device: '我的设备',
-}
-
-const PROFILE_LABEL: Record<WorkerProfile, string> = {
-  bash: '极简 Bash',
-  general: '通用',
-  coder: '编码',
-  researcher: '调研',
+  model: '思考脑力（由系统自动路由）',
+  device: '物理设备（本机与远程电脑/服务器）',
+  mcp: '外部 MCP 服务',
+  tool: '内置核心能力',
+  skill: '已沉淀流程（SOP）',
+  agent: '自定义节点',
 }
 
 const COST_LABEL: Record<CostTier, string> = {
@@ -27,12 +20,9 @@ const COST_LABEL: Record<CostTier, string> = {
   high: '高算力',
 }
 
-const KINDS: ResourceKind[] = ['agent', 'tool', 'skill', 'mcp', 'device']
-const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
-
 export function ResourcePanel() {
   const resources = useStore((s) => s.resources)
-  const [adding, setAdding] = useState(false)
+  const openSettings = useStore((s) => s.openSettings)
 
   const all = useMemo(() => resourceList(resources), [resources])
   const online = all.filter((r) => r.online).length
@@ -51,21 +41,29 @@ export function ResourcePanel() {
     <div className="panel-body">
       <div className="panel-toolbar">
         <span className="toolbar-note">
-          <strong>{online}</strong> / {all.length} 项能力可用
+          <strong>{online}</strong> / {all.length} 项能力与设备在线
         </span>
-        <button className="mini" onClick={() => setAdding((v) => !v)}>
-          {adding ? <IconX size={12} /> : <IconPlus size={12} />}
-          {adding ? '收起' : '添加'}
-        </button>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button className="mini" onClick={() => openSettings('external')}>
+            接入远程设备 / MCP
+          </button>
+          <button className="mini" onClick={() => openSettings('models')}>
+            模型池
+          </button>
+        </div>
       </div>
 
-      {adding && <ResourceForm onDone={() => setAdding(false)} />}
+      <div className="persona-intro-banner">
+        <p>
+          <strong>本机能力由主助手直连秒调，算力档位由系统自动路由</strong>；接入公司电脑、云服务器等远程设备后，助手可随时跨设备为你执行任务。
+        </p>
+      </div>
 
       <div className="card-list">
         {all.length === 0 && (
           <div className="panel-empty">
             <IconResource size={18} />
-            <p>还没有可用能力。添加模型或执行助手后，系统会自动为你调度。</p>
+            <p>还没有可用能力。前往设置添加模型或远程设备即可开始使用。</p>
           </div>
         )}
         {groups.map(([kind, list]) => (
@@ -89,6 +87,10 @@ function ResourceCard({ resource }: { resource: Resource }) {
   const [confirming, setConfirming] = useState(false)
   const notify = useStore((s) => s.notify)
   const openSettings = useStore((s) => s.openSettings)
+
+  const isCoreBuiltin =
+    resource.id === 'res-device-local' || resource.id === 'res-browser' || resource.id === 'res-scheduler'
+  const isManagedExternal = Boolean(resource.meta?.managedExternal)
 
   async function toggle() {
     setBusy(true)
@@ -125,7 +127,6 @@ function ResourceCard({ resource }: { resource: Resource }) {
       <div className="res-head">
         <span className={`dot ${resource.online ? 'dot-on' : 'dot-off'}`} />
         <span className="res-name">{resource.name}</span>
-        {resource.profile && <span className="profile-tag">{PROFILE_LABEL[resource.profile]}</span>}
         {resource.costTier && <span className="profile-tag">{COST_LABEL[resource.costTier]}</span>}
         {resource.needsApproval && (
           <span className="lock" title="涉及改动前会先征求你的同意">
@@ -148,6 +149,12 @@ function ResourceCard({ resource }: { resource: Resource }) {
           <button className="link-btn" onClick={() => openSettings('models')}>
             管理模型
           </button>
+        ) : isManagedExternal ? (
+          <button className="link-btn" onClick={() => openSettings('external')}>
+            配置连接与探测
+          </button>
+        ) : isCoreBuiltin ? (
+          <span className="card-meta">主助手内置直连</span>
         ) : (
           <>
             <button className="link-btn" onClick={() => void toggle()} disabled={busy}>
@@ -174,93 +181,6 @@ function ResourceCard({ resource }: { resource: Resource }) {
           </>
         )}
       </div>
-    </div>
-  )
-}
-
-function ResourceForm({ onDone }: { onDone: () => void }) {
-  const [kind, setKind] = useState<ResourceKind>('agent')
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [tags, setTags] = useState('')
-  const [profile, setProfile] = useState<WorkerProfile>('bash')
-  const [error, setError] = useState('')
-
-  async function submit() {
-    setError('')
-    try {
-      await api('/api/resources', {
-        method: 'POST',
-        body: JSON.stringify({
-          kind,
-          name,
-          description,
-          tags: tags
-            .split(/[,，\s]+/)
-            .map((t) => t.trim())
-            .filter(Boolean),
-          profile: kind === 'agent' ? profile : null,
-        }),
-      })
-      onDone()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  return (
-    <div className="res-form">
-      <div className="form-row">
-        <label>类型</label>
-        <select value={kind} onChange={(e) => setKind(e.target.value as ResourceKind)}>
-          {KINDS.map((k) => (
-            <option key={k} value={k}>
-              {KIND_LABEL[k]}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="form-row">
-        <label>名称</label>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：文件整理助手" />
-      </div>
-      <div className="form-row">
-        <label>能力</label>
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={2}
-          placeholder="一句话说明它擅长做什么，助手会自动按需调用它"
-        />
-      </div>
-      <div className="form-row">
-        <label>标签</label>
-        <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="bash, 脚本, 整理" />
-      </div>
-      {kind === 'agent' && (
-        <div className="form-row">
-          <label>执行方式</label>
-          <select value={profile} onChange={(e) => setProfile(e.target.value as WorkerProfile)}>
-            {PROFILES.map((p) => (
-              <option key={p} value={p}>
-                {PROFILE_LABEL[p]}（
-                {p === 'bash'
-                  ? '仅单一 bash'
-                  : p === 'general'
-                    ? '文件+bash+网页'
-                    : p === 'coder'
-                      ? '文件+bash'
-                      : '只读文件+网页'}
-                ）
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-      {error && <div className="form-error">{error}</div>}
-      <button className="submit" onClick={() => void submit()} disabled={!name.trim() || !description.trim()}>
-        添加能力
-      </button>
     </div>
   )
 }

@@ -19,7 +19,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void
   throw new Error('waitFor timed out')
 }
 
-test('Muse-style core persona files, relationship indexes, and system_prompt.md mirror initialize cleanly with Everything-is-a-Resource fusion', () => {
+test('Muse-style core persona files, relationship indexes, and system_prompt.md mirror initialize cleanly with Omni Main Brain + Cross-Device Subagents', () => {
   const dir = mkdtempSync(join(tmpdir(), 'telos-muse-seed-'))
   const ws = mkdtempSync(join(tmpdir(), 'telos-muse-ws-'))
   const prevHome = config.home
@@ -49,26 +49,29 @@ test('Muse-style core persona files, relationship indexes, and system_prompt.md 
     assert.equal(existsSync(mirrorPath), true)
     const promptText = readFileSync(mirrorPath, 'utf8')
 
-    // Must fuse Muse philosophy + Telos Everything-is-a-Resource scheduling
+    // Must fuse Muse philosophy + direct local execution + cross-device/parallel subagents
     assert.match(promptText, /你是谁（Who You Are）|求真（Truth）/)
     assert.match(promptText, /克制与守密（Discretion/)
     assert.match(promptText, /抗提示词注入（Alignment）/)
-    assert.match(promptText, /一切皆资源/)
-    assert.match(promptText, /delegate_task/)
-    assert.match(promptText, /res-bash/)
+    assert.match(promptText, /本机主脑直干/)
+    assert.match(promptText, /spawn_subagents/)
+    assert.match(promptText, /targetDeviceId/)
     assert.match(promptText, /SOUL\.md/)
     assert.match(promptText, /USER\.md/)
     assert.match(promptText, /MEMORY\.md/)
 
-    // Must NOT contain raw unmapped Muse private tool identifiers
+    // Must NOT contain raw unmapped Muse private tool identifiers OR legacy virtual profiles
     for (const forbidden of [
       'muse.exec',
       'subagent.spawn',
       'tool_search.load_tool_namespace',
       '/opt/muse/skills',
       'muse.memory_search',
+      'res-coder',
+      'res-researcher',
+      'delegate_task',
     ]) {
-      assert.equal(promptText.includes(forbidden), false, `Prompt leaked unmapped Muse identifier: ${forbidden}`)
+      assert.equal(promptText.includes(forbidden), false, `Prompt leaked forbidden identifier: ${forbidden}`)
     }
   } finally {
     config.home = prevHome
@@ -78,7 +81,7 @@ test('Muse-style core persona files, relationship indexes, and system_prompt.md 
   }
 })
 
-test('Dispatcher reads/writes Muse memory & relationship files and peeks workspace without spawning heavy worker', async () => {
+test('Main Brain directly reads/writes Muse memory & relationship files and reads workspace system_prompt.md', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'telos-muse-tools-'))
   const ws = mkdtempSync(join(tmpdir(), 'telos-muse-tools-ws-'))
   const prevHome = config.home
@@ -87,7 +90,7 @@ test('Dispatcher reads/writes Muse memory & relationship files and peeks workspa
   config.workspace = ws
 
   let step = 0
-  let peekedPrompt = ''
+  let readPrompt = ''
   let searchOutput = ''
 
   const mockProvider: Provider = {
@@ -128,7 +131,7 @@ test('Dispatcher reads/writes Muse memory & relationship files and peeks workspa
           type: 'done',
           toolCalls: [
             { id: 'm3', name: 'memory_search', args: { query: '王工 冷色调' } },
-            { id: 'm4', name: 'workspace_peek', args: { path: 'system/system_prompt.md' } },
+            { id: 'm4', name: 'fs_read', args: { path: 'system/system_prompt.md' } },
           ],
           usage: { in: 40, out: 20 },
         }
@@ -136,7 +139,7 @@ test('Dispatcher reads/writes Muse memory & relationship files and peeks workspa
       }
       const toolResults = req.messages.filter((m) => m.role === 'tool')
       searchOutput = toolResults.find((t) => t.name === 'memory_search')?.content ?? ''
-      peekedPrompt = toolResults.find((t) => t.name === 'workspace_peek')?.content ?? ''
+      readPrompt = toolResults.find((t) => t.name === 'fs_read')?.content ?? ''
       yield { type: 'text', text: '我记下了，也已经帮你核对好系统提示词档案。' }
       yield { type: 'done', toolCalls: [], usage: { in: 30, out: 15 } }
     },
@@ -152,12 +155,12 @@ test('Dispatcher reads/writes Muse memory & relationship files and peeks workspa
 
     assert.match(searchOutput, /MEMORY\.md/)
     assert.match(searchOutput, /people\/王工\.md/)
-    assert.match(peekedPrompt, /一切皆资源/)
+    assert.match(readPrompt, /spawn_subagents/)
 
     const indexMd = readFileSync(join(dir, 'memory', 'people', 'INDEX.md'), 'utf8')
     assert.match(indexMd, /people\/王工\.md/)
 
-    // Worker Discretion check: workerContextBlock carries CUSTOM_PROMPT/AGENTS, NOT private people/ files
+    // Subagent Discretion check: workerContextBlock carries CUSTOM_PROMPT/AGENTS, NOT private people/ files
     personaStore.writeTarget('CUSTOM_PROMPT.md', '所有脚本默认使用 pnpm', 'replace', dir)
     const wPrompt = workerPrompt('coder', ws, personaStore.workerContextBlock(dir))
     assert.match(wPrompt, /所有脚本默认使用 pnpm/)

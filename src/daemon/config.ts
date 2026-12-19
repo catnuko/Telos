@@ -30,17 +30,55 @@ if (!IS_NODE_TEST || EFFECTIVE_ENV.TELOS_ENV_FILE?.trim()) {
 export const APP_ROOT = resolveAppRoot(EFFECTIVE_ENV, process.cwd())
 const HOME_DIR = resolveHome(EFFECTIVE_ENV, process.cwd())
 
+/**
+ * 代码级确定性算力路由表（Runtime Tier Routing）：
+ * 不再让大模型自己拍脑袋盲猜 maxTokens 或纠结选哪个模型 ID，
+ * 而是按用户选定的「省钱 / 均衡 / 全力」三档确定性决定主脑与后台子代理的模型档位与安全护栏。
+ */
 export interface BudgetLimit {
+  /** 主对话目标档位；null 表示直接使用用户选定的默认主力模型 */
+  mainTier: ModelTier | null
   maxTier: ModelTier
   maxSteps: number
   maxTokens: number
+  /** 并行/跨设备子代理与后台轻量任务自动采用的高性价比档位 */
+  subagentTier: ModelTier
+  subagentSteps: number
+  subagentTokens: number
   label: string
 }
 
 export const BUDGET_LIMITS: Record<BudgetPreset, BudgetLimit> = {
-  saver: { maxTier: 'fast', maxSteps: 6, maxTokens: 40_000, label: '省钱' },
-  balanced: { maxTier: 'balanced', maxSteps: 12, maxTokens: 120_000, label: '均衡' },
-  max: { maxTier: 'strong', maxSteps: 24, maxTokens: 400_000, label: '全力' },
+  saver: {
+    mainTier: 'fast',
+    maxTier: 'fast',
+    maxSteps: 8,
+    maxTokens: 60_000,
+    subagentTier: 'fast',
+    subagentSteps: 6,
+    subagentTokens: 40_000,
+    label: '省钱',
+  },
+  balanced: {
+    mainTier: null,
+    maxTier: 'balanced',
+    maxSteps: 16,
+    maxTokens: 160_000,
+    subagentTier: 'fast',
+    subagentSteps: 10,
+    subagentTokens: 80_000,
+    label: '均衡',
+  },
+  max: {
+    mainTier: 'strong',
+    maxTier: 'strong',
+    maxSteps: 28,
+    maxTokens: 400_000,
+    subagentTier: 'balanced',
+    subagentSteps: 16,
+    subagentTokens: 180_000,
+    label: '全力',
+  },
 }
 
 export const TIER_RANK: Record<ModelTier, number> = {
@@ -119,7 +157,7 @@ function ensureDir(dir: string): string {
 export const config: AppConfig = {
   version: readPackageVersion(APP_ROOT),
   port: Number(process.env.TELOS_PORT ?? 8787),
-  host: process.env.TELOS_HOST ?? '127.0.0.1',
+  host: process.env.TELOS_HOST ?? LOOPBACK_HOST,
   home: ensureDir(HOME_DIR),
   workspace: ensureDir(resolveWorkspace(EFFECTIVE_ENV, process.cwd())),
   models: initialModels,
@@ -127,7 +165,7 @@ export const config: AppConfig = {
   externalServers: [],
   budgetPreset: asBudgetPreset(process.env.TELOS_BUDGET_PRESET) ?? 'balanced',
   approval: process.env.TELOS_APPROVAL === 'auto' ? 'auto' : 'ask',
-  maxSteps: Number(process.env.TELOS_MAX_STEPS ?? 12),
+  maxSteps: Number(process.env.TELOS_MAX_STEPS ?? 16),
   historyMessages: Number(process.env.TELOS_HISTORY ?? 24),
   accessToken: (process.env.TELOS_ACCESS_TOKEN ?? '').trim(),
   lanEnabled: (process.env.TELOS_HOST ?? '').trim() === '0.0.0.0',
