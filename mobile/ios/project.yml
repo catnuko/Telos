@@ -9,13 +9,19 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Assets.xcassets
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ai.telos.mobile
+        PRODUCT_BUNDLE_IDENTIFIER: top.bookmarksync.telos.mobile
         PRODUCT_NAME: TelosMobile
         SWIFT_VERSION: "5.10"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: K4V24CXWR4
         GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Telos
         INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "扫描电脑端 Telos「设置 → 移动端」中的配对二维码以一键连接"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "发现并连接同一局域网下你电脑上的 Telos 个人助手服务"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGNING_ALLOWED: NO
