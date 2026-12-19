@@ -133,8 +133,9 @@ test('Live browser takeover and handback endpoints toggle controlMode cleanly', 
   }
 })
 
-test('UI & iOS code satisfies all 7 Muse/Magpie UX refinements', () => {
+test('UI & iOS code satisfies all 7 Muse/Magpie UX refinements and Muse center-avatar AssistantSheet', () => {
   const chatTsx = readFileSync('src/web/components/Chat.tsx', 'utf8')
+  const assistantSheetTsx = readFileSync('src/web/components/AssistantSheet.tsx', 'utf8')
   const settingsTsx = readFileSync('src/web/components/SettingsDialog.tsx', 'utf8')
   const liveWsTsx = readFileSync('src/web/components/LiveWorkspace.tsx', 'utf8')
   const stylesCss = readFileSync('src/web/styles.css', 'utf8')
@@ -156,8 +157,11 @@ test('UI & iOS code satisfies all 7 Muse/Magpie UX refinements', () => {
   // 4. 非全屏圆角设置弹窗
   assert.match(stylesCss, /width:\s*min\(520px,\s*92vw\)/)
 
-  // 5. 常驻聊天小海豚舞台
-  assert.match(chatTsx, /companion-dock/)
+  // 5. 仿照 Muse 顶部正中常驻伴侣头像 + 点击展开助手信息页（含 5 栏菜单与浏览器卡片）
+  assert.match(chatTsx, /muse-center-avatar/)
+  assert.match(chatTsx, /openAssistantSheet/)
+  assert.match(assistantSheetTsx, /assistant-menu-bar/)
+  assert.match(assistantSheetTsx, /打开浏览器/)
 
   // 6. 实时浏览器视窗与接管/交还
   assert.match(liveWsTsx, /接管操作/)

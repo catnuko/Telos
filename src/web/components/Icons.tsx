@@ -255,3 +255,65 @@ export function IconDeer({ size = 22, className }: IconProps) {
     </svg>
   )
 }
+
+export function IconEqualMenu({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M5 9.25h14M5 14.75h14" strokeWidth="1.9" />
+    </svg>
+  )
+}
+
+export function IconEditPen({ size = 14, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M15.8 4.6a1.9 1.9 0 0 1 2.7 2.7L8.2 17.6 4 19l1.4-4.2L15.8 4.6Z" />
+    </svg>
+  )
+}
+
+export function IconShield({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 3.2 19 6v5.4c0 4.6-3 7.9-7 9.4-4-1.5-7-4.8-7-9.4V6l7-2.8Z" />
+      <path d="m9.2 12.1 2 2 3.8-4" />
+    </svg>
+  )
+}
+
+export function IconMonitor({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3" y="4" width="18" height="12.5" rx="2.4" />
+      <path d="M8.5 20h7M12 16.5V20" />
+    </svg>
+  )
+}
+
+export function IconFingerprint({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M7.5 10.5a4.5 4.5 0 0 1 9 0c0 3.2-.8 6.1-2.4 8.5" />
+      <path d="M12 10.5c0 2.8-.6 5.4-1.8 7.8" />
+      <path d="M9.4 13.5c-.3 1.7-.9 3.3-1.8 4.7" />
+      <path d="M5 9.5a7 7 0 0 1 13.6-2.2" />
+      <path d="M19 12c-.1 2.2-.6 4.3-1.5 6.2" />
+    </svg>
+  )
+}
+
+export function IconExpandDiag({ size = 14, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6" />
+    </svg>
+  )
+}
+
+export function IconBolt({ size = 11, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className={className}>
+      <path d="M13.5 2 5 13.5h6L9.8 22 19 10.2h-6L13.5 2Z" />
+    </svg>
+  )
+}

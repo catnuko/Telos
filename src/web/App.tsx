@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import type { AuthStatusBody, ServerMsg, Session, SettingsState } from '../shared/protocol'
 import { api, setUnauthorizedHandler } from './api'
 import { useStore } from './store'
+import { AssistantSheet } from './components/AssistantSheet'
 import { AuthGate } from './components/AuthGate'
 import { ChatPanel } from './components/Chat'
+import { LiveWorkspace } from './components/LiveWorkspace'
 import { MobileTabBar } from './components/MobileTabBar'
 import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
@@ -228,6 +230,8 @@ export function App() {
       )}
       <MobileTabBar />
       <Toasts />
+      <AssistantSheet />
+      <LiveWorkspace />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
   )

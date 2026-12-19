@@ -21,12 +21,24 @@ export type MobileDrawer = 'none' | 'sidebar'
 export type AuthStatus = 'checking' | 'ok' | 'locked'
 export type ActiveSpace = 'chat' | 'goals' | 'automations' | 'capabilities' | 'memory'
 export type LiveWorkspaceTab = 'browser' | 'terminal'
+export type AssistantMenuTab = 'tasks' | 'guard' | 'browser' | 'schedules' | 'identity'
 
 export interface Toast {
   id: string
   level: 'info' | 'warn' | 'error'
   text: string
   at: number
+}
+
+const ASSISTANT_NAME_KEY = 'telos_assistant_name'
+
+function loadAssistantName(): string {
+  try {
+    const saved = localStorage.getItem(ASSISTANT_NAME_KEY)?.trim()
+    return saved || '小海豚'
+  } catch {
+    return '小海豚'
+  }
 }
 
 interface State {
@@ -52,6 +64,9 @@ interface State {
   settings: SettingsState | null
   mobileDrawer: MobileDrawer
   activeSpace: ActiveSpace
+  assistantName: string
+  assistantSheetOpen: boolean
+  assistantMenuTab: AssistantMenuTab
   liveBrowser: LiveBrowserState | null
   liveWorkspaceOpen: boolean
   liveWorkspaceTab: LiveWorkspaceTab
@@ -71,6 +86,10 @@ interface State {
   setMobileDrawer(drawer: MobileDrawer): void
   toggleMobileDrawer(drawer: Exclude<MobileDrawer, 'none'>): void
   setActiveSpace(space: ActiveSpace): void
+  setAssistantName(name: string): void
+  openAssistantSheet(tab?: AssistantMenuTab): void
+  closeAssistantSheet(): void
+  setAssistantMenuTab(tab: AssistantMenuTab): void
   setLiveBrowser(state: LiveBrowserState): void
   setLiveWorkspaceOpen(open: boolean, tab?: LiveWorkspaceTab): void
   toggleLiveWorkspace(tab?: LiveWorkspaceTab): void
@@ -83,8 +102,6 @@ function keyBy<T>(rows: T[], key: (row: T) => string): Record<string, T> {
   for (const row of rows) out[key(row)] = row
   return out
 }
-
-const BROWSER_TOOLS = new Set(['browser_open', 'browser_act', 'browser_screenshot'])
 
 export const useStore = create<State>()((set, get) => ({
   authStatus: 'checking',
@@ -109,6 +126,9 @@ export const useStore = create<State>()((set, get) => ({
   settings: null,
   mobileDrawer: 'none',
   activeSpace: 'chat',
+  assistantName: loadAssistantName(),
+  assistantSheetOpen: false,
+  assistantMenuTab: 'browser',
   liveBrowser: null,
   liveWorkspaceOpen: false,
   liveWorkspaceTab: 'browser',
@@ -121,6 +141,7 @@ export const useStore = create<State>()((set, get) => ({
   openSettings(section, addProtocol) {
     set({
       settingsOpen: true,
+      assistantSheetOpen: false,
       mobileDrawer: 'none',
       ...(section ? { settingsSection: section } : {}),
       pendingAddProtocol: addProtocol ?? null,
@@ -144,21 +165,43 @@ export const useStore = create<State>()((set, get) => ({
   },
 
   setActiveSpace(space) {
-    set({ activeSpace: space, mobileDrawer: 'none' })
+    set({ activeSpace: space, mobileDrawer: 'none', assistantSheetOpen: false })
+  },
+
+  setAssistantName(name) {
+    const clean = name.trim().slice(0, 18) || '小海豚'
+    try {
+      localStorage.setItem(ASSISTANT_NAME_KEY, clean)
+    } catch {
+      // ignore storage failure
+    }
+    set({ assistantName: clean })
+  },
+
+  openAssistantSheet(tab) {
+    set((prev) => ({
+      assistantSheetOpen: true,
+      mobileDrawer: 'none',
+      assistantMenuTab: tab ?? prev.assistantMenuTab ?? 'browser',
+    }))
+  },
+
+  closeAssistantSheet() {
+    set({ assistantSheetOpen: false })
+  },
+
+  setAssistantMenuTab(tab) {
+    set({ assistantMenuTab: tab })
   },
 
   setLiveBrowser(state) {
-    set((prev) => ({
-      liveBrowser: state,
-      // 当浏览器首次激活或进入接管模式时，若当前在聊天空间则自动展开实时视窗（类 Muse 行为）
-      liveWorkspaceOpen:
-        prev.liveWorkspaceOpen || (state.active && !prev.liveBrowser?.active && prev.activeSpace === 'chat'),
-    }))
+    set({ liveBrowser: state })
   },
 
   setLiveWorkspaceOpen(open, tab) {
     set((prev) => ({
       liveWorkspaceOpen: open,
+      ...(open ? { assistantSheetOpen: false } : {}),
       ...(tab ? { liveWorkspaceTab: tab } : {}),
       ...(open && !tab ? { liveWorkspaceTab: prev.liveWorkspaceTab } : {}),
     }))
@@ -169,8 +212,10 @@ export const useStore = create<State>()((set, get) => ({
       if (tab && prev.liveWorkspaceOpen && prev.liveWorkspaceTab !== tab) {
         return { liveWorkspaceTab: tab }
       }
+      const nextOpen = !prev.liveWorkspaceOpen
       return {
-        liveWorkspaceOpen: !prev.liveWorkspaceOpen,
+        liveWorkspaceOpen: nextOpen,
+        ...(nextOpen ? { assistantSheetOpen: false } : {}),
         ...(tab ? { liveWorkspaceTab: tab } : {}),
       }
     })
@@ -246,14 +291,7 @@ export const useStore = create<State>()((set, get) => ({
       case 'tool.started':
       case 'tool.finished': {
         const tool = ev.payload as ToolCallRecord
-        const autoOpenBrowser =
-          ev.type === 'tool.started' &&
-          tool.sessionId === s.activeSessionId &&
-          BROWSER_TOOLS.has(tool.name)
-        set({
-          tools: { ...s.tools, [tool.callId]: tool },
-          ...(autoOpenBrowser ? { liveWorkspaceOpen: true, liveWorkspaceTab: 'browser' as const } : {}),
-        })
+        set({ tools: { ...s.tools, [tool.callId]: tool } })
         break
       }
       case 'task.upsert': {
@@ -313,7 +351,7 @@ export const useStore = create<State>()((set, get) => ({
       authStatus: status,
       authRequired: required ?? prev.authRequired,
       ...(status === 'ok' ? { kickedReason: null } : {}),
-      ...(status === 'locked' ? { connected: false, settingsOpen: false } : {}),
+      ...(status === 'locked' ? { connected: false, settingsOpen: false, assistantSheetOpen: false } : {}),
     }))
   },
 
