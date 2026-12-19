@@ -1,6 +1,7 @@
 import { hydrateAttachmentsForModel } from './attachments'
 import { BUDGET_LIMITS, TIER_RANK, config } from './config'
 import { detectBrowser } from './browser'
+import { personaStore } from './persona'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
 import { Memory, type Skill } from './memory'
@@ -18,6 +19,7 @@ import type {
   HarnessEvent,
   Message,
   ModelTier,
+  PersonaSnapshot,
   Resource,
   ResourceKind,
   Run,
@@ -38,9 +40,29 @@ const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
 
 const PROFILE_TOOLS: Record<WorkerProfile, string[]> = {
   bash: ['bash'],
-  general: ['fs_list', 'fs_read', 'fs_write', 'bash', 'web_fetch', 'browser_open', 'browser_act', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
+  general: [
+    'fs_list',
+    'fs_read',
+    'fs_write',
+    'bash',
+    'web_fetch',
+    'browser_open',
+    'browser_act',
+    'browser_screenshot',
+    'mcp_list_tools',
+    'mcp_call',
+  ],
   coder: ['fs_list', 'fs_read', 'fs_write', 'bash'],
-  researcher: ['fs_list', 'fs_read', 'web_fetch', 'browser_open', 'browser_act', 'browser_screenshot', 'mcp_list_tools', 'mcp_call'],
+  researcher: [
+    'fs_list',
+    'fs_read',
+    'web_fetch',
+    'browser_open',
+    'browser_act',
+    'browser_screenshot',
+    'mcp_list_tools',
+    'mcp_call',
+  ],
 }
 
 const TIER_LABEL: Record<ModelTier, string> = {
@@ -76,16 +98,26 @@ interface RunOptions {
   budgetPreset?: BudgetPreset | null
 }
 
+function isProviderInstance(value: unknown): value is Provider {
+  return Boolean(value && typeof value === 'object' && 'stream' in value && 'resolve' in value)
+}
+
 export class Engine {
-  private readonly store = new EventStore()
+  private readonly store: EventStore
   private readonly memory = new Memory()
   private provider: Provider
   private readonly active = new Map<string, AbortController>()
   private readonly approvals = new Map<string, (ok: boolean) => void>()
   private readonly scheduler: SchedulerLoop
 
-  constructor(provider?: Provider) {
-    this.provider = provider ?? createProvider()
+  constructor(providerOrStore?: Provider | EventStore, maybeProvider?: Provider) {
+    if (providerOrStore instanceof EventStore) {
+      this.store = providerOrStore
+      this.provider = maybeProvider ?? createProvider()
+    } else {
+      this.store = new EventStore()
+      this.provider = isProviderInstance(providerOrStore) ? providerOrStore : createProvider()
+    }
     this.scheduler = new SchedulerLoop(
       () => Object.values(this.store.state.schedules),
       (id) => {
@@ -109,11 +141,16 @@ export class Engine {
     return this.provider.name
   }
 
-  /** 设置变更后热替换 provider，并同步模型池与外部 MCP/设备到统一资源注册表。 */
+  get assistantName(): string {
+    return personaStore.getAssistantName(config.home)
+  }
+
+  /** 设置变更后热替换 provider，并同步模型池、外部 MCP/设备与系统提示词快照。 */
   reloadProvider(): void {
     this.provider = createProvider()
     this.syncModelResources()
     this.syncExternalResources()
+    this.refreshSystemPromptMirror()
   }
 
   subscribe(fn: (ev: HarnessEvent) => void): () => void {
@@ -121,6 +158,7 @@ export class Engine {
   }
 
   init(): void {
+    personaStore.ensureSeeded(config.home)
     this.memory.load()
     this.seedResources()
     this.syncModelResources()
@@ -128,7 +166,66 @@ export class Engine {
     this.ensureSkillResources()
     this.reconcileCrashedRuns()
     this.reconcileSchedules()
+    this.refreshSystemPromptMirror()
     this.store.compactIfNeeded()
+  }
+
+  /** 实时渲染当前主控提示词并写入 <workspace>/system/system_prompt.md（对齐 Muse 启动行为）。 */
+  refreshSystemPromptMirror(budgetPreset?: BudgetPreset | null): string {
+    const rendered = dispatcherPrompt(
+      config.workspace,
+      this.memory.promptBlock(),
+      this.budgetSummary(budgetPreset),
+      personaStore.promptContextBlock(config.home),
+    )
+    personaStore.writeSystemPromptSnapshot(config.workspace, rendered)
+    return rendered
+  }
+
+  personaSnapshot(): PersonaSnapshot {
+    return personaStore.snapshot(config.home, config.workspace)
+  }
+
+  updatePersona(
+    target: string,
+    content: string,
+    mode: 'replace' | 'append' = 'replace',
+  ): { canonical: string; bytes: number; assistantName: string } {
+    const res = personaStore.writeTarget(target, content, mode, config.home)
+    this.refreshSystemPromptMirror()
+    this.store.broadcast({
+      seq: this.store.state.seq,
+      ts: Date.now(),
+      type: 'persona.updated',
+      payload: { target: res.canonical, assistantName: res.assistantName },
+    })
+    return res
+  }
+
+  setAssistantName(name: string): string {
+    const nextName = personaStore.setAssistantName(name, config.home)
+    this.refreshSystemPromptMirror()
+    this.store.broadcast({
+      seq: this.store.state.seq,
+      ts: Date.now(),
+      type: 'persona.updated',
+      payload: { target: 'IDENTITY.md', assistantName: nextName },
+    })
+    return nextName
+  }
+
+  deleteRelationship(target: string): boolean {
+    const ok = personaStore.deleteRelationship(target, config.home)
+    if (ok) {
+      this.refreshSystemPromptMirror()
+      this.store.broadcast({
+        seq: this.store.state.seq,
+        ts: Date.now(),
+        type: 'persona.updated',
+        payload: { target, assistantName: this.assistantName },
+      })
+    }
+    return ok
   }
 
   startScheduler(): void {
@@ -140,7 +237,10 @@ export class Engine {
   }
 
   memorySnapshot() {
-    return this.memory.snapshot()
+    return {
+      ...this.memory.snapshot(),
+      persona: this.personaSnapshot(),
+    }
   }
 
   /* ── 会话 ─────────────────────────────────────────────── */
@@ -593,17 +693,16 @@ export class Engine {
     this.store.append('run.started', run, opts.sessionId)
     this.active.set(runId, controller)
 
+    const systemContent =
+      agent === 'dispatcher'
+        ? this.refreshSystemPromptMirror(opts.budgetPreset)
+        : workerPrompt(opts.profile ?? 'general', config.workspace, personaStore.workerContextBlock(config.home))
+
     const messages: ChatMessage[] =
       agent === 'dispatcher'
-        ? [
-            {
-              role: 'system',
-              content: dispatcherPrompt(config.workspace, this.memory.promptBlock(), this.budgetSummary(opts.budgetPreset)),
-            },
-            ...this.historyFor(opts.sessionId),
-          ]
+        ? [{ role: 'system', content: systemContent }, ...this.historyFor(opts.sessionId)]
         : [
-            { role: 'system', content: workerPrompt(opts.profile ?? 'general', config.workspace) },
+            { role: 'system', content: systemContent },
             { role: 'user', content: opts.input ?? '' },
           ]
 
@@ -858,6 +957,18 @@ export class Engine {
             online: r.online,
           })),
       readSkill: (id) => this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`,
+      readPersona: (target) => personaStore.readTarget(target, config.home),
+      writePersona: (target, content, mode) => this.updatePersona(target, content, mode),
+      searchPersona: (query) => {
+        const personaHits = personaStore.searchAll(query, config.home)
+        const q = query.toLowerCase()
+        const skillHits = this.memory
+          .listSkills()
+          .filter((s) => `${s.name} ${s.trigger.join(' ')} ${s.body}`.toLowerCase().includes(q))
+          .slice(0, 3)
+          .map((s) => ({ target: `skill:${s.id}`, snippet: `${s.name} — ${s.body.slice(0, 160).replace(/\s+/g, ' ')}` }))
+        return [...personaHits, ...skillHits]
+      },
       delegate: (input) => this.delegate(scope.sessionId, scope.runId, input, scope.budgetPreset),
       listSchedules: () => this.listSchedules(),
       createSchedule: (input) => this.createSchedule(input),
@@ -1313,7 +1424,7 @@ export class Engine {
       {
         id: 'res-device-local',
         kind: 'device',
-        name: '本机设备',
+        name: `本机设备`,
         description: `当前运行 Telos 的本机环境（${process.platform} / 工作区与本地终端）。`,
         tags: ['本机', process.platform, '文件系统'],
         profile: null,

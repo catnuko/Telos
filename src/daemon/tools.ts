@@ -66,6 +66,13 @@ export interface ToolContext {
     online: boolean
   }>
   readSkill(id: string): string
+  readPersona(target: string): string
+  writePersona(
+    target: string,
+    content: string,
+    mode?: 'replace' | 'append',
+  ): { canonical: string; bytes: number; assistantName: string }
+  searchPersona(query: string): Array<{ target: string; snippet: string }>
   delegate(input: DelegateInput): Promise<string>
   listSchedules(): Schedule[]
   createSchedule(input: {
@@ -113,6 +120,97 @@ function safePath(workspace: string, input: string): string {
 
 export const dispatcherTools: ToolDef[] = [
   {
+    name: 'memory_read',
+    description:
+      '读取个人灵魂、身份、主人画像、长期记忆或人脉/群组关系档案。支持核心档案（SOUL.md / IDENTITY.md / USER.md / MEMORY.md / CUSTOM_PROMPT.md / AGENTS.md / PROACTIVE_PREFERENCES.md）及人脉档案（people/<姓名>.md / groups/<名称>.md）。',
+    effect: 'read',
+    parameters: schema(
+      {
+        target: {
+          type: 'string',
+          description: '档案路径，如 MEMORY.md、USER.md、SOUL.md、people/张三.md 或 groups/家庭群.md',
+        },
+      },
+      ['target'],
+    ),
+    async run(args, ctx) {
+      return { text: ctx.readPersona(str(args.target, 'target')) }
+    },
+  },
+  {
+    name: 'memory_write',
+    description:
+      '创建、更新或追加个人灵魂、身份、主人画像、长期记忆或人脉/群组档案（SOUL.md / IDENTITY.md / USER.md / MEMORY.md / AGENTS.md / PROACTIVE_PREFERENCES.md / people/<姓名>.md / groups/<名称>.md）。用于持久化重要用户信息、偏好、决定与人际关系，不记日常命令流水账。',
+    effect: 'write',
+    parameters: schema(
+      {
+        target: {
+          type: 'string',
+          description: '目标档案，如 MEMORY.md、USER.md、SOUL.md、IDENTITY.md、people/李四.md、groups/研发组.md',
+        },
+        content: { type: 'string', description: '要写入或追加的 Markdown 内容' },
+        mode: {
+          type: 'string',
+          enum: ['replace', 'append'],
+          description: 'replace 覆盖整篇（修正旧事实/消解冲突时使用，默认）；append 追加到末尾',
+        },
+      },
+      ['target', 'content'],
+    ),
+    async run(args, ctx) {
+      const mode = args.mode === 'append' ? 'append' : 'replace'
+      const res = ctx.writePersona(str(args.target, 'target'), str(args.content, 'content'), mode)
+      return { text: `已更新档案 ${res.canonical}（${res.bytes} 字节）` }
+    },
+  },
+  {
+    name: 'memory_search',
+    description: '按关键词在全部个人档案（USER/MEMORY/SOUL 等）与人脉群组图谱（people/、groups/）中快速检索相关记忆片段。',
+    effect: 'read',
+    parameters: schema({ query: { type: 'string', description: '检索关键词，多个词用空格分隔' } }, ['query']),
+    async run(args, ctx) {
+      const hits = ctx.searchPersona(str(args.query, 'query'))
+      if (!hits.length) return { text: '未在个人记忆与人脉档案中检索到匹配条目。' }
+      return {
+        text: hits.map((h) => `- [${h.target}] ${h.snippet}`).join('\n'),
+      }
+    },
+  },
+  {
+    name: 'workspace_peek',
+    description:
+      '轻量只读查看工作区目录列表或单个小文本文件（如查看已有产物或读取 system/system_prompt.md，最多 16KB）。简单查看一步直回，无需建任务派 worker；若需写文件、跑脚本或多步调研再使用 task_create + delegate_task。',
+    effect: 'read',
+    parameters: schema({
+      path: {
+        type: 'string',
+        description: '相对工作区的目录或文件路径，默认 .（工作区根目录）',
+      },
+    }),
+    async run(args, ctx) {
+      const relInput = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '.'
+      const target = safePath(ctx.workspace, relInput)
+      const info = await stat(target).catch(() => null)
+      if (!info) return { text: `工作区内不存在路径：${relInput}` }
+      if (info.isDirectory()) {
+        const entries = await readdir(target, { withFileTypes: true })
+        if (!entries.length) return { text: `（目录 ${relInput} 为空）` }
+        const rows = await Promise.all(
+          entries.slice(0, 80).map(async (e) => {
+            if (e.isDirectory()) return `${e.name}/`
+            const st = await stat(resolve(target, e.name)).catch(() => null)
+            return `${e.name} (${st ? st.size : 0}B)`
+          }),
+        )
+        return { text: rows.join('\n') }
+      }
+      const limit = 16 * 1024
+      const buf = await readFile(target)
+      const text = buf.subarray(0, limit).toString('utf8')
+      return { text: buf.length > limit ? `${text}\n…（已截断，文件共 ${buf.length}B）` : text }
+    },
+  },
+  {
     name: 'skill_read',
     description: '读取一条已沉淀技能的正文（SOP 步骤与坑）。索引里只有一行摘要，需要判断能不能复用时才展开。',
     effect: 'read',
@@ -124,7 +222,7 @@ export const dispatcherTools: ToolDef[] = [
   {
     name: 'task_create',
     description:
-      '为一个有明确目标的工作单元建立任务记录（phase=pending）。仅在有明确目标时使用；闲聊、澄清、简单问答直接回复，不要建任务。',
+      '为一个有明确目标的多步工作单元建立任务记录（phase=pending）。仅在需要写文件、跑脚本、开浏览器或调外部资源时使用；闲聊、问答与轻量直读直接回复，不要建任务。',
     effect: 'write',
     parameters: schema(
       {

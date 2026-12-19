@@ -32,6 +32,14 @@ export interface Toast {
 
 const ASSISTANT_NAME_KEY = 'telos_assistant_name'
 
+function saveAssistantNameCache(name: string): void {
+  try {
+    localStorage.setItem(ASSISTANT_NAME_KEY, name)
+  } catch {
+    // ignore storage failure
+  }
+}
+
 function loadAssistantName(): string {
   try {
     const saved = localStorage.getItem(ASSISTANT_NAME_KEY)?.trim()
@@ -170,11 +178,7 @@ export const useStore = create<State>()((set, get) => ({
 
   setAssistantName(name) {
     const clean = name.trim().slice(0, 18) || '小海豚'
-    try {
-      localStorage.setItem(ASSISTANT_NAME_KEY, clean)
-    } catch {
-      // ignore storage failure
-    }
+    saveAssistantNameCache(clean)
     set({ assistantName: clean })
   },
 
@@ -233,6 +237,8 @@ export const useStore = create<State>()((set, get) => ({
     const sessions = state.sessions
     const current = get().activeSessionId
     const stillThere = current && sessions.some((s) => s.id === current)
+    const syncedName = meta.assistantName?.trim()
+    if (syncedName) saveAssistantNameCache(syncedName)
     set({
       meta,
       sessions,
@@ -244,6 +250,7 @@ export const useStore = create<State>()((set, get) => ({
       approvals: keyBy(state.approvals, (a) => a.id),
       schedules: keyBy(state.schedules ?? [], (sc) => sc.id),
       activeSessionId: stillThere ? current : (sessions[0]?.id ?? null),
+      ...(syncedName ? { assistantName: syncedName } : {}),
       hydrated: true,
     })
   },
@@ -333,6 +340,14 @@ export const useStore = create<State>()((set, get) => ({
         const next = { ...s.schedules }
         delete next[id]
         set({ schedules: next })
+        break
+      }
+      case 'persona.updated': {
+        const p = ev.payload as { target?: string; assistantName?: string }
+        if (p?.assistantName?.trim()) {
+          saveAssistantNameCache(p.assistantName.trim())
+          set({ assistantName: p.assistantName.trim() })
+        }
         break
       }
       case 'notice': {

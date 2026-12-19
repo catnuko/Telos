@@ -126,8 +126,13 @@ export function AssistantSheet() {
   ]
 
   function saveName() {
-    setAssistantName(nameDraft)
+    const clean = nameDraft.trim().slice(0, 18) || '小海豚'
+    setAssistantName(clean)
     setEditingName(false)
+    void api<{ ok: boolean; assistantName: string }>('/api/persona/name', {
+      method: 'POST',
+      body: JSON.stringify({ name: clean }),
+    }).catch(() => undefined)
   }
 
   async function updateGuardrail(patch: { budgetPreset?: BudgetPreset; approval?: 'ask' | 'auto' }) {
@@ -227,6 +232,10 @@ export function AssistantSheet() {
             </span>
             <span className="assistant-mood-sep">·</span>
             <span className="assistant-mood-hint">{COMPANION_MOOD_LABEL[mood]}</span>
+            <span className="assistant-mood-sep">·</span>
+            <button type="button" className="link" onClick={() => setActiveSpace('memory')} style={{ fontSize: 12 }}>
+              灵魂与提示词 →
+            </button>
           </div>
         </div>
 
@@ -318,7 +327,7 @@ export function AssistantSheet() {
             <div className="assistant-sub-card">
               <div className="assistant-sub-head">
                 <strong>当前事务与动作</strong>
-                <button type="button" className="link" onClick={() => setActiveSpace('goals')}>
+                <button type="button" className="link" onClick={() => setActiveSpace('goals')}>  
                   查看全部 →
                 </button>
               </div>
@@ -345,6 +354,9 @@ export function AssistantSheet() {
             <div className="assistant-sub-card">
               <div className="assistant-sub-head">
                 <strong>算力预算与操作护栏</strong>
+                <button type="button" className="link" onClick={() => setActiveSpace('memory')}>  
+                  编辑灵魂与提示词 →
+                </button>
               </div>
               <div className="assistant-guard-block">
                 <span>默认资源档位</span>
@@ -395,7 +407,7 @@ export function AssistantSheet() {
             <div className="assistant-sub-card">
               <div className="assistant-sub-head">
                 <strong>后台定时自动化</strong>
-                <button type="button" className="link" onClick={() => setActiveSpace('automations')}>
+                <button type="button" className="link" onClick={() => setActiveSpace('automations')}>  
                   管理定时 →
                 </button>
               </div>
@@ -429,7 +441,7 @@ export function AssistantSheet() {
             <div className="assistant-sub-card">
               <div className="assistant-sub-head">
                 <strong>已连接终端（{devices.filter((d) => d.online).length} 台在线）</strong>
-                <button type="button" className="link" onClick={() => openSettings('mobile')}>
+                <button type="button" className="link" onClick={() => openSettings('mobile')}>  
                   扫码配对与管理 →
                 </button>
               </div>

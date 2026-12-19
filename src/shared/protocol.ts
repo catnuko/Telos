@@ -185,6 +185,43 @@ export interface Schedule {
   updatedAt: number
 }
 
+/* ── Muse 风格个人灵魂与长期记忆档案 ──────────────────────── */
+
+export type CorePersonaFileKey =
+  | 'SOUL.md'
+  | 'IDENTITY.md'
+  | 'USER.md'
+  | 'MEMORY.md'
+  | 'CUSTOM_PROMPT.md'
+  | 'AGENTS.md'
+  | 'PROACTIVE_PREFERENCES.md'
+
+export interface PersonaFileView {
+  key: CorePersonaFileKey
+  title: string
+  subtitle: string
+  content: string
+  size: number
+  updatedAt: number
+}
+
+export interface RelationshipEntry {
+  kind: 'person' | 'group'
+  slug: string
+  target: string
+  title: string
+  summary: string
+  content: string
+  updatedAt: number
+}
+
+export interface PersonaSnapshot {
+  assistantName: string
+  files: PersonaFileView[]
+  relationships: RelationshipEntry[]
+  systemPromptPath: string
+}
+
 /* ── 事件 ──────────────────────────────────────────────── */
 
 export type EventType =
@@ -203,6 +240,7 @@ export type EventType =
   | 'approval.resolved'
   | 'schedule.upsert'
   | 'schedule.removed'
+  | 'persona.updated'
   | 'notice'
   | 'state.snapshot'
 
@@ -247,6 +285,7 @@ export interface DaemonMeta {
   budgetPreset: BudgetPreset
   workspace: string
   startedAt: number
+  assistantName?: string
   /** 至少有一个可用的模型资源，才允许开工 */
   ready: boolean
 }

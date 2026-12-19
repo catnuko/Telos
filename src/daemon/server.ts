@@ -109,6 +109,7 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     budgetPreset: config.budgetPreset,
     workspace: config.workspace,
     startedAt,
+    assistantName: engine.assistantName,
     ready: ready(),
   })
 
@@ -257,6 +258,50 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   app.get('/api/bootstrap', async () => toWireState(engine.state))
   app.get('/api/sessions', async () => engine.listSessions())
   app.get('/api/memory', async () => engine.memorySnapshot())
+
+  /* ── Muse 风格个人灵魂、主人画像、长期记忆与人脉档案 ────── */
+
+  app.get('/api/persona', async () => engine.personaSnapshot())
+
+  app.put('/api/persona', async (request, reply) => {
+    const body = (request.body ?? {}) as { target?: string; content?: string; mode?: 'replace' | 'append' }
+    if (!body.target?.trim() || typeof body.content !== 'string') {
+      return reply.code(400).send({ error: 'target 与 content 必填' })
+    }
+    try {
+      engine.updatePersona(body.target, body.content, body.mode === 'append' ? 'append' : 'replace')
+      return engine.personaSnapshot()
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.post('/api/persona/name', async (request, reply) => {
+    const body = (request.body ?? {}) as { name?: string }
+    if (typeof body.name !== 'string') {
+      return reply.code(400).send({ error: 'name 必填' })
+    }
+    try {
+      const assistantName = engine.setAssistantName(body.name)
+      return { ok: true, assistantName }
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.delete('/api/persona', async (request, reply) => {
+    const query = (request.query ?? {}) as { target?: string }
+    const body = (request.body ?? {}) as { target?: string }
+    const target = (query.target ?? body.target ?? '').trim()
+    if (!target) return reply.code(400).send({ error: '缺少 target 参数' })
+    try {
+      const ok = engine.deleteRelationship(target)
+      if (!ok) return reply.code(404).send({ error: '档案不存在' })
+      return engine.personaSnapshot()
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
 
   app.post('/api/sessions', async (request, reply) => {
     const body = (request.body ?? {}) as { title?: string }
