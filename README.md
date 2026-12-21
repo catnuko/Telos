@@ -1,214 +1,178 @@
-# Telos
+<div align="center">
+  <img src="public/icon-512.png" width="112" height="112" alt="Telos Mascot Logo" />
+  <h1>Telos</h1>
+  <p><strong>开源、可自托管的个人 AI 代理 · 把目标交给它，把数据留在你自己手里</strong></p>
+  <p><em>An Open-Source, Self-Hosted Personal AI Agent — Inspired by Muse, Built for Sovereignty.</em></p>
 
-**一个本地优先的 agent harness：一个守护进程，多种终端。**
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-5b9bd5?style=flat-square" alt="Apache 2.0" /></a>
+    <img src="https://img.shields.io/badge/Node-%E2%89%A522-4ea88a?style=flat-square" alt="Node 22+" />
+    <img src="https://img.shields.io/badge/Models-OpenAI%20%7C%20Anthropic%20%7C%20Ollama-6b8fd4?style=flat-square" alt="Multi-Model" />
+    <img src="https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20SwiftUI%20%7C%20PWA%20%7C%20Docker-4a8fd0?style=flat-square" alt="Cross-Platform" />
+  </p>
 
-Telos 把「聊天入口 / 任务 / 资源」三件事收进一个可以被程序验证的核心里：守护进程持有全部状态与执行能力，web、CLI、未来的 IM 机器人都只是接进同一条事件流的终端。
+  <p>
+    <a href="#为什么是-telos">为什么是 Telos</a> ·
+    <a href="#界面预览">界面预览</a> ·
+    <a href="#核心理念">核心理念</a> ·
+    <a href="#30-秒快速启动">30 秒启动</a> ·
+    <a href="#手机扫码直连--免自签-ios-pwa">手机直连</a> ·
+    <a href="#docker-一键自托管">Docker 部署</a>
+  </p>
+</div>
 
-> 名字取自希腊语 τέλος：目的、终点。任务有目的，执行有终点。
->
-> 为什么是这样一个东西、为什么这样切，见 [docs/positioning.md](docs/positioning.md)。
+---
+
+## 为什么是 Telos？
+
+新一代个人 AI 代理（如 Meta Muse）证明了一件事：**AI 不该只是等你提问的聊天框，而应该是能在后台持续替你把事办完的个人代理。**
+
+但闭源云端代理有三个绕不开的遗憾：你的文件和习惯留在巨头云端、被锁死在单一模型和按月高价订阅里、且无法直接调度你自己的电脑、脚本与私有服务。
+
+**Telos**（取自希腊语 *τέλος*：目的、终点）把这套「**面向目标、后台持续推进、敏感操作前主动确认**」的个人代理体验，做成了**开源、轻量（核心守护进程仅 ~300 KB）、100% 本地自托管**的产品：
+
+| 维度 | 闭源云端个人代理（如 Muse） | **Telos（开源自托管）** |
+| --- | --- | --- |
+| **数据与记忆主权** | 留在厂商云端虚拟机 | **100% 留在你自己的电脑 / NAS / VPS** |
+| **模型与成本控制** | 绑定单一闭源模型、按月高额订阅 | **原生兼容 OpenAI / Anthropic / 本地 Ollama**，支持 `省钱 / 均衡 / 全力` 动态配额 |
+| **资源统一调度** | 仅限官方内置连接器 | **一切皆资源**：多档模型、极简 `bash`、本机无头浏览器、Cron 定时、任意外部 MCP 与远程设备 |
+| **安全刹车与凭证** | 托管在厂商黑盒权限层 | **跨端人工审批卡 + 系统钥匙串（Keychain / DPAPI）AES-256-GCM 加密凭证库** |
+| **全端无缝体验** | 依赖官方商店审核 | **macOS / Windows 桌面端 + 纯原生 SwiftUI iOS 客户端（Liquid Glass）+ 免自签 PWA + Docker + CLI** |
+
+---
+
+## 界面预览
+
+> 遵循 **「对妈妈和工程师用同一块屏幕」** 的克制设计：低饱和冷调 **晴空雾蓝浅色（Mist Porcelain）** 与 **深海雾蓝暗色（Ocean Slate）** 双主题，搭配温柔轻盈的陶瓷质感小白鲸形象，用五大清晰空间（**对话 · 目标与事务 · 后台定时 · 能力与连接 · 记忆**）替代冰冷的开发者控制台。
+
+<p align="center">
+  <img src="docs/images/telos-desktop-light.png" alt="Telos 桌面端（晴空雾蓝浅色主题）" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/telos-desktop-dark.png" alt="深海雾蓝暗色主题" />
+      <br /><sub><b>深海雾蓝暗色主题（Ocean Slate）</b> · 夜间专注不刺眼</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/telos-capabilities-space.png" alt="能力与连接统一资源池" />
+      <br /><sub><b>能力与连接空间</b> · 模型、Bash、浏览器、定时与外部 MCP 一览可控</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/telos-mobile-light.png" alt="Telos iPhone PWA 移动端" width="320" />
+  <br /><sub><b>移动端自适应体验（iPhone 免自签全屏 PWA）</b> · 原生质感底部导航栏 + 一键扫码配对</sub>
+</p>
+
+---
+
+## 核心理念
+
+### 1. 一切皆资源，由模型自主调度
+Telos 将**多档位大模型（快 / 均衡 / 强）、极简单一 `bash` 执行者、本机无头浏览器（自动复用系统 Chrome/Edge）、已学工作流技能、后台定时任务、外部 MCP 服务与远程设备**全部收进同一张统一资源注册表。
+你只管说清目标，主控模型根据难度与你选择的预算档位（**省钱 / 均衡 / 全力**），自主决定分配哪档模型、最多跑几步与多少 Token。
+
+### 2. 关掉窗口，后台任务照跑
+守护进程采用**事件溯源（Event-Sourced）单文件日志**作为唯一真相源：
+- 所有会话、事务、定时任务与审批状态保存在本机 daemon 中，**关闭电脑窗口或切换手机，长任务与 Cron 定时追踪照常推进**；
+- 桌面端、浏览器、iPhone 与 CLI 连的是同一条实时 WebSocket / SSE 事件流。
+
+### 3. 像朋友一样对话，像保险箱一样守边界
+- **多模态直接上手**：支持点击附件、直接拖拽文件、或 `⌘V / Ctrl+V` 粘贴截图；图片原生透传给 OpenAI / Anthropic 视觉模型，文档自动落盘工作区交给执行者分析。
+- **把「确认按钮」放在最醒目的地方**：涉及修改文件、运行高影响命令或超出预算档位升级强力模型时，自动挂起并同步推送审批卡到桌面与手机。
+- **零明文密钥落盘**：所有 API Key、外部 MCP Token 与远程访问口令统一使用 **AES-256-GCM** 加密存储，主密钥在 macOS 自动托管于系统钥匙串（Keychain）、Windows 使用 DPAPI。
+
+---
+
+## 30 秒快速启动
+
+### 方式 A：下载 / 本地构建桌面端（macOS & Windows）
+
+需要 Node.js ≥ 22 与 `pnpm`：
+
+```bash
+git clone https://github.com/catnuko/Telos.git
+cd Telos
+pnpm install
+
+# 直接体验（守护进程 :8787 + 前端 :5173）
+pnpm dev
+
+# 或直接打包原生桌面安装包
+pnpm package:mac    # -> release/Telos-0.1.0-arm64.dmg（内置晴空小白鲸原生图标）
+pnpm package:win    # -> release/Telos-0.1.0-setup.exe & 便携版 ZIP
+```
+
+> macOS 未签名本地构建安装包首次打开若遇 Gatekeeper 提示，可执行：`xattr -dr com.apple.quarantine /Applications/Telos.app`。
+
+### 方式 B：Docker 一键自托管（NAS / VPS）
+
+```bash
+TELOS_ACCESS_TOKEN=你的访问口令 docker compose up -d
+```
+
+打开 `http://<服务器IP>:8787` 输入口令即可开始使用，数据自动持久化在 `telos_home` 与 `telos_workspace` 两个 Docker Volume 中（内置 `/api/health` 健康检查）。
+
+### 方式 C：手机扫码直连（免自签 iOS PWA）
+
+无需配置 Apple 开发者证书，也不用担心 7 天掉签：
+1. 在电脑端进入 **设置 → 移动端**；
+2. 点击 **「自动生成口令并开启局域网」**，再点 **「生成手机配对二维码」**（自动识别局域网 Wi-Fi 与 Tailscale 地址）；
+3. 用 iPhone 相机扫码（5 分钟单次有效配对码，自动签发 30 天 `HttpOnly` 会话 Cookie，不暴露长期口令）；
+4. 在 Safari 点底部 **「分享 → 添加到主屏幕」**，即可获得无地址栏的全屏独立应用体验。
+
+> 如需满血原生体验，仓库同时内置 **100% 纯 SwiftUI + Liquid Glass 原生 iOS 客户端**（支持 0 秒冷启动与多通道无感热切）及 Android 工程，见 [`mobile/README.md`](mobile/README.md)。
+
+### 方式 D：CLI 终端
+
+```bash
+pnpm cli send "统计工作区里最近一周改过的文件并生成摘要"
+pnpm cli tasks
+pnpm cli status
+```
+
+---
+
+## 架构一览
 
 ```text
-┌──────────┐  ┌──────────┐  ┌────────────┐
-│ web 终端  │  │ CLI 终端  │  │ 未来：IM/手机 │
-└────┬─────┘  └────┬─────┘  └─────┬──────┘
-     └─────────────┼──────────────┘
-              HTTP + WS/SSE（同一份协议）
-                   │
-        ┌──────────▼───────────┐
-        │      Telos daemon     │
-        │  事件日志（唯一真相）    │
-        │  任务库 / 资源库 / 会话  │
-        │  主控 dispatcher       │
-        │  worker 执行器 + 工具   │
-        └──────────┬───────────┘
-                   │
-             本地工作区 / 文件 / shell
+┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
+│ macOS / Win  │  │  iPhone PWA  │  │ iOS/Android  │  │   CLI 终端   │
+│  Electron 端 │  │  扫码直连端  │  │   原生外壳   │  │              │
+└──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘
+       └─────────────────┴────────┬────────┴─────────────────┘
+                       HTTP + WebSocket + SSE
+                     （可选口令 + 一次性扫码配对）
+                                  │
+                    ┌─────────────▼─────────────┐
+                    │     Telos Daemon (~300KB) │
+                    │  事件溯源日志 · 分层记忆   │
+                    │  AES-256-GCM 凭证加密库    │
+                    │  Cron 后台定时调度引擎     │
+                    │  主控 Dispatcher（动态配额）│
+                    └─────────────┬─────────────┘
+                                  │ 统一资源池（Resource Pool）
+          ┌────────────┬──────────┼──────────┬────────────┐
+          ▼            ▼          ▼          ▼            ▼
+     OpenAI /      极简单 bash  本机无头     已学流程     外部 MCP /
+    Anthropic       执行者      浏览器      Skills      远程设备
+    多档视觉模型   (res-bash)  (Chrome)                (Streamable HTTP)
 ```
 
-## 为什么不是又一个聊天壳
+---
 
-大多数「agent 前端」把状态放在浏览器里，刷新即失忆；或者把执行塞进请求生命周期，断线即中断。Telos 的三条硬约束：
+## 参与贡献与路线图
 
-1. **事件日志是唯一真相。** 每次状态变更追加一条事件，重启后重放恢复；任务库、资源库、时间线都是投影，不存在「前端自己维护一份」。
-2. **执行属于守护进程，不属于终端。** 关掉浏览器，任务照跑；换个终端接上，看到的是同一个世界。
-3. **主控不干活。** 主控只有任务与派发两类工具；读写文件、跑命令、抓网页全部下放给拥有独立上下文的 worker。这是刻意的「无能」，避免上下文被噪声淹没。
+Telos 坚持 **「极简内核 + 极致体验 + 数据归己」** 的工程哲学：不引入臃肿黑盒框架，全部核心代码可读、可审计、可由个人完全掌控。
 
-## 快速开始
+- **已完成**：双协议多模型池、统一资源调度与预算护栏、极简 `bash` 执行者、无头浏览器、Cron 后台定时、Streamable HTTP 外部 MCP / 远程设备、多模态附件与视觉、加密凭证库、一键局域网与手机扫码配对、iOS PWA、Docker 一键部署、Muse 风格五空间界面与晴空/深海雾蓝双主题。
+- **下一步欢迎一起共建**：今日/本月 Token 与花费账单面板、高危命令二次风控提示、Telegram / 飞书 / 企微等主动推送通道、语音交互与 Artifact 富结果预览。
 
-需要 Node.js ≥ 22。
-
-```bash
-npm install
-cp .env.example .env      # Windows: copy .env.example .env
-npm run dev               # 守护进程 :8787 + 前端 :5173
-```
-
-打开 <http://127.0.0.1:5173>。
-
-默认什么都不配也能起 daemon，但**发消息会被拒绝**——它需要一个能干活的执行内核。设置页只有三栏：执行内核（含模型下拉）、工作区与审批、关于。
-
-只有一套模型：主控和执行者都跑在 opencode 上。主控拿不到读写文件的工具，它调的是 Telos 自己的六个调度工具（建任务 / 更新任务 / 列任务 / 列资源 / 派活 / 读技能），这些工具通过本地 MCP 暴露给 opencode。模型从执行内核自己报的清单里选（`opencode models`），不填 API Key。
-
-这样比内置一个 mock 好：你看到的状态就是真实状态，不存在"看起来在干活，其实是假循环"。
-
-### 执行内核：ACP / opencode
-
-真正干活的那层整段交给本地 opencode：
-
-```bash
-pnpm add -D opencode-ai          # 装本地 opencode（自带免费模型）
-TELOS_OPENCODE_MODEL=opencode/big-pickle
-```
-
-daemon 通过 **ACP（Agent Client Protocol）** 与 `opencode acp` 子进程通信，而不是 spawn 一行命令读 stdout。区别在于：工具调用、会话续接、取消、权限请求都是协议消息，因此界面上的工具卡片是内核真实执行的动作，同一个会话的第二个任务也能接上上一轮的执行上下文。
-
-- 会话按 Telos 的 `sessionId` 复用，记录落在 `~/.telos/acp/sessions/`。
-- 取消走 ACP `session/cancel`，不杀进程。
-- 权限默认 `approve-reads`：读文件不问，写文件/执行命令会弹 Telos 的审批卡片；设置里可以改成全放行或全拒。
-- 没装 opencode 时任务直接失败并提示去设置页安装，不会退回 npx 静默下载。
-
-### 主控怎么拿到工具
-
-主控那一轮由 opencode 会话执行，Telos 只提供工具，自己不再跑 LLM 循环：
-
-```
-opencode（主控会话 main-<sessionId>）
-   │  stdio JSON-RPC（MCP）
-   ▼
-dist/mcp-server.js  ──HTTP + 一次性 token──▶  daemon /internal/mcp/call
-                                                  │
-                                            execTool（审批 / 事件 / 任务库）
-```
-
-- 模型是 `provider/model`，下拉框的选项来自 `opencode models`；换模型会重建 runtime，只影响之后的任务。
-
-- MCP 只挂在主控会话上；worker 会话（`worker-<sessionId>`）不挂，否则执行者能自己建任务、自己派活，递归失控。
-- `acpx` 的 `mcpServers` 支持按 `sessionKey` 解析，所以不需要为 worker 另起一个 runtime。
-- 工具卡片由 daemon 在处理 MCP 请求时落库（带真实入参与结果）；opencode 侧上报的同名 ACP 事件会被过滤掉，不会出现两张卡片。
-
-
-
-生产模式：
-
-```bash
-npm run build     # 前端 -> dist/web，守护进程 -> dist/daemon.js
-npm start         # http://127.0.0.1:8787
-```
-
-## macOS 桌面端（未签名 DMG）
-
-需要 macOS、Node.js ≥ 22 和 pnpm：
-
-```bash
-pnpm install
-pnpm package:mac
-```
-
-默认构建当前 Mac 架构的 DMG（Apple Silicon 为 arm64，Intel 为 x64）。Intel 版本需在 Intel Mac 上执行同一条命令。
-
-产物位于 `release/Telos-0.1.0-arm64.dmg` 或 `release/Telos-0.1.0-x64.dmg`。
-未签名，也不做公证，不需要 Apple Developer 证书。由于系统 Gatekeeper 会拦截未签名应用，安装后若提示“已损坏/无法验证开发者”，请在终端执行：
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Telos.app
-```
-
-然后再打开应用。也可以先在「系统设置 → 隐私与安全性」中选择「仍要打开」。仅对从可信来源取得的安装包这样做。
-
-应用把数据放在 `~/Library/Application Support/Telos/`，默认工作区是 `~/Documents/Telos/`。
-opencode 不内置；首次在设置页点击「安装」，桌面端会下载对应架构的 macOS 版本并校验 SHA256。
-
-## Windows 桌面端
-
-需要 Node.js ≥ 22 和 pnpm。桌面端使用 Electron，本地打包，不依赖 GitHub Actions。
-
-```bash
-pnpm install
-pnpm dev:desktop   # daemon watch + Vite HMR + Electron 主进程热重启
-pnpm build:desktop # 构建 web、daemon、MCP 桥和 Electron 主进程
-pnpm package:win   # 生成 Windows x64 NSIS 安装包和便携版 ZIP
-```
-
-- NSIS 安装包：`release/Telos-0.1.0-setup.exe`
-- 便携版 ZIP：`release/Telos-0.1.0-win64.zip`（解压后运行 `Telos.exe`）
-- 当前安装包未做代码签名，部分 Huorong HIPS 环境会拦截 NSIS 临时解压；遇到此问题可先用便携版 ZIP。
-- 用户数据：`%APPDATA%/Telos/`
-- 默认工作区：`~/Documents/Telos/`
-- 打包版不要求用户安装 Node.js 或 pnpm。
-- opencode 不内置；在桌面端设置页可下载 Windows 版，或选择已有的 `opencode.exe`。
-
-第二个终端（证明「一个 daemon，多种终端」）：
-
-```bash
-npm run cli -- send "看一下工作区里有什么"
-npm run cli -- tasks
-npm run cli -- status
-```
-
-## 界面
-
-三栏，一屏之内回答三个问题：**我在跟谁说话、活干到哪了、手里有什么牌。**
-
-- **左：会话**。每个会话是一个连续上下文；标题取首条消息，按更新时间倒序。
-- **中：会话框**。消息、工具调用、审批请求按事件序号排成一条时间线。工具调用折叠成一行（名称 + 摘要 + 耗时），点开看入参和结果；worker 的消息缩进显示，不污染主控的叙述。
-- **右：任务库 / 资源库**。任务按状态分组，阻塞的任务显示卡点原因；资源按类型分组，显示在线状态、工具画像、是否需要批准。
-- **底：状态栏**。守护进程连接、模型、批准策略、运行中的任务数、工作区路径。
-
-设计取向是「仪表盘」而不是「聊天 App」：低饱和深色底、单一琥珀色强调、等宽字体承担所有 id 与数值、细发丝分隔线。颜色只用来表达状态（执行中/阻塞/完成），不用来装饰。
-
-## 目录
-
-```text
-src/
-  shared/protocol.ts     终端与守护进程之间唯一的契约（事件、实体、DTO）
-  daemon/
-    main.ts              启动入口
-    config.ts            .env 与路径
-    store.ts             追加写事件日志 + 投影 + 快照压缩
-    engine.ts            会话、任务、资源、运行器、派发、审批
-    provider.ts          planner（OpenAI 兼容流式）+ 执行内核路由
-mcp.ts               主控 MCP 的 daemon 侧（token / 按会话挂载 / 工具清单）
-../mcp/main.ts       MCP stdio 桥：opencode 的工具调用转发回 daemon
-    prompts.ts           主控 / 执行者人格
-    tools.ts             主控工具（5 个）与 worker 工具（5 个）
-    server.ts            REST + WebSocket + SSE + 静态资源
-  web/                   React 终端
-  cli/                   极薄 CLI 终端（只用 HTTP + SSE）
-docs/positioning.md       定位与设计思路（先读这份）
-docs/design.md            实现层设计决策与路线图
-docs/evolution.md         分层记忆与自我进化
-```
-
-## 协议一览
-
-所有终端共用：
-
-| 方向 | 消息 |
-| --- | --- |
-| 终端 → 守护进程 | `{t:'ping'}` |
-| 守护进程 → 终端 | `{t:'ready', state, meta}` 全量快照 |
-| 守护进程 → 终端 | `{t:'event', event}` 增量事件 |
-
-事件类型：`session.upsert`、`message.upsert`、`message.delta`、`tool.started`、`tool.finished`、`task.upsert`、`resource.upsert`、`resource.removed`、`run.started`、`run.finished`、`approval.requested`、`approval.resolved`、`notice`、`state.snapshot`。
-
-`message.delta` 只广播不落盘；落盘的是每轮结束后的完整消息。这样 token 级流式不会把日志写爆，而重放依然得到一致的状态。
-
-## 授权与边界
-
-- 文件工具被限制在 `TELOS_WORKSPACE` 内，越界直接拒绝。
-- `fs_write` 与 `shell_exec` 默认要求人工批准（`TELOS_APPROVAL=ask`），审批卡出现在会话流里，180 秒无响应自动拒绝。
-- 守护进程默认只监听 `127.0.0.1`。
-
-## 已知边界（MVP）
-
-- 没有多用户与鉴权：本机单用户。
-- 审批等待是内存态，守护进程重启会丢弃未决审批（运行会被标记为中断）。
-- 没有真正的 PTY：`shell_exec` 用管道收集输出，交互式 TUI 程序不可用。
-- 资源是「执行者画像」的注册表，还没有接外部 MCP / 远程设备。
-
-这些都在 `docs/design.md` 的路线图里，按优先级排列。
+欢迎提 Issue、PR 或 Star 支持！
 
 ## 许可证
 
-Telos 自身的代码采用 [Apache License 2.0](LICENSE)，包含明确的专利授权条款。运行时依赖从 npm 单独安装，各自适用其自身许可证。完整说明见 [NOTICE](NOTICE)。
+本项目采用 [Apache License 2.0](LICENSE) 开源许可协议。

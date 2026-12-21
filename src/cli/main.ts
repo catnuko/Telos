@@ -6,14 +6,34 @@
  *   pnpm cli tasks
  *   pnpm cli status
  */
+import { LOOPBACK_HOST } from '../daemon/config'
 import type { HarnessEvent, Message, ServerMsg, Session, Task, WireState } from '../shared/protocol'
 
-const base = process.env.TELOS_URL ?? `http://127.0.0.1:${process.env.TELOS_PORT ?? 8787}`
+const base = process.env.TELOS_URL ?? `http://${LOOPBACK_HOST}:${process.env.TELOS_PORT ?? 8787}`
+
+const authHeaders = (): Record<string, string> => {
+  const token = (process.env.TELOS_ACCESS_TOKEN ?? '').trim()
+  return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+function printHelp(): void {
+  console.log(`Telos CLI (v0.1.0)
+
+用法:
+  pnpm cli status                 查看本机守护进程在线状态与模型信息
+  pnpm cli tasks                  列出当前任务库与执行阶段
+  pnpm cli send "<目标指令>"      向主会话发送目标并流式输出执行进展
+  pnpm cli --help                 显示此帮助说明
+
+环境变量:
+  TELOS_URL                       自定义守护进程地址（默认 ${base}）
+  TELOS_ACCESS_TOKEN              若启用了访问口令保护，传入 Bearer 口令`)
+}
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${base}${path}`, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    headers: { 'content-type': 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
   })
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
   if (res.status === 204) return undefined as T
@@ -54,7 +74,7 @@ async function send(text: string): Promise<void> {
   const session = await ensureSession()
   const abort = new AbortController()
 
-  const stream = await fetch(`${base}/api/stream`, { signal: abort.signal })
+  const stream = await fetch(`${base}/api/stream`, { signal: abort.signal, headers: authHeaders() })
   await api<Message>(`/api/sessions/${session.id}/messages`, {
     method: 'POST',
     body: JSON.stringify({ text }),
@@ -133,10 +153,13 @@ async function send(text: string): Promise<void> {
   }
 }
 
-const [command = 'status', ...rest] = process.argv.slice(2)
+const rawArgs = process.argv.slice(2).filter((arg, idx) => !(idx === 0 && arg === '--'))
+const [command = 'status', ...rest] = rawArgs
 
 try {
-  if (command === 'send') {
+  if (command === '--help' || command === '-h' || command === 'help') {
+    printHelp()
+  } else if (command === 'send') {
     const text = rest.join(' ').trim()
     if (!text) {
       console.error('用法：pnpm cli send "要做的事"')
@@ -145,8 +168,12 @@ try {
     await send(text)
   } else if (command === 'tasks') {
     await tasks()
-  } else {
+  } else if (command === 'status') {
     await status()
+  } else {
+    console.error(`未知子命令：${command}\n`)
+    printHelp()
+    process.exit(1)
   }
 } catch (err) {
   console.error(paint('31', `失败：${err instanceof Error ? err.message : String(err)}`))

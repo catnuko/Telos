@@ -7,10 +7,7 @@ test('desktop api is absent in a normal browser', () => {
 })
 
 test('desktop api returns the preload bridge when present', () => {
-  const api = {
-    installOpencode: async () => ({ ok: true, output: 'installed' }),
-    chooseOpencode: async () => ({ ok: true, output: 'selected' }),
-  }
+  const api = { platform: 'darwin' }
   Object.defineProperty(globalThis, 'window', { value: { telosDesktop: api }, configurable: true })
   try {
     assert.equal(getDesktopApi(), api)

@@ -1,0 +1,19 @@
+# Telos Relay 泛域名反向代理配置示例（Caddy 2 自动签发通配符 HTTPS 证书）
+#
+# DNS 配置要求：
+#   A     relay.example.com    -> <你的云服务器公网 IP>
+#   A     *.relay.example.com  -> <你的云服务器公网 IP>
+# （使用通配符证书需配合对应 DNS 插件，如 cloudflare / alidns / dnspod）
+
+relay.example.com, *.relay.example.com {
+  # tls {
+  #   dns cloudflare {env.CF_API_TOKEN}
+  # }
+
+  reverse_proxy localhost:8790 {
+    flush_interval -1
+    header_up Host {host}
+    header_up X-Forwarded-Host {host}
+    header_up X-Forwarded-Proto {scheme}
+  }
+}

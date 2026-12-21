@@ -1,12 +1,12 @@
 /**
  * Telos protocol.
  *
- * 这一份文件同时被 daemon 与 web / cli 终端引用：
- * 它是「终端与守护进程之间唯一的契约」。任何新终端（CLI、TUI、IM bot、手机）
- * 只要实现这里的 ServerMsg / ClientMsg，就自动获得同一份状态与同一条事件流。
+ * 这一份文件同时被 daemon 与 web / cli / mobile 终端引用：
+ * 它是「终端与守护进程之间唯一的契约」。任何新终端只要实现这里的 ServerMsg / ClientMsg，
+ * 就自动获得同一份状态、同一条事件流、统一资源池与后台定时任务。
  */
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 3
 
 /* ── 领域模型 ───────────────────────────────────────────── */
 
@@ -14,10 +14,26 @@ export type TaskPhase = 'pending' | 'running' | 'blocked' | 'completed' | 'cance
 
 export type BlockerCode = 'needs_human' | 'resource_offline' | 'budget_exhausted' | 'error'
 
-export type ResourceKind = 'agent' | 'skill' | 'mcp' | 'device'
+/**
+ * 一切皆资源：模型（脑力）、执行者（工作流/画像）、工具（含浏览器/定时器）、技能、外部 MCP、设备
+ * 都在同一张注册表里，由主控模型按任务目标与预算统一调度。
+ */
+export type ResourceKind = 'model' | 'agent' | 'tool' | 'skill' | 'mcp' | 'device'
 
-/** 执行者画像：决定 worker 拿到的工具子集，而不只是一个标签。 */
-export type WorkerProfile = 'general' | 'coder' | 'researcher'
+export type CostTier = 'free' | 'low' | 'medium' | 'high'
+
+export type ModelTier = 'fast' | 'balanced' | 'strong'
+
+export type ModelProtocol = 'openai' | 'anthropic'
+
+export type BudgetPreset = 'saver' | 'balanced' | 'max'
+
+/**
+ * 执行者画像：决定 worker 拿到的工具子集，而不只是一个标签。
+ * - bash：极简单一 bash 工具，让模型自由调用系统命令与脚本完成工作流。
+ * - general / coder / researcher：按工具权限切分的结构化画像（支持浏览器与外部 MCP 资源调用）。
+ */
+export type WorkerProfile = 'bash' | 'general' | 'coder' | 'researcher'
 
 export type RunAgent = 'dispatcher' | 'worker'
 
@@ -30,6 +46,16 @@ export interface Session {
   updatedAt: number
 }
 
+export interface Attachment {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  kind: 'image' | 'file'
+  workspacePath: string
+  url: string
+}
+
 export interface Message {
   id: string
   seq: number
@@ -38,6 +64,7 @@ export interface Message {
   role: 'user' | 'assistant'
   agent: RunAgent | null
   text: string
+  attachments?: Attachment[]
   createdAt: number
 }
 
@@ -56,6 +83,24 @@ export interface ToolCallRecord {
   durationMs?: number
 }
 
+/** 主控为某个任务动态分配的资源与预算方案。 */
+export interface TaskAllocation {
+  modelId?: string | null
+  modelTier: ModelTier
+  resourceIds: string[]
+  maxSteps: number
+  maxTokens?: number
+  rationale?: string
+}
+
+/** 任务累计消耗（随每次 worker run 累加，用于预算护栏与可视化透明展示）。 */
+export interface TaskUsage {
+  steps: number
+  tokenIn: number
+  tokenOut: number
+  runs: number
+}
+
 export interface Task {
   id: string
   sessionId: string
@@ -67,6 +112,8 @@ export interface Task {
   runId: string | null
   blockerCode: BlockerCode | null
   blockerNote: string | null
+  allocation?: TaskAllocation | null
+  usage?: TaskUsage
   createdAt: number
   updatedAt: number
   revision: number
@@ -79,6 +126,8 @@ export interface Resource {
   description: string
   tags: string[]
   profile: WorkerProfile | null
+  costTier?: CostTier
+  meta?: Record<string, unknown>
   needsApproval: boolean
   online: boolean
   createdAt: number
@@ -92,6 +141,10 @@ export interface Run {
   parentRunId: string | null
   title: string
   status: RunStatus
+  modelId?: string
+  model?: string
+  protocol?: ModelProtocol
+  maxSteps?: number
   startedAt: number
   endedAt?: number
   error?: string
@@ -113,6 +166,62 @@ export interface Approval {
   createdAt: number
 }
 
+/** 后台定时 / 持续追踪任务：即使关闭桌面/网页端，守护进程也会按 cron 自动唤醒执行。 */
+export interface Schedule {
+  id: string
+  name: string
+  prompt: string
+  /** 标准 5 位 cron，例如 "0 8 * * *"（每天 8:00）或 "*\/30 * * * *"（每 30 分钟） */
+  cron: string
+  enabled: boolean
+  budgetPreset?: BudgetPreset | null
+  sessionId: string | null
+  lastRunAt: number | null
+  nextRunAt: number | null
+  lastStatus: 'idle' | 'running' | 'ok' | 'error'
+  lastError?: string | null
+  runCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+/* ── Muse 风格个人灵魂与长期记忆档案 ──────────────────────── */
+
+export type CorePersonaFileKey =
+  | 'SOUL.md'
+  | 'IDENTITY.md'
+  | 'USER.md'
+  | 'MEMORY.md'
+  | 'CUSTOM_PROMPT.md'
+  | 'AGENTS.md'
+  | 'PROACTIVE_PREFERENCES.md'
+
+export interface PersonaFileView {
+  key: CorePersonaFileKey
+  title: string
+  subtitle: string
+  content: string
+  size: number
+  updatedAt: number
+}
+
+export interface RelationshipEntry {
+  kind: 'person' | 'group'
+  slug: string
+  target: string
+  title: string
+  summary: string
+  content: string
+  updatedAt: number
+}
+
+export interface PersonaSnapshot {
+  assistantName: string
+  files: PersonaFileView[]
+  relationships: RelationshipEntry[]
+  systemPromptPath: string
+}
+
 /* ── 事件 ──────────────────────────────────────────────── */
 
 export type EventType =
@@ -129,6 +238,9 @@ export type EventType =
   | 'run.finished'
   | 'approval.requested'
   | 'approval.resolved'
+  | 'schedule.upsert'
+  | 'schedule.removed'
+  | 'persona.updated'
   | 'notice'
   | 'state.snapshot'
 
@@ -162,6 +274,7 @@ export interface WireState {
   resources: Resource[]
   runs: Run[]
   approvals: Approval[]
+  schedules: Schedule[]
 }
 
 export interface DaemonMeta {
@@ -169,51 +282,293 @@ export interface DaemonMeta {
   provider: string
   model: string
   approval: string
+  budgetPreset: BudgetPreset
   workspace: string
   startedAt: number
-  /** 模型服务与执行内核都就绪，才允许发任务 */
+  assistantName?: string
+  /** 至少有一个可用的模型资源，才允许开工 */
   ready: boolean
 }
 
-/* ── 设置 ─────────────────────────────────────────────── */
+/* ── 模型池、外部 MCP / 设备与设置 ──────────────────────── */
 
-export type EnginePermission = 'approve-reads' | 'approve-all' | 'deny-all'
+export type DiscoveredModelSource = 'gateway' | 'mcp'
+
+export interface DiscoveredModelOption {
+  id: string
+  label: string
+  source: DiscoveredModelSource
+  provider?: string
+}
+
+export interface ModelEndpointConfig {
+  id: string
+  name: string
+  protocol: ModelProtocol
+  baseUrl: string
+  apiKey: string
+  model: string
+  tier: ModelTier
+  enabled: boolean
+  availableModels?: DiscoveredModelOption[]
+}
+
+/** 返回给前端的模型视图：隐藏原始 API Key，仅保留掩码。 */
+export interface ModelEndpointView {
+  id: string
+  name: string
+  protocol: ModelProtocol
+  baseUrl: string
+  apiKeyMask: string
+  hasApiKey: boolean
+  model: string
+  tier: ModelTier
+  enabled: boolean
+  availableModels?: DiscoveredModelOption[]
+}
+
+export interface ModelEndpointInput {
+  id?: string
+  name: string
+  protocol: ModelProtocol
+  baseUrl: string
+  /** 编辑时留空表示保留原密钥 */
+  apiKey?: string
+  model: string
+  tier: ModelTier
+  enabled?: boolean
+  availableModels?: DiscoveredModelOption[]
+}
+
+export interface McpToolSummary {
+  name: string
+  description: string
+  inputSchema?: Record<string, unknown>
+}
+
+/** 外部 MCP 服务或远程设备（均通过 Streamable HTTP MCP 接入并投影为统一资源）。 */
+export interface ExternalServerConfig {
+  id: string
+  kind: 'mcp' | 'device'
+  name: string
+  description: string
+  url: string
+  bearerToken: string
+  costTier: CostTier
+  needsApproval: boolean
+  enabled: boolean
+  tools?: McpToolSummary[]
+  lastProbedAt?: number | null
+  lastError?: string | null
+}
+
+export interface ExternalServerView {
+  id: string
+  kind: 'mcp' | 'device'
+  name: string
+  description: string
+  url: string
+  tokenMask: string
+  hasToken: boolean
+  costTier: CostTier
+  needsApproval: boolean
+  enabled: boolean
+  tools: McpToolSummary[]
+  lastProbedAt: number | null
+  lastError: string | null
+}
+
+export interface ExternalServerInput {
+  id?: string
+  kind: 'mcp' | 'device'
+  name: string
+  description: string
+  url: string
+  /** 编辑时留空表示保留原 Bearer Token */
+  bearerToken?: string
+  costTier?: CostTier
+  needsApproval?: boolean
+  enabled?: boolean
+}
+
+export interface ExternalServerProbeResult {
+  ok: boolean
+  latencyMs: number
+  tools: McpToolSummary[]
+  error?: string
+}
+
+export type VaultBackend = 'keychain' | 'dpapi' | 'env' | 'file'
+
+export type ConnectionRouteKind = 'lan' | 'tailscale' | 'relay' | 'public'
+
+export interface ConnectionRoute {
+  kind: ConnectionRouteKind
+  label: string
+  host: string
+  url: string
+  priority: number
+}
+
+export interface LanEndpoint {
+  label: string
+  host: string
+  url: string
+  kind?: ConnectionRouteKind
+  priority?: number
+}
+
+export interface PairCodeResult {
+  code: string
+  expiresAt: number
+  nodeId: string
+  universalPairUrl: string
+  routes: ConnectionRoute[]
+  endpoints: Array<{ label: string; url: string; kind?: ConnectionRouteKind; pairUrl: string }>
+}
+
+export interface PairExchangeResult {
+  ok: boolean
+  nodeId: string
+  sessionCookieName: string
+  sessionCookieValue: string
+  routes: ConnectionRoute[]
+}
+
+export interface RelayTunnelStatus {
+  enabled: boolean
+  connected: boolean
+  relayServerUrl: string
+  nodeId: string | null
+  publicRelayUrl: string | null
+  hasAuthToken?: boolean
+  lastConnectedAt: number | null
+  lastError: string | null
+}
 
 export interface SettingsState {
   version: string
   home: string
   workspace: string
-  /** 只有执行内核这一套模型：主控与 worker 都跑在它上面 */
-  engine: {
-    state: 'installed' | 'missing'
-    path: string | null
-    version: string | null
-    model: string
-    proxy: string
-    permission: EnginePermission
-    ready: boolean
-  }
+  models: ModelEndpointView[]
+  defaultModelId: string | null
+  externalServers: ExternalServerView[]
+  browser: { available: boolean; path: string | null }
+  budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
   maxSteps: number
-  /** 还缺什么才能开工（目前只可能是执行内核） */
-  missing: Array<'engine'>
+  accessTokenEnabled: boolean
+  accessTokenMask: string
+  lanEnabled: boolean
+  lanEndpoints: LanEndpoint[]
+  publicUrl: string
+  relay: RelayTunnelStatus
+  vaultBackend: VaultBackend
+  listenHost: string
+  listenPort: number
+  missing: Array<'model'>
   ready: boolean
 }
 
 export interface SettingsPatch {
-  opencodeModel?: string
-  opencodeProxy?: string
-  enginePermission?: string
-  approval?: string
+  models?: ModelEndpointInput[]
+  defaultModelId?: string | null
+  externalServers?: ExternalServerInput[]
+  budgetPreset?: BudgetPreset
+  approval?: 'ask' | 'auto'
   maxSteps?: number
+  /** 留 undefined 保持不变；传空字符串清除口令；传非空字符串设置/更换远程访问口令 */
+  accessToken?: string
+  /** 一键开启/关闭局域网监听（0.0.0.0 <-> 本机回环） */
+  lanEnabled?: boolean
+  /** 自定义公网 HTTPS 访问地址（如 Cloudflare Tunnel / Caddy 反代域名）；传空字符串清除 */
+  publicUrl?: string
+  /** 内置 Telos Relay 远程中继配置 */
+  relayEnabled?: boolean
+  relayServerUrl?: string
+  relayAuthToken?: string
 }
 
-/** 执行内核自己报的可用模型（下拉框的数据源） */
-export interface EngineModelsBody {
-  models: string[]
-  current: string
+export interface AuthStatusBody {
+  required: boolean
+  authenticated: boolean
+}
+
+export interface ModelTestBody {
+  protocol: ModelProtocol
+  baseUrl: string
+  apiKey?: string
+  endpointId?: string
+  model: string
+}
+
+export interface ModelTestResult {
+  ok: boolean
+  latencyMs: number
+  reply?: string
   error?: string
 }
+
+export interface ModelDiscoverBody {
+  protocol: ModelProtocol
+  baseUrl?: string
+  apiKey?: string
+  endpointId?: string
+}
+
+export interface ModelDiscoverResult {
+  ok: boolean
+  latencyMs: number
+  models: DiscoveredModelOption[]
+  gatewayCount: number
+  mcpCount: number
+  warnings?: string[]
+  error?: string
+}
+
+/* ── 已连接设备与本机实时浏览器视窗 ───────────────────────── */
+
+export type ConnectedDeviceKind = 'mobile' | 'desktop' | 'web' | 'cli'
+
+export interface ConnectedClientView {
+  id: string
+  name: string
+  kind: ConnectedDeviceKind
+  os: string
+  app: string
+  ip: string
+  isLocal: boolean
+  isCurrent: boolean
+  online: boolean
+  wsCount: number
+  firstSeenAt: number
+  lastSeenAt: number
+}
+
+export type BrowserControlMode = 'agent' | 'user'
+
+export interface LiveBrowserState {
+  available: boolean
+  active: boolean
+  controlMode: BrowserControlMode
+  url: string
+  title: string
+  loading: boolean
+  viewportWidth: number
+  viewportHeight: number
+  updatedAt: number
+  frameSeq: number
+  lastAction?: string
+  error?: string | null
+}
+
+export type LiveBrowserActionBody =
+  | { action: 'open'; url: string }
+  | { action: 'click'; xRatio: number; yRatio: number }
+  | { action: 'type'; text: string; submit?: boolean }
+  | { action: 'key'; key: string }
+  | { action: 'scroll'; deltaY: number }
+  | { action: 'back' | 'forward' | 'reload' | 'takeover' | 'handback' | 'close' }
 
 /* ── 终端 -> 守护进程 ───────────────────────────────────── */
 
@@ -224,12 +579,15 @@ export type ClientMsg = { t: 'ping' } | { t: 'subscribe'; sessionId?: string }
 export type ServerMsg =
   | { t: 'ready'; state: WireState; meta: DaemonMeta }
   | { t: 'event'; event: HarnessEvent }
+  | { t: 'browser'; state: LiveBrowserState }
+  | { t: 'kicked'; reason: string }
   | { t: 'pong'; ts: number }
 
 /* ── HTTP 请求体 ───────────────────────────────────────── */
 
 export interface SendMessageBody {
   text: string
+  attachmentIds?: string[]
 }
 
 export interface CreateTaskBody {
@@ -238,6 +596,7 @@ export interface CreateTaskBody {
   sessionId?: string
   parentId?: string | null
   resourceId?: string | null
+  allocation?: TaskAllocation | null
 }
 
 export interface PatchResourceBody {
@@ -245,6 +604,7 @@ export interface PatchResourceBody {
   description?: string
   tags?: string[]
   profile?: WorkerProfile | null
+  costTier?: CostTier
   needsApproval?: boolean
   online?: boolean
 }
@@ -252,6 +612,7 @@ export interface PatchResourceBody {
 export interface PatchTaskBody {
   phase?: TaskPhase
   resourceId?: string | null
+  allocation?: TaskAllocation | null
   blockerCode?: BlockerCode | null
   blockerNote?: string | null
   title?: string
@@ -264,7 +625,24 @@ export interface CreateResourceBody {
   description: string
   tags?: string[]
   profile?: WorkerProfile | null
+  costTier?: CostTier
   needsApproval?: boolean
+}
+
+export interface CreateScheduleBody {
+  name: string
+  prompt: string
+  cron: string
+  enabled?: boolean
+  budgetPreset?: BudgetPreset | null
+}
+
+export interface PatchScheduleBody {
+  name?: string
+  prompt?: string
+  cron?: string
+  enabled?: boolean
+  budgetPreset?: BudgetPreset | null
 }
 
 export interface ApprovalBody {
@@ -273,13 +651,17 @@ export interface ApprovalBody {
 
 export interface HealthBody {
   ok: boolean
+  nodeId?: string
   version: string
   uptimeMs: number
   provider: string
   model: string
   approval: string
+  budgetPreset: BudgetPreset
   ready: boolean
+  authRequired: boolean
   sessions: number
   tasks: number
   resources: number
+  schedules: number
 }

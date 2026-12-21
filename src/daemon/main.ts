@@ -1,31 +1,79 @@
-import { config, ensureEnvFile } from './config'
+import type { FastifyInstance } from 'fastify'
+import { config, ensureEnvFile, LOOPBACK_HOST } from './config'
 import { Engine } from './engine'
-import { shutdownOpencode } from './opencode'
 import { createServer } from './server'
 import { loadSettings } from './settings'
+import { relayTunnel } from './tunnel'
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Telos Daemon] 未处理的 Promise 异常：', reason)
+})
+process.on('uncaughtException', (err) => {
+  console.error('[Telos Daemon] 未捕获的运行时异常：', err)
+})
 
 ensureEnvFile()
 loadSettings()
 
 const engine = new Engine()
 engine.init()
+engine.startScheduler()
 
-const app = await createServer(engine)
+let currentApp: FastifyInstance | null = null
+let activeHost = config.host
+let rebinding = false
+
+async function startListener(host: string): Promise<FastifyInstance> {
+  const nextApp = await createServer(engine, {
+    onRebindHost: (targetHost) => {
+      void rebindHost(targetHost)
+    },
+  })
+  await nextApp.listen({ port: config.port, host })
+  currentApp = nextApp
+  activeHost = host
+  return nextApp
+}
+
+async function rebindHost(targetHost: string): Promise<void> {
+  if (rebinding || targetHost === activeHost) return
+  rebinding = true
+  const prevHost = activeHost
+  try {
+    const prev = currentApp
+    currentApp = null
+    if (prev) await prev.close()
+    try {
+      await startListener(targetHost)
+      console.log(`  ◈  监听地址已切换至 ${targetHost}:${config.port}`)
+    } catch (bindErr) {
+      console.error(`切换监听地址 ${targetHost} 失败，正在回退至 ${prevHost}：`, bindErr)
+      await startListener(prevHost)
+    }
+  } catch (err) {
+    console.error('切换监听地址异常：', err)
+  } finally {
+    rebinding = false
+  }
+}
 
 try {
-  await app.listen({ port: config.port, host: config.host })
-  const url = `http://${config.host === '0.0.0.0' ? '127.0.0.1' : config.host}:${config.port}`
+  await startListener(config.host)
+  relayTunnel.syncFromConfig()
+  const url = `http://${config.host === '0.0.0.0' ? LOOPBACK_HOST : config.host}:${config.port}`
   console.log('')
   console.log('  ◈  Telos 守护进程已启动')
   console.log(`     终端入口   ${url}`)
+  if (config.publicUrl) {
+    console.log(`     公网入口   ${config.publicUrl}`)
+  }
   console.log(`     数据目录   ${config.home}`)
   console.log(`     工作区     ${config.workspace}`)
-  console.log(`     模型       ${engine.providerName} / ${engine.model}`)
+  console.log(`     默认模型   ${engine.providerName} / ${engine.model}`)
+  console.log(`     预算档位   ${config.budgetPreset}`)
   console.log(`     批准策略   ${config.approval === 'ask' ? '写操作需人工批准' : '全部放行'}`)
   console.log('')
 } catch (err) {
-  // 端口被占是最常见的一次性故障：上一次的 daemon 还在跑，或另一个终端开着 dev。
-  // 裸栈退出会让人以为是代码坏了，这里直接把「谁占着、怎么处理」说清楚。
   const code = (err as { code?: string }).code
   if (code === 'EADDRINUSE') {
     console.error('')
@@ -43,9 +91,8 @@ try {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    void shutdownOpencode()
-      .catch(() => undefined)
-      .then(() => app.close())
-      .then(() => process.exit(0))
+    relayTunnel.stop()
+    engine.stopScheduler()
+    void (currentApp?.close() ?? Promise.resolve()).then(() => process.exit(0))
   })
 }

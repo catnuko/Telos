@@ -1,11 +1,5 @@
-export interface DesktopInstallResult {
-  ok: boolean
-  output: string
-}
-
 export interface TelosDesktopApi {
-  installOpencode: () => Promise<DesktopInstallResult>
-  chooseOpencode: () => Promise<DesktopInstallResult>
+  platform: string
 }
 
 export function getDesktopApi(): TelosDesktopApi | null {

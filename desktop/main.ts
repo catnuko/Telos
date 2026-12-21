@@ -1,10 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  nativeImage,
+  shell,
+  type MenuItemConstructorOptions,
+  type NativeImage,
+} from 'electron'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DaemonController } from './daemon'
 import { daemonUrl } from './desktop-helpers'
-import { chooseOpencode, installOpencode } from './opencode-installer'
 
 app.setName('Telos')
 
@@ -26,6 +34,10 @@ if (!hasLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
+    if (!mainWindow && daemon) {
+      createWindow(process.env.TELOS_DESKTOP_DEV === '1', Number(process.env.TELOS_PORT ?? 8787))
+      return
+    }
     if (!mainWindow) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
@@ -33,11 +45,11 @@ if (!hasLock) {
 
   app.whenReady().then(async () => {
     debug('app ready')
-    const userData = app.getPath('userData')
-    const home = join(userData, 'data')
-    const workspace = join(app.getPath('documents'), 'Telos')
-    const envFile = join(userData, '.env')
-    const opencodeBin = join(userData, 'bin', process.platform === 'win32' ? 'opencode.exe' : 'opencode')
+    applyMacDockIcon(app.getAppPath())
+    installAppMenu()
+    const home = process.env.TELOS_HOME?.trim() || join(app.getPath('home'), '.telos')
+    const workspace = process.env.TELOS_WORKSPACE?.trim() || join(app.getPath('documents'), 'Telos')
+    const envFile = process.env.TELOS_ENV_FILE?.trim() || join(home, '.env')
     await Promise.all([mkdir(home, { recursive: true }), mkdir(workspace, { recursive: true })])
 
     const port = Number(process.env.TELOS_PORT ?? 8787)
@@ -47,20 +59,11 @@ if (!hasLock) {
       home,
       envFile,
       workspace,
-      opencodeBin,
       port,
       dev,
       onLog: (line) => process.stdout.write(line),
       onFailure: (error) => showFailure(error),
     })
-
-    ipcMain.handle('telos:install-opencode', async (event) => {
-      const result = await installOpencode((message, percent) => {
-        event.sender.send('telos:opencode-progress', { message, percent })
-      })
-      return result
-    })
-    ipcMain.handle('telos:choose-opencode', async () => chooseOpencode())
 
     try {
       debug(`starting daemon dev=${dev} port=${port} root=${app.getAppPath()}`)
@@ -82,7 +85,10 @@ if (!hasLock) {
     }
   })
 
-  app.on('window-all-closed', () => app.quit())
+  app.on('window-all-closed', () => {
+    // macOS 下关闭主窗口保留后台守护进程与定时任务，点 Dock 可重新拉起窗口，⌘Q 才彻底退出
+    if (process.platform !== 'darwin') app.quit()
+  })
   app.on('before-quit', (event) => {
     if (quitting) return
     event.preventDefault()
@@ -91,14 +97,43 @@ if (!hasLock) {
   })
 }
 
+function resolveIconImage(appRoot: string, candidates: string[]): NativeImage | undefined {
+  for (const rel of candidates) {
+    const full = join(appRoot, rel)
+    if (!existsSync(full)) continue
+    const image = nativeImage.createFromPath(full)
+    if (!image.isEmpty()) return image
+  }
+  return undefined
+}
+
+function applyMacDockIcon(appRoot: string): void {
+  if (process.platform !== 'darwin' || !app.dock) return
+  const dockIcon = resolveIconImage(appRoot, [
+    join('assets', 'icon-dock.png'),
+    join('assets', 'icon.png'),
+    join('public', 'mascot.png'),
+    join('dist', 'web', 'mascot.png'),
+  ])
+  if (dockIcon) app.dock.setIcon(dockIcon)
+}
+
 function createWindow(dev: boolean, port: number): void {
+  const windowIcon = resolveIconImage(
+    app.getAppPath(),
+    process.platform === 'win32'
+      ? [join('assets', 'icon.ico'), join('assets', 'icon.png'), join('dist', 'web', 'mascot.png')]
+      : [join('assets', 'icon.png'), join('assets', 'icon-dock.png'), join('dist', 'web', 'mascot.png')],
+  )
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
-    minWidth: 1080,
-    minHeight: 700,
+    minWidth: 680,
+    minHeight: 560,
     title: 'Telos',
-    backgroundColor: '#0b0e13',
+    ...(windowIcon ? { icon: windowIcon } : {}),
+    backgroundColor: '#f4f8fc',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
@@ -108,10 +143,16 @@ function createWindow(dev: boolean, port: number): void {
     },
   })
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const allowed = dev ? url.startsWith(process.env.TELOS_RENDERER_URL ?? 'http://127.0.0.1:5173') : url.startsWith(daemonUrl(port))
-    if (!allowed) event.preventDefault()
+    if (!allowed) {
+      event.preventDefault()
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    }
   })
   mainWindow.on('closed', () => {
     mainWindow = null
@@ -119,6 +160,31 @@ function createWindow(dev: boolean, port: number): void {
 
   const url = dev ? (process.env.TELOS_RENDERER_URL ?? 'http://127.0.0.1:5173') : daemonUrl(port)
   void mainWindow.loadURL(url)
+}
+
+function installAppMenu(): void {
+  const template: MenuItemConstructorOptions[] = [
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' as const },
+              { type: 'separator' as const },
+              { role: 'hide' as const },
+              { role: 'hideOthers' as const },
+              { role: 'unhide' as const },
+              { type: 'separator' as const },
+              { role: 'quit' as const },
+            ],
+          },
+        ]
+      : []),
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
 function showFailure(error: Error): void {
