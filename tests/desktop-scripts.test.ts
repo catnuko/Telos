@@ -38,7 +38,7 @@ test('macOS packaging launcher exists and disables automatic signing', () => {
 test('windows packaging also creates a portable zip', () => {
   const source = readFileSync('scripts/package-win.mjs', 'utf8')
   assert.match(source, /Compress-Archive/)
-  assert.match(source, /Telos-0\.1\.0-win64\.zip/)
+  assert.match(source, /Telos-\$\{version\}-win64\.zip/)
 })
 
 test('desktop main process sets real dolphin icon on macOS Dock and BrowserWindow in dev & prod', () => {

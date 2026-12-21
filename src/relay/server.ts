@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import websocket from '@fastify/websocket'
@@ -65,7 +65,7 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
   app.removeAllContentTypeParsers()
   app.addContentTypeParser('*', { parseAs: 'buffer' }, async (_req: FastifyRequest, body: Buffer) => body)
 
-  await app.register(websocket)
+  await app.register(websocket, { options: { maxPayload: 20 * 1024 * 1024 } })
 
   const tunnels = new Map<string, ActiveTunnel>()
 
@@ -171,10 +171,14 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
           socket.close(4001, 'unregistered')
           return
         }
-        if (requiredToken && (msg.authToken ?? '').trim() !== requiredToken) {
-          sendRaw({ t: 'error', message: '中继服务鉴权口令（relayAuthToken）不匹配' })
-          socket.close(4003, 'invalid_relay_token')
-          return
+        if (requiredToken) {
+          const a = createHash('sha256').update((msg.authToken ?? '').trim(), 'utf8').digest()
+          const b = createHash('sha256').update(requiredToken, 'utf8').digest()
+          if (!timingSafeEqual(a, b)) {
+            sendRaw({ t: 'error', message: '中继服务鉴权口令（relayAuthToken）不匹配' })
+            socket.close(4003, 'invalid_relay_token')
+            return
+          }
         }
         const check = verifyRelayChallenge({
           publicKeySpkiB64: msg.publicKeySpkiB64,
@@ -232,11 +236,15 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
         const pending = tunnel.pendingHttp.get(msg.reqId)
         if (!pending || pending.headersSent) return
         pending.headersSent = true
-        for (const [k, v] of Object.entries(msg.headers)) {
-          if (v !== undefined) pending.raw.setHeader(k, v)
+        try {
+          for (const [k, v] of Object.entries(msg.headers)) {
+            if (v !== undefined) pending.raw.setHeader(k, v)
+          }
+          pending.raw.statusCode = msg.statusCode
+          pending.raw.flushHeaders()
+        } catch {
+          // 忽略非法响应头或客户端已提前关闭连接
         }
-        pending.raw.statusCode = msg.statusCode
-        pending.raw.flushHeaders()
         return
       }
 
@@ -364,7 +372,9 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
     clientSocket.on('message', (data: Buffer, isBinary: boolean) => {
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
       if (!bridged.opened) {
-        bridged.queued.push({ dataB64: buf.toString('base64'), isBinary: Boolean(isBinary) })
+        if (bridged.queued.length < 64) {
+          bridged.queued.push({ dataB64: buf.toString('base64'), isBinary: Boolean(isBinary) })
+        }
         return
       }
       sendToDaemon(tunnel, {

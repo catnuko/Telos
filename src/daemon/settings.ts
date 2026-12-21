@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type {
   BudgetPreset,
@@ -224,7 +224,10 @@ function snapshot(): PersistedSettings {
 }
 
 function persist(): void {
-  writeFileSync(FILE(), JSON.stringify(snapshot(), null, 2), 'utf8')
+  const target = FILE()
+  const tmp = `${target}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(snapshot(), null, 2), { encoding: 'utf8', mode: 0o600 })
+  renameSync(tmp, target)
 }
 
 export function loadSettings(): void {
@@ -299,8 +302,15 @@ export function loadSettings(): void {
       config.relayAuthToken = unsealSecret(saved.relayAuthToken).trim()
     }
     ensureDefaultModelId()
-  } catch {
-    // 文件损坏就当没配置过
+  } catch (err) {
+    try {
+      copyFileSync(file, `${file}.corrupt.${Date.now()}.bak`)
+    } catch {
+      // ignore backup error
+    }
+    if (!process.env.NODE_TEST_CONTEXT) {
+      console.warn('[Telos Settings] settings.json 解析失败，已自动备份损坏文件并使用默认配置：', (err as Error).message)
+    }
   }
 }
 

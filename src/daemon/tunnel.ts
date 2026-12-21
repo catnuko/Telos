@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import type { RelayTunnelStatus } from '../shared/protocol'
 import {
@@ -50,7 +50,9 @@ export function getOrCreateRelayIdentity(): Ed25519NodeIdentity {
     createdAt: fresh.createdAt,
   }
   try {
-    writeFileSync(path, JSON.stringify(persisted, null, 2), 'utf8')
+    const tmp = `${path}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(persisted, null, 2), { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmp, path)
   } catch {
     // 忽略只读环境
   }
@@ -130,6 +132,7 @@ export class RelayTunnelManager {
     this.stopped = true
     this.connected = false
     this.publicRelayUrl = null
+    this.inFlightBrowserFrame = false
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -318,7 +321,17 @@ export class RelayTunnelManager {
       this.send({ t: 'http.res.end', reqId: msg.reqId })
       return
     }
-    if (isBrowserFrame) this.inFlightBrowserFrame = true
+    let frameReleased = false
+    const releaseFrameFlag = () => {
+      if (isBrowserFrame && !frameReleased) {
+        frameReleased = true
+        this.inFlightBrowserFrame = false
+      }
+    }
+    if (isBrowserFrame) {
+      this.inFlightBrowserFrame = true
+      setTimeout(releaseFrameFlag, 10_000).unref?.()
+    }
 
     const outHeaders: Record<string, string | string[]> = {}
     for (const [k, v] of Object.entries(msg.headers)) {
@@ -375,12 +388,15 @@ export class RelayTunnelManager {
           })
         })
         res.on('end', () => {
-          if (isBrowserFrame) this.inFlightBrowserFrame = false
+          releaseFrameFlag()
           this.activeHttpAbort.delete(msg.reqId)
           this.send({ t: 'http.res.end', reqId: msg.reqId })
         })
+        res.on('close', () => {
+          releaseFrameFlag()
+        })
         res.on('error', () => {
-          if (isBrowserFrame) this.inFlightBrowserFrame = false
+          releaseFrameFlag()
           this.activeHttpAbort.delete(msg.reqId)
           this.send({ t: 'http.res.end', reqId: msg.reqId })
         })
@@ -388,7 +404,7 @@ export class RelayTunnelManager {
     )
 
     req.on('error', (err) => {
-      if (isBrowserFrame) this.inFlightBrowserFrame = false
+      releaseFrameFlag()
       this.activeHttpAbort.delete(msg.reqId)
       const errBody = Buffer.from(JSON.stringify({ error: `本机守护进程未响应：${err.message}` }), 'utf8')
       this.send({
@@ -401,7 +417,10 @@ export class RelayTunnelManager {
       this.send({ t: 'http.res.end', reqId: msg.reqId })
     })
 
-    this.activeHttpAbort.set(msg.reqId, () => req.destroy())
+    this.activeHttpAbort.set(msg.reqId, () => {
+      releaseFrameFlag()
+      req.destroy()
+    })
     if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf)
     req.end()
   }

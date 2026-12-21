@@ -2,6 +2,9 @@ node_modules/
 dist/
 release/
 .env
+.env.local
+*.env.local
+mobile/ios/.env.local
 data/
 *.log
 .DS_Store
@@ -10,9 +13,8 @@ data/
 *.err.log
 mobile/ios/build/
 mobile/ios/*.xcodeproj/
+mobile/ios/build-device/
 mobile/android/.gradle/
 mobile/android/build/
 mobile/android/app/build/
-
-mobile/ios/build-device/
 system/

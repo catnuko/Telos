@@ -170,7 +170,7 @@ export class EventStore {
 
   private load(): void {
     if (!existsSync(this.logPath)) {
-      writeFileSync(this.logPath, '', 'utf8')
+      writeFileSync(this.logPath, '', { encoding: 'utf8', mode: 0o600 })
       return
     }
     const raw = readFileSync(this.logPath, 'utf8')
@@ -209,7 +209,7 @@ export class EventStore {
       payload: snap,
     }
     const tmp = `${this.logPath}.tmp`
-    writeFileSync(tmp, `${JSON.stringify(ev)}\n`, 'utf8')
+    writeFileSync(tmp, `${JSON.stringify(ev)}\n`, { encoding: 'utf8', mode: 0o600 })
     renameSync(tmp, this.logPath)
     this.lines = 1
     applyEvent(this.state, ev)

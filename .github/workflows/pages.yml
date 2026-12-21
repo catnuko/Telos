@@ -3,6 +3,7 @@ name: Deploy Website to GitHub Pages
 on:
   push:
     branches:
+      - main
       - dev
     paths:
       - 'website/**'

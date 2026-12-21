@@ -125,6 +125,17 @@ export class DaemonController {
       spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
     } else {
       child.kill('SIGTERM')
+      const deadline = Date.now() + 2500
+      while (child.exitCode === null && Date.now() < deadline) {
+        await delay(80)
+      }
+      if (child.exitCode === null) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore already exited
+        }
+      }
     }
   }
 }

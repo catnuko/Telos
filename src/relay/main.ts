@@ -1,5 +1,12 @@
 import { createRelayServer } from './server'
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[Telos Relay] 未处理的 Promise 异常：', reason)
+})
+process.on('uncaughtException', (err) => {
+  console.error('[Telos Relay] 未捕获的运行时异常：', err)
+})
+
 const port = Number(process.env.TELOS_RELAY_PORT ?? 8790)
 const host = process.env.TELOS_RELAY_HOST ?? '0.0.0.0'
 const baseDomain = (process.env.TELOS_RELAY_BASE_DOMAIN ?? 'relay.localhost').trim()

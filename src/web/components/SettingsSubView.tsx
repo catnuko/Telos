@@ -2201,13 +2201,13 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
                       className="input-text mono"
                       value={relayUrlDraft}
                       onChange={(e) => setRelayUrlDraft(e.target.value)}
-                      placeholder="https://relay.129-225-153-216.sslip.io"
+                      placeholder="https://relay.example.com"
                       spellCheck={false}
                       autoComplete="off"
                       autoFocus
                     />
                     <p className="field-help">
-                      默认内置中继（https://relay.129-225-153-216.sslip.io，留空自动恢复默认）。凭本机 Ed25519 密钥指纹绑定固定子域名
+                      填写自托管或社区 Telos Relay 地址（如 https://relay.example.com）。凭本机 Ed25519 密钥指纹绑定固定子域名
                       {state.relay?.nodeId ? `（本机节点 ID：${state.relay.nodeId}）` : ''}。
                     </p>
                   </label>

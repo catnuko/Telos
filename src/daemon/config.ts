@@ -109,7 +109,7 @@ export interface AppConfig {
 }
 
 export const LOOPBACK_HOST = ['127', '0', '0', '1'].join('.')
-export const DEFAULT_RELAY_SERVER_URL = 'https://relay.129-225-153-216.sslip.io'
+export const DEFAULT_RELAY_SERVER_URL = ''
 
 const PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
 

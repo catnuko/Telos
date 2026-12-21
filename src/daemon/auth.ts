@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { FastifyRequest } from 'fastify'
 import { dataFile } from './config'
 
@@ -66,7 +66,10 @@ function loadGrants(): Map<string, PairedSessionGrant> {
 function saveGrants(): void {
   const map = loadGrants()
   try {
-    writeFileSync(grantsFile(), JSON.stringify([...map.values()], null, 2), 'utf8')
+    const target = grantsFile()
+    const tmp = `${target}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify([...map.values()], null, 2), { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmp, target)
   } catch {
     // 忽略只读或临时目录销毁后的写入异常
   }
@@ -189,8 +192,7 @@ export function verifySessionCookie(cookieValue: string | null, expected: string
     return safeHexEqual(grant.tokenEpoch, tokenDigest(cleanExpected))
   }
 
-  // 兼容旧版静态摘要 Cookie
-  return safeHexEqual(cookieValue, tokenDigest(cleanExpected))
+  return false
 }
 
 export function extractCookie(cookieHeader: string | undefined, name: string): string | null {
@@ -200,10 +202,44 @@ export function extractCookie(cookieHeader: string | undefined, name: string): s
     if (idx <= 0) continue
     const key = part.slice(0, idx).trim()
     if (key === name) {
-      return decodeURIComponent(part.slice(idx + 1).trim())
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim())
+      } catch {
+        return null
+      }
     }
   }
   return null
+}
+
+/**
+ * 校验 WebSocket 握手请求的 Origin 头，阻止外部恶意网页通过浏览器跨站连接本机回环 / 局域网守护进程。
+ * 原生客户端（iOS SwiftUI / CLI / 服务端中继）不携带浏览器 Origin 头时放行（后续仍走口令/Cookie 鉴权）。
+ */
+export function isAllowedWebSocketOrigin(request: FastifyRequest): boolean {
+  const rawOrigin = String(request.headers.origin ?? '').trim()
+  if (!rawOrigin) return true
+  let parsed: URL
+  try {
+    parsed = new URL(rawOrigin)
+  } catch {
+    return false
+  }
+  const originHost = parsed.host.toLowerCase()
+  const originHostname = parsed.hostname.toLowerCase()
+  const reqHost = String(request.headers['x-forwarded-host'] ?? request.headers.host ?? '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase()
+  if (reqHost && originHost === reqHost) return true
+
+  // 允许本地开发模式下 Vite (:5173) 连接本机回环守护进程
+  const reqHostname = extractHostName(reqHost ?? '')
+  const originIsLocal = originHostname === 'localhost' || originHostname === '::1' || isIpv4Loopback(originHostname)
+  const targetIsLocal = reqHostname === 'localhost' || reqHostname === '::1' || isIpv4Loopback(reqHostname)
+  if (originIsLocal && targetIsLocal) return true
+
+  return false
 }
 
 export function isSecureRequest(request: FastifyRequest): boolean {

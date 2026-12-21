@@ -8,7 +8,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-5b9bd5?style=flat-square" alt="Apache 2.0" /></a>
     <img src="https://img.shields.io/badge/Node-%E2%89%A522-4ea88a?style=flat-square" alt="Node 22+" />
     <img src="https://img.shields.io/badge/Models-OpenAI%20%7C%20Anthropic%20%7C%20Ollama-6b8fd4?style=flat-square" alt="Multi-Model" />
-    <img src="https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20PWA%20%7C%20Docker-4a8fd0?style=flat-square" alt="Cross-Platform" />
+    <img src="https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20SwiftUI%20%7C%20PWA%20%7C%20Docker-4a8fd0?style=flat-square" alt="Cross-Platform" />
   </p>
 
   <p>
@@ -29,7 +29,7 @@
 
 但闭源云端代理有三个绕不开的遗憾：你的文件和习惯留在巨头云端、被锁死在单一模型和按月高价订阅里、且无法直接调度你自己的电脑、脚本与私有服务。
 
-**Telos**（取自希腊语 *τέλος*：目的、终点）把这套「**面向目标、后台持续推进、敏感操作前主动确认**」的个人代理体验，做成了**开源、轻量（核心守护进程仅 ~180 KB）、100% 本地自托管**的产品：
+**Telos**（取自希腊语 *τέλος*：目的、终点）把这套「**面向目标、后台持续推进、敏感操作前主动确认**」的个人代理体验，做成了**开源、轻量（核心守护进程仅 ~300 KB）、100% 本地自托管**的产品：
 
 | 维度 | 闭源云端个人代理（如 Muse） | **Telos（开源自托管）** |
 | --- | --- | --- |
@@ -37,7 +37,7 @@
 | **模型与成本控制** | 绑定单一闭源模型、按月高额订阅 | **原生兼容 OpenAI / Anthropic / 本地 Ollama**，支持 `省钱 / 均衡 / 全力` 动态配额 |
 | **资源统一调度** | 仅限官方内置连接器 | **一切皆资源**：多档模型、极简 `bash`、本机无头浏览器、Cron 定时、任意外部 MCP 与远程设备 |
 | **安全刹车与凭证** | 托管在厂商黑盒权限层 | **跨端人工审批卡 + 系统钥匙串（Keychain / DPAPI）AES-256-GCM 加密凭证库** |
-| **全端无缝体验** | 依赖官方商店审核 | **macOS / Windows 桌面端 + 局域网一键扫码直连 iPhone（免自签全屏 PWA）+ Docker + CLI** |
+| **全端无缝体验** | 依赖官方商店审核 | **macOS / Windows 桌面端 + 纯原生 SwiftUI iOS 客户端（Liquid Glass）+ 免自签 PWA + Docker + CLI** |
 
 ---
 
@@ -124,14 +124,14 @@ TELOS_ACCESS_TOKEN=你的访问口令 docker compose up -d
 3. 用 iPhone 相机扫码（5 分钟单次有效配对码，自动签发 30 天 `HttpOnly` 会话 Cookie，不暴露长期口令）；
 4. 在 Safari 点底部 **「分享 → 添加到主屏幕」**，即可获得无地址栏的全屏独立应用体验。
 
-> 如需原生移动端外壳，仓库同时提供可直接编译的 SwiftUI（iOS）与 Android WebView 工程，见 [`mobile/README.md`](mobile/README.md)。
+> 如需满血原生体验，仓库同时内置 **100% 纯 SwiftUI + Liquid Glass 原生 iOS 客户端**（支持 0 秒冷启动与多通道无感热切）及 Android 工程，见 [`mobile/README.md`](mobile/README.md)。
 
 ### 方式 D：CLI 终端
 
 ```bash
-pnpm cli -- send "统计工作区里最近一周改过的文件并生成摘要"
-pnpm cli -- tasks
-pnpm cli -- status
+pnpm cli send "统计工作区里最近一周改过的文件并生成摘要"
+pnpm cli tasks
+pnpm cli status
 ```
 
 ---
@@ -148,7 +148,7 @@ pnpm cli -- status
                      （可选口令 + 一次性扫码配对）
                                   │
                     ┌─────────────▼─────────────┐
-                    │     Telos Daemon (~180KB) │
+                    │     Telos Daemon (~300KB) │
                     │  事件溯源日志 · 分层记忆   │
                     │  AES-256-GCM 凭证加密库    │
                     │  Cron 后台定时调度引擎     │

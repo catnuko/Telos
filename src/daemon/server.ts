@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
 import type {
@@ -27,16 +27,22 @@ import type {
 import {
   buildClearSessionCookie,
   buildSessionCookie,
+  extractCookie,
+  isAllowedWebSocketOrigin,
   isDirectLocalOwnerRequest,
   isRequestAuthorized,
   isSecureRequest,
   issueDeviceSessionCookie,
+  parseGrantCookie,
+  revokeSessionGrant,
+  SESSION_COOKIE_NAME,
   verifyAccessToken,
 } from './auth'
 import {
   getAttachmentById,
   readAttachmentBuffer,
   resolveAttachmentsByIds,
+  SAFE_INLINE_MIMES,
   saveUploadedAttachment,
 } from './attachments'
 import {
@@ -83,6 +89,46 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   const startedAt = Date.now()
   const ready = (): boolean => hasReadyModel()
 
+  // 登录与配对口令防暴力猜解限流（按源 IP 60 秒窗口最多允许 10 次失败）
+  const authFailures = new Map<string, { count: number; resetAt: number }>()
+  const clientSourceKey = (req: FastifyRequest): string =>
+    String(req.headers['x-forwarded-for'] ?? req.ip ?? 'local').split(',')[0]?.trim() || 'local'
+  const isRateLimited = (req: FastifyRequest): boolean => {
+    const entry = authFailures.get(clientSourceKey(req))
+    if (!entry) return false
+    if (Date.now() > entry.resetAt) {
+      authFailures.delete(clientSourceKey(req))
+      return false
+    }
+    return entry.count >= 10
+  }
+  const recordAuthFailure = (req: FastifyRequest): void => {
+    const key = clientSourceKey(req)
+    const now = Date.now()
+    const cur = authFailures.get(key)
+    if (!cur || now > cur.resetAt) {
+      authFailures.set(key, { count: 1, resetAt: now + 60_000 })
+    } else {
+      cur.count += 1
+    }
+  }
+  const clearAuthFailure = (req: FastifyRequest): void => {
+    authFailures.delete(clientSourceKey(req))
+  }
+
+  app.addHook('onSend', async (_request, reply, payload) => {
+    if (!reply.hasHeader('X-Content-Type-Options')) {
+      reply.header('X-Content-Type-Options', 'nosniff')
+    }
+    if (!reply.hasHeader('X-Frame-Options')) {
+      reply.header('X-Frame-Options', 'SAMEORIGIN')
+    }
+    if (!reply.hasHeader('Referrer-Policy')) {
+      reply.header('Referrer-Policy', 'no-referrer')
+    }
+    return payload
+  })
+
   const PUBLIC_API_PATHS = new Set([
     '/api/health',
     '/api/auth/status',
@@ -92,6 +138,9 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   ])
   app.addHook('onRequest', async (request, reply) => {
     const urlPath = (request.raw.url ?? '/').split('?')[0] ?? '/'
+    if (urlPath === '/ws' && !isAllowedWebSocketOrigin(request)) {
+      return reply.code(403).send({ error: '禁止跨站 WebSocket 连接', code: 'origin_not_allowed' })
+    }
     const isApiOrWs = urlPath.startsWith('/api') || urlPath === '/ws'
     const isLocalOwner = isDirectLocalOwnerRequest(request)
     if (!isLocalOwner && isApiOrWs && !PUBLIC_API_PATHS.has(urlPath) && isClientRevoked(request)) {
@@ -153,15 +202,21 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   })
 
   app.post('/api/auth/login', async (request, reply) => {
+    if (isRateLimited(request)) {
+      return reply.code(429).send({ error: '尝试次数过多，请 1 分钟后再试' })
+    }
     const required = config.accessToken.trim()
     if (!required) {
+      clearAuthFailure(request)
       clearClientRevocation(request)
       return { ok: true }
     }
     const body = (request.body ?? {}) as { token?: string }
     if (!verifyAccessToken(String(body.token ?? ''), required)) {
+      recordAuthFailure(request)
       return reply.code(401).send({ error: '访问口令不正确' })
     }
+    clearAuthFailure(request)
     const { cookieHeader } = issueDeviceSessionCookie({
       token: required,
       secure: isSecureRequest(request),
@@ -174,7 +229,12 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     return { ok: true }
   })
 
-  app.post('/api/auth/logout', async (_request, reply) => {
+  app.post('/api/auth/logout', async (request, reply) => {
+    const cookieVal = extractCookie(request.headers.cookie, SESSION_COOKIE_NAME)
+    const parsed = parseGrantCookie(cookieVal)
+    if (parsed) {
+      revokeSessionGrant(parsed.grantId)
+    }
     reply.header('Set-Cookie', buildClearSessionCookie())
     return { ok: true }
   })
@@ -190,11 +250,16 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
 
   /** 原生客户端扫码一次性配对交换：直接签发跨通道通用 SessionGrant 与完整有序路由表，零外部浏览器跳转 */
   app.post('/api/auth/pair-exchange', async (request, reply) => {
+    if (isRateLimited(request)) {
+      return reply.code(429).send({ error: '尝试次数过多，请 1 分钟后再试' })
+    }
     const body = (request.body ?? {}) as { code?: string }
     const code = String(body.code ?? '').trim()
     if (!code || !consumePairCode(code)) {
+      recordAuthFailure(request)
       return reply.code(400).send({ error: '配对二维码已过期或已被使用' })
     }
+    clearAuthFailure(request)
     const token = config.accessToken.trim()
     const { cookieHeader, cookieValue } = issueDeviceSessionCookie({
       token,
@@ -308,9 +373,13 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     if (!att) return reply.code(404).send({ error: '附件不存在' })
     const buf = readAttachmentBuffer(att)
     if (!buf) return reply.code(404).send({ error: '附件文件已丢失' })
-    reply.header('Content-Type', att.mimeType)
+    const isSafeInline = SAFE_INLINE_MIMES.has(att.mimeType)
+    const disposition = isSafeInline ? 'inline' : 'attachment'
+    reply.header('Content-Type', isSafeInline ? att.mimeType : 'application/octet-stream')
     reply.header('Cache-Control', 'private, max-age=3600')
-    reply.header('Content-Disposition', `inline; filename="${encodeURIComponent(att.name)}"`)
+    reply.header('Content-Security-Policy', "default-src 'none'; sandbox")
+    reply.header('X-Content-Type-Options', 'nosniff')
+    reply.header('Content-Disposition', `${disposition}; filename="${encodeURIComponent(att.name)}"`)
     return reply.send(buf)
   })
 

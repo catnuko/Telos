@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process'
+import { lookup } from 'node:dns/promises'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
-import { mkdirSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { config } from './config'
 import type {
   BlockerCode,
   BudgetPreset,
@@ -102,12 +105,68 @@ function str(v: unknown, field: string, required = true): string {
 }
 
 function safePath(workspace: string, input: string): string {
-  const target = isAbsolute(input) ? resolve(input) : resolve(workspace, input)
-  const rel = relative(workspace, target)
+  const wsRoot = resolve(workspace)
+  const target = isAbsolute(input) ? resolve(input) : resolve(wsRoot, input)
+  const rel = relative(wsRoot, target)
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error(`路径越界：${input} 不在工作区 ${workspace} 内`)
   }
+  if (existsSync(wsRoot)) {
+    const realRoot = realpathSync(wsRoot)
+    let probe = target
+    while (!existsSync(probe)) {
+      const parent = dirname(probe)
+      if (parent === probe) break
+      probe = parent
+    }
+    if (existsSync(probe)) {
+      const realProbe = realpathSync(probe)
+      const realRel = relative(realRoot, realProbe)
+      if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+        throw new Error(`路径越界（符号链接指向工作区外部）：${input}`)
+      }
+    }
+  }
   return target
+}
+
+function isBlockedInternalIp(ipRaw: string): boolean {
+  const ip = ipRaw.trim().toLowerCase().replace(/^::ffff:/, '')
+  const ver = isIP(ip)
+  if (ver === 4) {
+    const p = ip.split('.').map(Number)
+    if (p[0] === 0 || p[0] === 10 || p[0] === 127) return true
+    if (p[0] === 169 && p[1] === 254) return true
+    if (p[0] === 172 && p[1]! >= 16 && p[1]! <= 31) return true
+    if (p[0] === 192 && p[1] === 168) return true
+    if (p[0] === 100 && p[1]! >= 64 && p[1]! <= 127) return true
+    return false
+  }
+  if (ver === 6) {
+    if (ip === '::' || ip === '::1') return true
+    if (ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true
+    return false
+  }
+  return false
+}
+
+async function assertPublicFetchTarget(parsed: URL): Promise<void> {
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error(`安全拦截：web_fetch 不允许直接请求本机或内网地址（${host}）`)
+  }
+  if (isIP(host)) {
+    if (isBlockedInternalIp(host)) {
+      throw new Error(`安全拦截：web_fetch 不允许请求私有或元数据网段（${host}）`)
+    }
+    return
+  }
+  const records = await lookup(host, { all: true })
+  for (const rec of records) {
+    if (isBlockedInternalIp(rec.address)) {
+      throw new Error(`安全拦截：目标域名解析指向私有或回环地址（${host} -> ${rec.address}）`)
+    }
+  }
 }
 
 function runShell(command: string, cwd: string, timeoutMs: number): Promise<string> {
@@ -236,10 +295,26 @@ export const coreExecutionTools: ToolDef[] = [
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error(`仅支持 http/https 协议：${parsed.protocol}`)
       }
-      const res = await fetch(parsed.toString(), {
-        headers: { 'user-agent': 'Telos/0.2' },
-        signal: AbortSignal.timeout(15_000),
-      })
+      await assertPublicFetchTarget(parsed)
+      let currentUrl = parsed
+      let res: Response | null = null
+      for (let hop = 0; hop < 5; hop++) {
+        res = await fetch(currentUrl.toString(), {
+          headers: { 'user-agent': `Telos/${config.version}` },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(15_000),
+        })
+        if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+          currentUrl = new URL(res.headers.get('location')!, currentUrl)
+          if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
+            throw new Error(`重定向至不支持的协议：${currentUrl.protocol}`)
+          }
+          await assertPublicFetchTarget(currentUrl)
+          continue
+        }
+        break
+      }
+      if (!res) throw new Error('请求未返回响应')
       if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
       const raw = await res.text()
       const plain = raw

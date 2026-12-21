@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
-BUNDLE_ID="${PRODUCT_BUNDLE_IDENTIFIER:-top.bookmarksync.telos.mobile}"
+BUNDLE_ID="${PRODUCT_BUNDLE_IDENTIFIER:-ai.telos.mobile}"
 
 xcodegen generate --spec project.yml --project .
 xcodebuild -quiet -project TelosMobile.xcodeproj -scheme TelosMobile -configuration Debug \

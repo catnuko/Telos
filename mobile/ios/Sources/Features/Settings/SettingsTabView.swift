@@ -489,7 +489,7 @@ private struct RemoteTunnelSettingsSheet: View {
 
                 Section {
                     Toggle("启用 Telos Relay 远程中继（互为备份）", isOn: $relayEnabled)
-                    TextField("https://relay.129-225-153-216.sslip.io", text: $relayServerUrl)
+                    TextField("https://relay.example.com", text: $relayServerUrl)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)

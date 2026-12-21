@@ -96,7 +96,7 @@ async function openSessionWithInfo(
     {
       protocolVersion: '2025-03-26',
       capabilities: {},
-      clientInfo: { name: 'telos', version: '0.2.0' },
+      clientInfo: { name: 'telos', version: '0.1.0' },
     },
     null,
     timeoutMs,

@@ -39,7 +39,7 @@
 针对 **「你自己日常使用最快最稳」** 与 **「把异地互联做成 Telos 开源产品的开箱即用特性」** 两个不同目标，共梳理出 4 种主流路径：
 
 ### 方案 A：Cloudflare Named Tunnel 反向隧道（个人自用首选 · 零服务器成本）
-- **原理**：电脑本机运行 `cloudflared`，主动向最近的 Cloudflare 边缘节点建立出站 QUIC/HTTP2 隧道，绑定你自己的子域名（如 `https://telos-home.bookmark-sync.top` -> 本机 `localhost:8787`）。
+- **原理**：电脑本机运行 `cloudflared`，主动向最近的 Cloudflare 边缘节点建立出站 QUIC/HTTP2 隧道，绑定你自己的子域名（如 `https://telos-home.example.com` -> 本机 `localhost:8787`）。
 - **优点**：
   - **永久免费、零运维、自动签发 HTTPS/WSS 证书**，不受试用期 VPS 到期影响；
   - **不占 iPhone 的 VPN 槽位**（对中国区 iOS 用户极其关键：Tailscale/WireGuard 会抢占系统唯一的 VPN 通道，与日常网络代理工具冲突；而 HTTPS 隧道让 Safari 全屏 PWA 和原生 `TelosMobile` 直接无感连接）；
@@ -54,7 +54,7 @@
 ### 方案 C：私有云服务器 + Caddy 泛域名自动 HTTPS + Rathole / FRP
 - **原理**：在一台低成本轻量云服务器（如国内 200Mbps 峰值轻量应用服务器，约 ¥24/月）运行 Caddy（自动管理 Let's Encrypt 证书）+ `rathole`（Rust 编写的高性能低内存反向隧道）或 `frps`。
 - **优点**：国内三网 5G 直连延迟极低（20–35ms），不占手机 VPN 槽位，带宽与隐私 100% 自主可控。
-- **局限**：仍需用户在电脑端额外装一个隧道客户端进程（注意：你现有的 Oracle Cloud E5 试用机仅剩约 0.5–1 个月有效期，适合做短期联调测试，长期自用建议优先用方案 A 或稳定轻量机）。
+- **局限**：仍需用户在电脑端额外装一个隧道客户端进程（适合部署在任意低成本稳定轻量云服务器上，也可与方案 A 公网隧道互为热备）。
 
 ### 方案 D（产品终极形态 · 强烈推荐演进方向）：内置超轻量 `Telos Relay` 中继服务
 - **定位**：让不懂域名、不懂公网 IP、不想折腾内网穿透的普通用户，在电脑端 **「设置 → 移动端」打开一个开关**，就能生成一张全球任何网络都能扫的二维码，把 Telos 的易用性真正拉齐 Meta Muse。
@@ -65,23 +65,21 @@
 
 ### 阶段 1：5 分钟让你自己的 iPhone 在外网 5G 连回家里 Mac（零改架构立即可用）
 
-你家里的 Mac 上**已经配置并运行着 `cloudflared`**（位于 `~/.cloudflared/config.yml`，已关联 `bookmark-sync.top`）。无需购买任何新服务器，只需两步：
+若电脑上已安装 `cloudflared` 并绑定自有域名（如 `example.com`），无需购买任何新服务器，只需三步：
 
-1. **在 `~/.cloudflared/config.yml` 的 `ingress:` 中新增一行子域名映射**：
+1. **在 `~/.cloudflared/config.yml` 的 `ingress:` 中新增子域名映射**：
    ```yaml
    ingress:
-     - hostname: telos-home.bookmark-sync.top
+     - hostname: telos-home.example.com
        service: http://localhost:8787
-     - hostname: mcp-4ba5d58f275bf5aa0533.bookmark-sync.top
-       service: http://localhost:3006
      - service: http_status:404
    ```
 2. **注册 DNS 路由并重载 `cloudflared`**：
    ```bash
-   cloudflared tunnel route dns 8e1c9d7d-1e55-4ea1-ab3c-26204cc4fd64 telos-home.bookmark-sync.top
+   cloudflared tunnel route dns <你的-tunnel-uuid> telos-home.example.com
    ```
 3. **在 Telos 设置中开启访问口令（`accessToken`）**：
-   - 电脑端生成一次性配对码后，访问 `https://telos-home.bookmark-sync.top/pair?code=<配对码>` 即可自动在 iPhone 写入 30 天有效的 `HttpOnly; Secure; SameSite=Lax` 会话 Cookie；
+   - 电脑端生成一次性配对码后，访问 `https://telos-home.example.com/pair?code=<配对码>` 即可自动在 iPhone 写入 30 天有效的 `HttpOnly; Secure; SameSite=Lax` 会话 Cookie；
    - 添加到 iPhone 主屏幕后，无论你在家里 Wi-Fi 还是外面 5G 蜂窝网络，点开图标都是同一个全屏原生感 Telos！
 
 ---
@@ -125,7 +123,7 @@
    - 不再把 `tokenDigest(accessToken)` 直接作为所有设备共用的 Cookie；
    - 手机每次通过 `/pair?code=...` 或 `/api/auth/login` 登录成功时，Daemon 生成一条独立的 `{ sessionId, deviceId, createdAt, lastIp, ua, revokedAt }` 存入 `~/.telos/paired-devices.json`，并将 HMAC 签名后的 `sessionId.secret` 写入 `telos_session` Cookie。
    - **收益**：
-     - 手机从家里 Wi-Fi 走到户外 5G 连续换 10 次 IP，Daemon 依然精准识别它是同一台 `ZhenYu的iPhone`，只更新 `lastIp` 而不分裂新设备；
+     - 手机从家里 Wi-Fi 走到户外 5G 连续换 10 次 IP，Daemon 依然精准识别它是同一台 `My iPhone`，只更新 `lastIp` 而不分裂新设备；
      - 在电脑端点「移除设备」时直接标记该 `sessionId` 失效，**即时跨网强制下线，换 IP 也无法绕过**。
 2. **二维码多端点自适应（`network.ts` 扩展 `remoteEndpoints`）**：
    - `createPairCode()` 同时返回：
@@ -158,7 +156,7 @@
 
 ## 四、推荐分步落地路线图
 
-1. **Step 0（立即可用 · 0 代码侵入）**：按上文「阶段 1」在你家里 Mac 的 `~/.cloudflared/config.yml` 加 2 行 `telos-home.bookmark-sync.top` 映射，今晚/明早即可零成本实现 iPhone 在 5G 网络下丝滑连接家里 Mac。
+1. **Step 0（立即可用 · 0 代码侵入）**：按上文「阶段 1」在 `~/.cloudflared/config.yml` 添加 `telos-home.example.com` 映射，今晚/明早即可零成本实现 iPhone 在 5G 网络下丝滑连接家里 Mac。
 2. **Step 1（Daemon 基础跨网适配 · 约半天工作量）**：
    - 在 `settings.ts` / 设置「移动端」页增加 **「公网 / 隧道访问地址（Public URL）」** 配置项，打通 `createPairCode()` 生成外网 HTTPS 配对二维码；
    - 将 `auth.ts` + `clients.ts` 升级为 **按设备签发独立 `SessionGrant`**，彻底解决手机 5G 切换基站换 IP 导致设备列表分裂与踢出失效的问题。

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { VaultBackend } from '../shared/protocol'
 import { config } from './config'
@@ -50,10 +50,11 @@ function tryLoadWindowsDpapi(home: string): Buffer | null {
       'powershell',
       [
         '-NoProfile',
+        '-NonInteractive',
         '-Command',
-        `Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String('${raw}'), $null, 'CurrentUser'))`,
+        "Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($in), $null, 'CurrentUser'))",
       ],
-      { encoding: 'utf8', timeout: 4000, windowsHide: true },
+      { input: raw, encoding: 'utf8', timeout: 4000, windowsHide: true },
     )
     if (dec.status === 0 && dec.stdout.trim()) {
       const buf = Buffer.from(dec.stdout.trim(), 'base64')
@@ -66,14 +67,17 @@ function tryLoadWindowsDpapi(home: string): Buffer | null {
     'powershell',
     [
       '-NoProfile',
+      '-NonInteractive',
       '-Command',
-      `Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String('${b64}'), $null, 'CurrentUser'))`,
+      "Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String($in), $null, 'CurrentUser'))",
     ],
-    { encoding: 'utf8', timeout: 4000, windowsHide: true },
+    { input: b64, encoding: 'utf8', timeout: 4000, windowsHide: true },
   )
   if (enc.status === 0 && enc.stdout.trim()) {
     mkdirSync(dirname(dpapiFile), { recursive: true })
-    writeFileSync(dpapiFile, enc.stdout.trim(), 'utf8')
+    const tmp = `${dpapiFile}.${process.pid}.tmp`
+    writeFileSync(tmp, enc.stdout.trim(), 'utf8')
+    renameSync(tmp, dpapiFile)
     return fresh
   }
   return null
@@ -92,7 +96,9 @@ function loadOrCreateFileKey(home: string): Buffer {
   }
   const fresh = randomBytes(32)
   mkdirSync(dirname(keyFile), { recursive: true })
-  writeFileSync(keyFile, fresh.toString('base64'), { encoding: 'utf8', mode: 0o600 })
+  const tmp = `${keyFile}.${process.pid}.tmp`
+  writeFileSync(tmp, fresh.toString('base64'), { encoding: 'utf8', mode: 0o600 })
+  renameSync(tmp, keyFile)
   try {
     chmodSync(keyFile, 0o600)
   } catch {
@@ -152,7 +158,6 @@ export function sealSecret(plaintext: string, home = config.home): string {
 export function unsealSecret(stored: string, home = config.home): string {
   const clean = stored.trim()
   if (!clean) return ''
-  // 兼容旧版明文 settings.json：原样返回，下次保存自动迁移为密文
   if (!isSealedSecret(clean)) return clean
   const body = clean.slice(SEAL_PREFIX.length)
   const [ivB64, tagB64, dataB64] = body.split(':')
@@ -163,7 +168,10 @@ export function unsealSecret(stored: string, home = config.home): string {
     decipher.setAuthTag(Buffer.from(tagB64, 'base64'))
     const decrypted = Buffer.concat([decipher.update(Buffer.from(dataB64, 'base64')), decipher.final()])
     return decrypted.toString('utf8')
-  } catch {
+  } catch (err) {
+    if (!process.env.NODE_TEST_CONTEXT) {
+      console.warn('[Telos Vault] 凭证解密失败（可能更换了主密钥或机器），已跳过该密文项：', (err as Error).message)
+    }
     return ''
   }
 }

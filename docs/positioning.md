@@ -1,5 +1,7 @@
 # Telos 定位与设计思路
 
+> **历史归档说明**：本文档记录了早期原型阶段的设计演进（当时仍包含 `opencode` / 双模型过渡方案）；最新单主脑统一资源池架构请以根目录 `README.md` 与 `src/shared/protocol.ts` 为准。
+
 > 版本 v0.1 · 2026-12-04
 > 这份文档回答「Telos 是什么、为什么长成这样」；具体实现取舍见 `docs/design.md`，记忆与进化见 `docs/evolution.md`。
 

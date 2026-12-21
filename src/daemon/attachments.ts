@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, extname, join, relative, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Attachment } from '../shared/protocol'
 import { config, dataFile } from './config'
 
@@ -8,7 +8,8 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_TEXT_PREVIEW_BYTES = 24 * 1024
 
-const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+export const SAFE_INLINE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const IMAGE_MIMES = SAFE_INLINE_MIMES
 const TEXT_EXTENSIONS = new Set([
   '.txt', '.md', '.markdown', '.json', '.csv', '.tsv', '.yaml', '.yml', '.toml', '.xml', '.html', '.css',
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.sh', '.sql', '.log', '.env', '.ini', '.go', '.rs', '.java', '.swift',
@@ -27,7 +28,10 @@ function loadIndex(): Record<string, Attachment> {
 }
 
 function saveIndex(index: Record<string, Attachment>): void {
-  writeFileSync(INDEX_FILE(), JSON.stringify(index, null, 2), 'utf8')
+  const target = INDEX_FILE()
+  const tmp = `${target}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(index, null, 2), { encoding: 'utf8', mode: 0o600 })
+  renameSync(tmp, target)
 }
 
 function sanitizeFilename(raw: string): string {
@@ -37,9 +41,10 @@ function sanitizeFilename(raw: string): string {
 }
 
 export function inferMimeType(name: string, provided?: string): string {
-  const clean = (provided ?? '').split(';')[0]?.trim().toLowerCase()
-  if (clean && clean !== 'application/octet-stream') return clean
   const ext = extname(name).toLowerCase()
+  if (ext === '.svg' || ext === '.svgz') return 'image/svg+xml'
+  if (ext === '.html' || ext === '.htm') return 'text/html'
+  const clean = (provided ?? '').split(';')[0]?.trim().toLowerCase()
   if (ext === '.png') return 'image/png'
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
   if (ext === '.webp') return 'image/webp'
@@ -49,6 +54,7 @@ export function inferMimeType(name: string, provided?: string): string {
   if (ext === '.csv') return 'text/csv'
   if (ext === '.md' || ext === '.markdown') return 'text/markdown'
   if (ext === '.txt' || ext === '.log') return 'text/plain'
+  if (clean && SAFE_INLINE_MIMES.has(clean)) return clean
   return clean || 'application/octet-stream'
 }
 
@@ -75,7 +81,7 @@ export function saveUploadedAttachment(input: {
   mkdirSync(uploadDir, { recursive: true })
   const filename = `${Date.now()}-${id}-${safeName}`
   const absPath = join(uploadDir, filename)
-  writeFileSync(absPath, buffer)
+  writeFileSync(absPath, buffer, { mode: 0o600 })
 
   const workspacePath = relative(config.workspace, absPath).replace(/\\/g, '/')
   const attachment: Attachment = {
@@ -110,11 +116,22 @@ export function resolveAttachmentsByIds(ids: string[] | undefined): Attachment[]
 }
 
 export function readAttachmentBuffer(attachment: Attachment): Buffer | null {
-  const abs = resolve(config.workspace, attachment.workspacePath)
   const wsRoot = resolve(config.workspace)
-  if (!abs.startsWith(wsRoot)) return null
+  const abs = resolve(wsRoot, attachment.workspacePath)
+  const rel = relative(wsRoot, abs)
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null
   if (!existsSync(abs)) return null
-  return readFileSync(abs)
+  try {
+    const realRoot = realpathSync(wsRoot)
+    const realTarget = realpathSync(abs)
+    const realRel = relative(realRoot, realTarget)
+    if (!realRel || realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+      return null
+    }
+    return readFileSync(realTarget)
+  } catch {
+    return null
+  }
 }
 
 export interface HydratedAttachment {

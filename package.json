@@ -4,7 +4,16 @@
   "private": true,
   "main": "dist/desktop/main.cjs",
   "type": "module",
-  "description": "Telos - a self-hosted personal AI assistant with unified resource scheduling.",
+  "description": "Telos - an open-source, self-hosted personal AI agent with unified resource scheduling.",
+  "license": "Apache-2.0",
+  "homepage": "https://catnuko.github.io/Telos/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/catnuko/Telos.git"
+  },
+  "bugs": {
+    "url": "https://github.com/catnuko/Telos/issues"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -27,11 +36,11 @@
     "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
-    "@fastify/static": "^8.0.4",
-    "@fastify/websocket": "^11.0.2",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
     "dompurify": "^3.2.4",
     "dotenv": "^16.4.7",
-    "fastify": "^5.2.1",
+    "fastify": "^5.12.10",
     "jsqr": "^1.4.0",
     "marked": "^15.0.6",
     "react": "^19.0.0",

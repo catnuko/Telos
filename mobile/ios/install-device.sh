@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
+if [[ -f "$ROOT/.env.local" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/.env.local"
+  set +a
+fi
+
 UDID="${1:-}"
 if [[ -z "$UDID" ]]; then
   UDID="$(xcrun devicectl list devices 2>/dev/null | awk '/physical/ && (/connected/ || /available/) {for(i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{20,}$/) {print $i; exit}}')"
@@ -13,6 +20,14 @@ if [[ -z "$UDID" ]]; then
   exit 1
 fi
 
+TEAM_ID="${DEVELOPMENT_TEAM:-}"
+if [[ -z "$TEAM_ID" ]]; then
+  printf '请先配置 Apple 开发者签名团队 ID（例如创建 mobile/ios/.env.local 写入 DEVELOPMENT_TEAM=你的TeamID）。\n' >&2
+  exit 1
+fi
+
+BUNDLE_ID="${PRODUCT_BUNDLE_IDENTIFIER:-ai.telos.mobile}"
+
 LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
 PORT="${TELOS_PORT:-8787}"
 if [[ -n "$LAN_IP" ]]; then
@@ -21,9 +36,6 @@ else
   HOST_LOCAL="$(scutil --get LocalHostName 2>/dev/null || echo localhost)"
   DEFAULT_URL="http://${HOST_LOCAL}.local:${PORT}"
 fi
-
-TEAM_ID="${DEVELOPMENT_TEAM:-K4V24CXWR4}"
-BUNDLE_ID="${PRODUCT_BUNDLE_IDENTIFIER:-top.bookmarksync.telos.mobile}"
 
 printf '目标设备 UDID: %s\n默认局域网地址: %s\n签名团队: %s (%s)\n' "$UDID" "$DEFAULT_URL" "$TEAM_ID" "$BUNDLE_ID"
 

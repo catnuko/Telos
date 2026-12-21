@@ -5,6 +5,13 @@ import { createServer } from './server'
 import { loadSettings } from './settings'
 import { relayTunnel } from './tunnel'
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[Telos Daemon] 未处理的 Promise 异常：', reason)
+})
+process.on('uncaughtException', (err) => {
+  console.error('[Telos Daemon] 未捕获的运行时异常：', err)
+})
+
 ensureEnvFile()
 loadSettings()
 
@@ -13,6 +20,7 @@ engine.init()
 engine.startScheduler()
 
 let currentApp: FastifyInstance | null = null
+let activeHost = config.host
 let rebinding = false
 
 async function startListener(host: string): Promise<FastifyInstance> {
@@ -23,20 +31,27 @@ async function startListener(host: string): Promise<FastifyInstance> {
   })
   await nextApp.listen({ port: config.port, host })
   currentApp = nextApp
+  activeHost = host
   return nextApp
 }
 
 async function rebindHost(targetHost: string): Promise<void> {
-  if (rebinding) return
+  if (rebinding || targetHost === activeHost) return
   rebinding = true
+  const prevHost = activeHost
   try {
     const prev = currentApp
     currentApp = null
     if (prev) await prev.close()
-    await startListener(targetHost)
-    console.log(`  ◈  监听地址已切换至 ${targetHost}:${config.port}`)
+    try {
+      await startListener(targetHost)
+      console.log(`  ◈  监听地址已切换至 ${targetHost}:${config.port}`)
+    } catch (bindErr) {
+      console.error(`切换监听地址 ${targetHost} 失败，正在回退至 ${prevHost}：`, bindErr)
+      await startListener(prevHost)
+    }
   } catch (err) {
-    console.error('切换监听地址失败：', err)
+    console.error('切换监听地址异常：', err)
   } finally {
     rebinding = false
   }

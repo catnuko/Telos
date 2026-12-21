@@ -5,7 +5,7 @@ import Security
 // MARK: - Keychain Session Grant Storage
 
 enum TelosKeychain {
-    private static let service = "top.bookmarksync.telos.mobile"
+    private static let service = Bundle.main.bundleIdentifier ?? "ai.telos.mobile"
     private static let account = "telos_session_grant"
 
     static func saveSessionGrant(_ value: String) {
@@ -92,7 +92,7 @@ enum TelosURLPolicy {
            !preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return preset
         }
-        return "http://QZY-MacBook-Pro.local:8787"
+        return "http://localhost:8787"
     }()
     #endif
 

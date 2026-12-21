@@ -145,7 +145,7 @@ test('pair-code and pair-exchange issue cross-route SessionGrant and ordered LAN
   config.workspace = dir
   config.accessToken = 'pair-secret-2026'
   config.lanEnabled = true
-  config.publicUrl = 'https://telos-home.bookmark-sync.top'
+  config.publicUrl = 'https://telos-home.example.com'
 
   const store = new EventStore(join(dir, 'events.jsonl'), join(dir, 'snapshot.json'))
   const engine = new Engine(store)
@@ -175,13 +175,13 @@ test('pair-code and pair-exchange issue cross-route SessionGrant and ordered LAN
 
     // Also verify >213-byte multi-route URLs (QR Versions 11..20) encode & decode cleanly
     const longPairUrl =
-      'https://telos-home.bookmark-sync.top/pair?code=0123456789abcdef01234567&n=ndcg5mlqm3la&r=' +
+      'https://telos-home.example.com/pair?code=0123456789abcdef01234567&n=ndcg5mlqm3la&r=' +
       Buffer.from(
         JSON.stringify([
           'http://192.168.1.12:8787',
           'http://100.88.42.19:8787',
           'https://ndcg5mlqm3la.relay.telos-cloud.example.com',
-          'https://backup-tunnel-long-domain.bookmark-sync.top',
+          'https://backup-tunnel-long-domain.example.com',
         ]),
         'utf8',
       ).toString('base64url')
@@ -273,7 +273,7 @@ test('direct local loopback desktop requests auto-bypass accessToken while Cloud
       method: 'GET',
       url: '/api/sessions',
       headers: {
-        host: 'telos-home.bookmark-sync.top',
+        host: 'telos-home.example.com',
         'cf-connecting-ip': '203.0.113.8',
       },
     })

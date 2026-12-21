@@ -221,7 +221,7 @@ test('Telos Relay server and Daemon tunnel multiplex HTTP pairing, REST APIs, an
     assert.equal(pairBody.endpoints[0]?.url, `https://${st.nodeId}.relay.telos.test`)
 
     // 1b. 同时配置公网隧道与远程中继时，互为备份且优先走公网隧道 (public priority 30 < relay priority 40)
-    config.publicUrl = 'https://telos-home.bookmark-sync.top'
+    config.publicUrl = 'https://telos-home.example.com'
     const dualRes = await daemonApp.inject({
       method: 'GET',
       url: '/api/network/routes',
