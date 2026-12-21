@@ -27,6 +27,7 @@ import type {
 import {
   buildClearSessionCookie,
   buildSessionCookie,
+  isDirectLocalOwnerRequest,
   isRequestAuthorized,
   isSecureRequest,
   issueDeviceSessionCookie,
@@ -55,7 +56,7 @@ import {
 import { APP_ROOT, config } from './config'
 import type { Engine } from './engine'
 import { discoverMcpModels, probeExternalServer } from './mcp-client'
-import { consumePairCode, createPairCode } from './network'
+import { consumePairCode, createPairCode, discoverConnectionRoutes } from './network'
 import { discoverGatewayModels, testModelEndpoint } from './provider'
 import {
   getExternalServerById,
@@ -69,7 +70,7 @@ import {
   type SettingsPatch,
 } from './settings'
 import { toWireState } from './store'
-import { relayTunnel } from './tunnel'
+import { getOrCreateRelayIdentity, relayTunnel } from './tunnel'
 
 export interface ServerHooks {
   onRebindHost?: (nextHost: string) => void
@@ -82,11 +83,18 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   const startedAt = Date.now()
   const ready = (): boolean => hasReadyModel()
 
-  const PUBLIC_API_PATHS = new Set(['/api/health', '/api/auth/status', '/api/auth/login', '/api/auth/logout'])
+  const PUBLIC_API_PATHS = new Set([
+    '/api/health',
+    '/api/auth/status',
+    '/api/auth/login',
+    '/api/auth/logout',
+    '/api/auth/pair-exchange',
+  ])
   app.addHook('onRequest', async (request, reply) => {
     const urlPath = (request.raw.url ?? '/').split('?')[0] ?? '/'
     const isApiOrWs = urlPath.startsWith('/api') || urlPath === '/ws'
-    if (isApiOrWs && !PUBLIC_API_PATHS.has(urlPath) && isClientRevoked(request)) {
+    const isLocalOwner = isDirectLocalOwnerRequest(request)
+    if (!isLocalOwner && isApiOrWs && !PUBLIC_API_PATHS.has(urlPath) && isClientRevoked(request)) {
       reply.header('Set-Cookie', buildClearSessionCookie())
       return reply.code(401).send({ error: '该设备会话已被主控端断开，请重新配对或验证口令', code: 'device_revoked' })
     }
@@ -117,6 +125,7 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
 
   app.get('/api/health', async (): Promise<HealthBody> => ({
     ok: true,
+    nodeId: getOrCreateRelayIdentity().nodeId,
     version: config.version,
     uptimeMs: Date.now() - startedAt,
     provider: engine.providerName,
@@ -132,6 +141,9 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   }))
 
   app.get('/api/auth/status', async (request): Promise<AuthStatusBody> => {
+    if (isDirectLocalOwnerRequest(request)) {
+      return { required: false, authenticated: true }
+    }
     const required = config.accessToken.trim().length > 0
     const revoked = isClientRevoked(request)
     return {
@@ -167,8 +179,41 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     return { ok: true }
   })
 
-  /** 生成 5 分钟内单次有效的手机扫码配对码（避免把长期口令明文放进二维码） */
+  /** 生成 5 分钟内单次有效的手机扫码配对码（内嵌多通道自动优选路由表） */
   app.post('/api/auth/pair-code', async () => createPairCode(config.port))
+
+  /** 返回当前主机的有序连接路由表（LAN -> Tailscale -> Public -> Relay），供已配对手机动态同步最新通道 */
+  app.get('/api/network/routes', async () => ({
+    nodeId: getOrCreateRelayIdentity().nodeId,
+    routes: discoverConnectionRoutes(config.port),
+  }))
+
+  /** 原生客户端扫码一次性配对交换：直接签发跨通道通用 SessionGrant 与完整有序路由表，零外部浏览器跳转 */
+  app.post('/api/auth/pair-exchange', async (request, reply) => {
+    const body = (request.body ?? {}) as { code?: string }
+    const code = String(body.code ?? '').trim()
+    if (!code || !consumePairCode(code)) {
+      return reply.code(400).send({ error: '配对二维码已过期或已被使用' })
+    }
+    const token = config.accessToken.trim()
+    const { cookieHeader, cookieValue } = issueDeviceSessionCookie({
+      token,
+      secure: isSecureRequest(request),
+      ip: String(request.headers['x-forwarded-for'] ?? request.ip ?? ''),
+      ua: String(request.headers['user-agent'] ?? ''),
+    })
+    request.headers.cookie = cookieHeader.split(';')[0]
+    clearClientRevocation(request)
+    reply.header('Set-Cookie', cookieHeader)
+    touchClient(request)
+    return {
+      ok: true,
+      nodeId: getOrCreateRelayIdentity().nodeId,
+      sessionCookieName: 'telos_session',
+      sessionCookieValue: cookieValue,
+      routes: discoverConnectionRoutes(config.port),
+    }
+  })
 
   /** 手机扫码入口：消费一次性配对码 -> 签发 30 天设备绑定 HttpOnly 会话 Cookie -> 重定向到主页 */
   app.get('/pair', async (request, reply) => {

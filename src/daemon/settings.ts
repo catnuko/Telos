@@ -17,7 +17,7 @@ import type {
   SettingsState,
 } from '../shared/protocol'
 import { detectBrowser } from './browser'
-import { asBudgetPreset, config, dataFile, LOOPBACK_HOST } from './config'
+import { asBudgetPreset, config, dataFile, DEFAULT_RELAY_SERVER_URL, LOOPBACK_HOST } from './config'
 import { discoverLanEndpoints } from './network'
 import { normalizeRelayWsUrl, relayTunnel } from './tunnel'
 import { sealSecret, unsealSecret, vaultBackendInfo } from './vault'
@@ -292,7 +292,8 @@ export function loadSettings(): void {
       config.relayEnabled = saved.relayEnabled
     }
     if (typeof saved.relayServerUrl === 'string' && !process.env.TELOS_RELAY_URL?.trim()) {
-      config.relayServerUrl = saved.relayServerUrl.trim().replace(/\/+$/, '')
+      const cleanSavedRelay = saved.relayServerUrl.trim().replace(/\/+$/, '')
+      config.relayServerUrl = cleanSavedRelay || DEFAULT_RELAY_SERVER_URL
     }
     if (typeof saved.relayAuthToken === 'string' && !process.env.TELOS_RELAY_AUTH_TOKEN?.trim()) {
       config.relayAuthToken = unsealSecret(saved.relayAuthToken).trim()
@@ -348,8 +349,8 @@ function apply(patch: SettingsPatch): void {
     config.publicUrl = validatePublicOriginUrl(patch.publicUrl)
   }
   if (patch.relayServerUrl !== undefined) {
-    const cleanRelay = patch.relayServerUrl.trim().replace(/\/+$/, '')
-    if (cleanRelay) normalizeRelayWsUrl(cleanRelay)
+    const cleanRelay = patch.relayServerUrl.trim().replace(/\/+$/, '') || DEFAULT_RELAY_SERVER_URL
+    normalizeRelayWsUrl(cleanRelay)
     config.relayServerUrl = cleanRelay
   }
   if (patch.relayAuthToken !== undefined) {

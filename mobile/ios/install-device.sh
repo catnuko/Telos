@@ -6,7 +6,7 @@ cd "$ROOT"
 
 UDID="${1:-}"
 if [[ -z "$UDID" ]]; then
-  UDID="$(xcrun devicectl list devices 2>/dev/null | awk '/physical/ && /connected/ {for(i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{20,}$/) {print $i; exit}}')"
+  UDID="$(xcrun devicectl list devices 2>/dev/null | awk '/physical/ && (/connected/ || /available/) {for(i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{20,}$/) {print $i; exit}}')"
 fi
 if [[ -z "$UDID" ]]; then
   printf '未检测到已连接的真机 iPhone，请检查数据线/局域网连接并解锁手机。\n' >&2

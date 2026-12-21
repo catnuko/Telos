@@ -2,185 +2,303 @@ import { useMemo, useState } from 'react'
 import type { CostTier, Resource, ResourceKind } from '../../shared/protocol'
 import { api } from '../api'
 import { resourceList, useStore } from '../store'
-import { IconLock, IconResource } from './Icons'
+import {
+  IconAlert,
+  IconBook,
+  IconCheckCircle,
+  IconChevron,
+  IconCpu,
+  IconInfo,
+  IconLock,
+  IconPlug,
+  IconPlus,
+  IconResource,
+  IconSmartphone,
+  IconSpark,
+  IconX,
+} from './Icons'
 
-const KIND_LABEL: Record<ResourceKind, string> = {
-  model: '思考脑力（由系统自动路由）',
-  device: '物理设备（本机与远程电脑/服务器）',
-  mcp: '外部 MCP 服务',
-  tool: '内置核心能力',
-  skill: '已沉淀流程（SOP）',
-  agent: '自定义节点',
+export type CapGroupKey = 'model' | 'agent' | 'tool' | 'external' | 'skill'
+
+export const CAP_GROUP_META: Record<CapGroupKey, { label: string; icon: typeof IconSpark }> = {
+  model: { label: '模型', icon: IconSpark },
+  agent: { label: '执行者', icon: IconCpu },
+  tool: { label: '内置工具', icon: IconResource },
+  external: { label: '外部连接', icon: IconPlug },
+  skill: { label: '已学会的流程', icon: IconBook },
 }
 
 const COST_LABEL: Record<CostTier, string> = {
   free: '免费',
-  low: '省钱',
-  medium: '均衡',
-  high: '高算力',
+  low: '省钱档',
+  medium: '均衡档',
+  high: '强力档',
 }
 
-export function ResourcePanel() {
+const CAP_GROUPS: CapGroupKey[] = ['model', 'agent', 'tool', 'external', 'skill']
+
+function matchGroup(kind: ResourceKind, group: CapGroupKey): boolean {
+  if (group === 'external') return kind === 'mcp' || kind === 'device'
+  return kind === group
+}
+
+function groupStatusText(items: Resource[], group: CapGroupKey): string {
+  if (items.length === 0) return group === 'model' ? '点击连接大脑' : '还没有添加'
+  const off = items.filter((r) => !r.online).length
+  return off > 0 ? `${off} 项离线` : '全部可用'
+}
+
+export function ResourcePanel({
+  subGroup,
+  onSelectGroup,
+}: {
+  subGroup?: CapGroupKey | null
+  onSelectGroup?: (g: CapGroupKey) => void
+}) {
   const resources = useStore((s) => s.resources)
   const openSettings = useStore((s) => s.openSettings)
+  const notify = useStore((s) => s.notify)
+
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [skillInfoOpen, setSkillInfoOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
 
   const all = useMemo(() => resourceList(resources), [resources])
-  const online = all.filter((r) => r.online).length
+  const selected = selectedId ? resources[selectedId] ?? null : null
 
-  const groups = useMemo(() => {
-    const map = new Map<ResourceKind, Resource[]>()
-    for (const r of all) {
-      const list = map.get(r.kind) ?? []
-      list.push(r)
-      map.set(r.kind, list)
+  async function toggleApproval(res: Resource) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await api(`/api/resources/${res.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ needsApproval: !res.needsApproval }),
+      })
+      notify('info', !res.needsApproval ? '已开启调用前确认' : '已设为自动放行')
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : '更新失败')
+    } finally {
+      setBusy(false)
     }
-    return [...map.entries()]
-  }, [all])
+  }
+
+  // 一级入口行（严格对齐 Open Design renderCaps：一级只有名称、数量和状态，点进去才看条目）
+  if (!subGroup) {
+    return (
+      <div className="panel-body">
+        <div className="od-group list-top">
+          {CAP_GROUPS.map((g) => {
+            const meta = CAP_GROUP_META[g]
+            const Icon = meta.icon
+            const items = all.filter((r) => matchGroup(r.kind, g))
+            const val =
+              g === 'model'
+                ? items.length === 1
+                  ? items[0]!.name
+                  : items.length > 1
+                    ? `${items.length} 个`
+                    : '未连接'
+                : `${items.length} 个`
+            return (
+              <button
+                key={g}
+                type="button"
+                className="od-row row-button entry-row"
+                onClick={() => onSelectGroup?.(g)}
+              >
+                <span className="row-lead">
+                  <Icon size={20} />
+                </span>
+                <span className="row-main">
+                  <span className="row-title">{meta.label}</span>
+                  <span className="row-sub od-truncate">{groupStatusText(items, g)}</span>
+                </span>
+                <span className="row-trail">
+                  <span className="row-value">{val}</span>
+                  <IconChevron size={16} />
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  // 二级列表页（严格对齐 Open Design renderSubCaps）
+  const items = all.filter((r) => matchGroup(r.kind, subGroup))
+  const meta = CAP_GROUP_META[subGroup]
+  const Icon = meta.icon
+  const onlineModels = items.filter((r) => r.online)
 
   return (
     <div className="panel-body">
-      <div className="panel-toolbar">
-        <span className="toolbar-note">
-          <strong>{online}</strong> / {all.length} 项能力与设备在线
-        </span>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button className="mini" onClick={() => openSettings('external')}>
-            接入远程设备 / MCP
-          </button>
-          <button className="mini" onClick={() => openSettings('models')}>
-            模型池
-          </button>
-        </div>
-      </div>
-
-      <div className="persona-intro-banner">
-        <p>
-          <strong>本机能力由主助手直连秒调，算力档位由系统自动路由</strong>；接入公司电脑、云服务器等远程设备后，助手可随时跨设备为你执行任务。
-        </p>
-      </div>
-
-      <div className="card-list">
-        {all.length === 0 && (
-          <div className="panel-empty">
-            <IconResource size={18} />
-            <p>还没有可用能力。前往设置添加模型或远程设备即可开始使用。</p>
+      {subGroup === 'model' && (
+        <div className={`detail-hero list-top${onlineModels.length > 0 ? '' : ' is-needs'}`}>
+          <div className="detail-status">
+            {onlineModels.length > 0 ? <IconCheckCircle size={20} /> : <IconAlert size={20} />}
+            <span>{onlineModels.length > 0 ? `已连接 ${onlineModels.length} 个模型` : '等待接入大脑'}</span>
           </div>
-        )}
-        {groups.map(([kind, list]) => (
-          <div key={kind} className="resource-group">
-            <div className="group-label">
-              {KIND_LABEL[kind]}
-              <span>{list.length}</span>
-            </div>
-            {list.map((r) => (
-              <ResourceCard key={r.id} resource={r} />
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function ResourceCard({ resource }: { resource: Resource }) {
-  const [busy, setBusy] = useState(false)
-  const [confirming, setConfirming] = useState(false)
-  const notify = useStore((s) => s.notify)
-  const openSettings = useStore((s) => s.openSettings)
-
-  const isCoreBuiltin =
-    resource.id === 'res-device-local' || resource.id === 'res-browser' || resource.id === 'res-scheduler'
-  const isManagedExternal = Boolean(resource.meta?.managedExternal)
-
-  async function toggle() {
-    setBusy(true)
-    try {
-      await api(`/api/resources/${resource.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ online: !resource.online }),
-      })
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : '更新状态失败')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function remove() {
-    if (!confirming) {
-      setConfirming(true)
-      return
-    }
-    setBusy(true)
-    try {
-      await api(`/api/resources/${resource.id}`, { method: 'DELETE' })
-      setConfirming(false)
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : '删除失败')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className={`res-card${resource.online ? '' : ' is-offline'}`}>
-      <div className="res-head">
-        <span className={`dot ${resource.online ? 'dot-on' : 'dot-off'}`} />
-        <span className="res-name">{resource.name}</span>
-        {resource.costTier && <span className="profile-tag">{COST_LABEL[resource.costTier]}</span>}
-        {resource.needsApproval && (
-          <span className="lock" title="涉及改动前会先征求你的同意">
-            <IconLock size={11} />
-          </span>
-        )}
-      </div>
-      <p className="res-desc">{resource.description}</p>
-      {resource.tags.length > 0 && (
-        <div className="tags">
-          {resource.tags.map((t) => (
-            <span key={t} className="tag">
-              {t}
-            </span>
-          ))}
+          <p className="detail-meta">
+            支持 OpenAI 兼容接口、Anthropic 兼容接口和本地 Ollama。密钥保存在你自己的电脑上，只用来连接模型服务。
+          </p>
         </div>
       )}
-      <div className="res-foot">
-        {resource.kind === 'model' ? (
-          <button className="link-btn" onClick={() => openSettings('models')}>
-            管理模型
-          </button>
-        ) : isManagedExternal ? (
-          <button className="link-btn" onClick={() => openSettings('external')}>
-            配置连接与探测
-          </button>
-        ) : isCoreBuiltin ? (
-          <span className="card-meta">主助手内置直连</span>
-        ) : (
-          <>
-            <button className="link-btn" onClick={() => void toggle()} disabled={busy}>
-              {resource.online ? '暂停使用' : '重新启用'}
-            </button>
+
+      {subGroup === 'skill' && (
+        <p className="lead-text list-top">同类任务成功两次后，Telos 会把流程固化成技能，派发时注入执行者上下文。</p>
+      )}
+
+      <h3 className="section-label">
+        <span>{subGroup === 'external' ? '连接与设备' : meta.label}</span>
+        <span className="section-count">{items.length}</span>
+      </h3>
+
+      <div className="od-group">
+        {items.map((r) => {
+          const ItemIcon = r.kind === 'device' ? IconSmartphone : Icon
+          return (
             <button
-              className={`link-btn danger${confirming ? ' is-confirming' : ''}`}
-              onClick={() => void remove()}
-              onBlur={() => setConfirming(false)}
-              disabled={busy}
-              title={confirming ? '再点一次确认删除' : '删除'}
+              key={r.id}
+              type="button"
+              className={`od-row row-button${r.online ? '' : ' row-off'}`}
+              onClick={() => setSelectedId(r.id)}
             >
-              {confirming ? '确认删除' : '删除'}
+              <span className="row-lead">
+                <ItemIcon size={20} />
+              </span>
+              <span className="row-main">
+                <span className="row-title od-truncate">{r.name}</span>
+                <span className="row-sub od-truncate">{r.description}</span>
+              </span>
+              <span className="row-trail">
+                {r.needsApproval && <IconLock size={15} />}
+                <span className={`dot ${r.online ? 'dot-ok' : 'dot-off'}`} />
+                <IconChevron size={16} />
+              </span>
             </button>
-            {confirming && (
-              <button
-                className="link-btn"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setConfirming(false)}
-              >
-                取消
-              </button>
-            )}
-          </>
+          )
+        })}
+
+        {subGroup === 'model' && (
+          <button type="button" className="od-row row-button" onClick={() => openSettings('models', 'openai')}>
+            <span className="row-lead is-accent">
+              <IconPlus size={20} />
+            </span>
+            <span className="row-main">
+              <span className="row-title">添加模型</span>
+              <span className="row-sub od-truncate">OpenAI 兼容 · Anthropic 兼容 · 本地 Ollama</span>
+            </span>
+            <span className="row-trail">
+              <IconChevron size={16} />
+            </span>
+          </button>
+        )}
+
+        {subGroup === 'external' && (
+          <button type="button" className="od-row row-button" onClick={() => openSettings('external')}>
+            <span className="row-lead is-accent">
+              <IconPlus size={20} />
+            </span>
+            <span className="row-main">
+              <span className="row-title">添加连接或设备</span>
+              <span className="row-sub od-truncate">接入 MCP 服务，或把任务派到另一台电脑</span>
+            </span>
+            <span className="row-trail">
+              <IconChevron size={16} />
+            </span>
+          </button>
+        )}
+
+        {subGroup === 'skill' && (
+          <button type="button" className="od-row row-button" onClick={() => setSkillInfoOpen(true)}>
+            <span className="row-lead">
+              <IconInfo size={20} />
+            </span>
+            <span className="row-main">
+              <span className="row-title">技能从哪里来</span>
+              <span className="row-sub od-truncate">不用手动添加，同类任务成功两次后自动固化</span>
+            </span>
+            <span className="row-trail">
+              <IconChevron size={16} />
+            </span>
+          </button>
         )}
       </div>
+
+      {/* 能力详情底弹层 */}
+      {selected && (
+        <div className="od-sheet-mask" onClick={() => setSelectedId(null)}>
+          <section className="od-sheet-card" onClick={(e) => e.stopPropagation()} aria-label="能力详情">
+            <div className="sheet-grip" aria-hidden="true" />
+            <div className="od-sheet-head">
+              <h2 className="od-sheet-title">{selected.name}</h2>
+              <button type="button" className="icon-btn" onClick={() => setSelectedId(null)} aria-label="关闭">
+                <IconX size={20} />
+              </button>
+            </div>
+            <div className="od-sheet-body form-stack">
+              <p className="sheet-text">{selected.description}</p>
+              <div className="od-group kv">
+                <div className="od-row row-static">
+                  <span className="kv-label">类别</span>
+                  <span className="kv-value">{meta.label}</span>
+                </div>
+                <div className="od-row row-static">
+                  <span className="kv-label">状态</span>
+                  <span className="kv-value">{selected.online ? '在线可用' : '离线'}</span>
+                </div>
+                {selected.costTier && (
+                  <div className="od-row row-static">
+                    <span className="kv-label">成本档位</span>
+                    <span className="kv-value">{COST_LABEL[selected.costTier]}</span>
+                  </div>
+                )}
+                <div className="od-row row-static">
+                  <span className="row-main">
+                    <span className="row-title">调用前先问我</span>
+                    <span className="row-sub">开启后每次使用该能力前先等你确认</span>
+                  </span>
+                  <span className="row-trail">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={selected.needsApproval}
+                      aria-label="调用前先问我"
+                      className="od-switch"
+                      disabled={busy}
+                      onClick={() => void toggleApproval(selected)}
+                    >
+                      <span className="switch-track">
+                        <span className="switch-knob" />
+                      </span>
+                    </button>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {skillInfoOpen && (
+        <div className="od-sheet-mask" onClick={() => setSkillInfoOpen(false)}>
+          <section className="od-sheet-card" onClick={(e) => e.stopPropagation()} aria-label="技能说明">
+            <div className="sheet-grip" aria-hidden="true" />
+            <div className="od-sheet-head">
+              <h2 className="od-sheet-title">技能从哪里来</h2>
+              <button type="button" className="icon-btn" onClick={() => setSkillInfoOpen(false)} aria-label="关闭">
+                <IconX size={20} />
+              </button>
+            </div>
+            <div className="od-sheet-body">
+              <p className="sheet-text">
+                技能不用手动添加：同类任务成功两次后，Telos 会自动把有效步骤固化成一份 Markdown 流程文件，后续遇到相似目标会自动调入执行者上下文。
+              </p>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   )
 }

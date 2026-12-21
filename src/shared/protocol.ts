@@ -400,16 +400,39 @@ export interface ExternalServerProbeResult {
 
 export type VaultBackend = 'keychain' | 'dpapi' | 'env' | 'file'
 
+export type ConnectionRouteKind = 'lan' | 'tailscale' | 'relay' | 'public'
+
+export interface ConnectionRoute {
+  kind: ConnectionRouteKind
+  label: string
+  host: string
+  url: string
+  priority: number
+}
+
 export interface LanEndpoint {
   label: string
   host: string
   url: string
+  kind?: ConnectionRouteKind
+  priority?: number
 }
 
 export interface PairCodeResult {
   code: string
   expiresAt: number
-  endpoints: Array<{ label: string; url: string; pairUrl: string }>
+  nodeId: string
+  universalPairUrl: string
+  routes: ConnectionRoute[]
+  endpoints: Array<{ label: string; url: string; kind?: ConnectionRouteKind; pairUrl: string }>
+}
+
+export interface PairExchangeResult {
+  ok: boolean
+  nodeId: string
+  sessionCookieName: string
+  sessionCookieValue: string
+  routes: ConnectionRoute[]
 }
 
 export interface RelayTunnelStatus {
@@ -628,6 +651,7 @@ export interface ApprovalBody {
 
 export interface HealthBody {
   ok: boolean
+  nodeId?: string
   version: string
   uptimeMs: number
   provider: string

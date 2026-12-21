@@ -114,7 +114,7 @@ export function issueDeviceSessionCookie(opts: {
   secure: boolean
   ip?: string
   ua?: string
-}): { cookieHeader: string; grantId: string } {
+}): { cookieHeader: string; cookieValue: string; grantId: string } {
   const cleanToken = opts.token.trim()
   const grantId = randomBytes(8).toString('hex')
   const secret = randomBytes(24).toString('hex')
@@ -136,6 +136,7 @@ export function issueDeviceSessionCookie(opts: {
   const value = `${GRANT_PREFIX}${grantId}.${secret}`
   return {
     grantId,
+    cookieValue: value,
     cookieHeader: formatCookieHeader(value, opts.secure),
   }
 }
@@ -232,7 +233,74 @@ export function buildClearSessionCookie(): string {
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
 }
 
+const PROXY_OR_TUNNEL_HEADERS = [
+  'cf-connecting-ip',
+  'cf-ray',
+  'cf-visitor',
+  'cdn-loop',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-real-ip',
+  'forwarded',
+  'x-telos-via-relay',
+] as const
+
+function isIpv4Loopback(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const nums = parts.map((p) => Number(p))
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  return nums[0] === 127
+}
+
+function isLoopbackAddress(raw: string): boolean {
+  const clean = raw.trim().toLowerCase()
+  if (!clean) return false
+  if (clean === '::1' || clean === '0:0:0:0:0:0:0:1') return true
+  const v4 = clean.startsWith('::ffff:') ? clean.slice(7) : clean
+  return isIpv4Loopback(v4)
+}
+
+function extractHostName(hostHeader: string): string {
+  const trimmed = hostHeader.trim().toLowerCase()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']')
+    return end > 1 ? trimmed.slice(1, end) : ''
+  }
+  const colon = trimmed.indexOf(':')
+  return colon >= 0 ? trimmed.slice(0, colon) : trimmed
+}
+
+/**
+ * 判定请求是否来自本机主控桌面（Electron 桌面端或本机浏览器直连 loopback）：
+ * - 必须源自本机回环网卡（127.x / ::1），Host 也必须为 localhost 或回环地址；
+ * - 绝不能携带任何 Cloudflare Tunnel、反向代理（Caddy/Nginx）或 Telos Relay 转发头。
+ * 满足条件时本机桌面端天然免密直进，访问口令仅拦截局域网其他设备与公网远程流量。
+ */
+export function isDirectLocalOwnerRequest(request: FastifyRequest): boolean {
+  if (process.env.NODE_TEST_CONTEXT && process.env.TELOS_TEST_LOCAL_BYPASS !== '1') {
+    return false
+  }
+  for (const h of PROXY_OR_TUNNEL_HEADERS) {
+    const val = request.headers[h]
+    if (typeof val === 'string' && val.trim().length > 0) return false
+    if (Array.isArray(val) && val.length > 0) return false
+  }
+  const remoteAddr = String(request.raw.socket?.remoteAddress ?? request.ip ?? '')
+  if (!isLoopbackAddress(remoteAddr)) return false
+
+  const hostName = extractHostName(String(request.headers.host ?? ''))
+  if (!hostName) return false
+  if (hostName === 'localhost' || hostName === '::1' || isIpv4Loopback(hostName)) {
+    return true
+  }
+  return false
+}
+
 export function isRequestAuthorized(request: FastifyRequest, expectedToken: string): boolean {
+  if (isDirectLocalOwnerRequest(request)) return true
   const cleanExpected = expectedToken.trim()
   if (!cleanExpected) return true
 

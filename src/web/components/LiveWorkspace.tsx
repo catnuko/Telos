@@ -130,6 +130,7 @@ export function LiveWorkspace() {
         onClick={(e) => e.stopPropagation()}
         aria-label="本机实时浏览器与终端"
       >
+        <div className="sheet-grip mobile-only-grip" aria-hidden="true" />
         <header className="live-ws-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button

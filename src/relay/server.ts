@@ -11,6 +11,8 @@ import {
 export interface RelayServerOptions {
   /** 泛域名后缀，例如 "relay.telos.example" -> 拼出 https://<nodeId>.relay.telos.example */
   baseDomain: string
+  /** 可选附加绑定域名列表（如同时兼容 sslip.io 免配域名与自定义品牌域名） */
+  extraDomains?: string[]
   /** 外部访问协议，生产环境由 Caddy / 反代终结 TLS 默认为 https */
   publicScheme?: 'https' | 'http'
   /** 可选私有部署鉴权口令：非空时仅允许携带匹配的 authToken 的电脑注册隧道 */
@@ -48,6 +50,13 @@ interface ActiveTunnel {
 
 export async function createRelayServer(opts: RelayServerOptions): Promise<FastifyInstance> {
   const baseDomain = opts.baseDomain.trim().toLowerCase().replace(/^\.+|\.+$/g, '')
+  const allowedDomains = Array.from(
+    new Set(
+      [baseDomain, ...(opts.extraDomains ?? [])]
+        .map((d) => d.trim().toLowerCase().replace(/^\.+|\.+$/g, ''))
+        .filter(Boolean),
+    ),
+  )
   const publicScheme = opts.publicScheme ?? 'https'
   const requiredToken = (opts.authToken ?? '').trim()
 
@@ -60,8 +69,11 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
 
   const tunnels = new Map<string, ActiveTunnel>()
 
-  function buildPublicNodeUrl(nodeId: string): string {
-    return `${publicScheme}://${nodeId}.${baseDomain}`
+  function buildPublicNodeUrl(nodeId: string, requestHost?: string): string {
+    const cleanHost = (requestHost ?? '').trim().toLowerCase().split(':')[0] ?? ''
+    const matchedDomain = allowedDomains.find((d) => cleanHost === d || cleanHost.endsWith(`.${d}`))
+    const domain = matchedDomain ?? baseDomain
+    return `${publicScheme}://${nodeId}.${domain}`
   }
 
   function resolveNodeId(request: FastifyRequest): string | null {
@@ -75,9 +87,11 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
       .split(':')[0] ?? ''
 
     if (!hostHeader) return null
-    if (baseDomain && hostHeader.endsWith(`.${baseDomain}`)) {
-      const sub = hostHeader.slice(0, -(baseDomain.length + 1))
-      if (/^[a-z2-7]{12}$/.test(sub)) return sub
+    for (const dom of allowedDomains) {
+      if (dom && hostHeader.endsWith(`.${dom}`)) {
+        const sub = hostHeader.slice(0, -(dom.length + 1))
+        if (/^[a-z2-7]{12}$/.test(sub)) return sub
+      }
     }
     const firstLabel = hostHeader.split('.')[0] ?? ''
     if (/^[a-z2-7]{12}$/.test(firstLabel) && hostHeader.includes('.')) {
@@ -104,8 +118,26 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
     activeTunnels: tunnels.size,
   }))
 
+  // 供 Caddy `on_demand_tls { ask ... }` 调用：仅允许主域名与当前已通过 Ed25519 认证在线的 12 位节点子域名签发证书
+  app.get('/_relay/tls-check', async (request, reply) => {
+    const q = (request.query ?? {}) as { domain?: string }
+    const domain = String(q.domain ?? '').trim().toLowerCase().replace(/\.+$/, '')
+    if (!domain || allowedDomains.length === 0) return reply.code(403).send({ ok: false })
+    if (allowedDomains.includes(domain)) return { ok: true, kind: 'root' }
+    for (const dom of allowedDomains) {
+      if (domain.endsWith(`.${dom}`)) {
+        const sub = domain.slice(0, -(dom.length + 1))
+        if (/^[a-z2-7]{12}$/.test(sub) && tunnels.has(sub)) {
+          return { ok: true, kind: 'node', nodeId: sub }
+        }
+      }
+    }
+    return reply.code(403).send({ ok: false })
+  })
+
   /* ── 1. 电脑端 Daemon 出站注册长连接入口 ─────────────────── */
-  app.get('/_tunnel/connect', { websocket: true }, (socket) => {
+  app.get('/_tunnel/connect', { websocket: true }, (socket, request) => {
+    const connectHost = String(request.headers['x-forwarded-host'] ?? request.headers.host ?? '')
     const nonce = randomBytes(24).toString('hex')
     let registeredNodeId: string | null = null
 
@@ -183,7 +215,7 @@ export async function createRelayServer(opts: RelayServerOptions): Promise<Fasti
         sendRaw({
           t: 'registered',
           nodeId: registeredNodeId,
-          publicUrl: buildPublicNodeUrl(registeredNodeId),
+          publicUrl: buildPublicNodeUrl(registeredNodeId, connectHost),
         })
         return
       }

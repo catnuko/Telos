@@ -144,21 +144,34 @@ public final class MainActivity extends Activity {
             return;
         }
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        prefs.edit().putString(KEY_SERVER_URL, raw).apply();
+        prefs.edit().putString(KEY_SERVER_URL, cleanOriginString(uri)).apply();
         activeOrigin = uri;
         showWebView(raw);
     }
 
-    private static boolean isLoopbackIpv4(String host) {
+    private static String cleanOriginString(Uri uri) {
+        if (uri == null || uri.getScheme() == null || uri.getAuthority() == null) {
+            return DEFAULT_URL;
+        }
+        return uri.getScheme().toLowerCase() + "://" + uri.getAuthority();
+    }
+
+    private static boolean isLocalOrLanHost(String host) {
+        if ("localhost".equals(host) || "::1".equals(host) || host.endsWith(".local")) {
+            return true;
+        }
         String[] parts = host.split("\\.");
         if (parts.length != 4) return false;
         try {
-            int first = Integer.parseInt(parts[0]);
-            for (String p : parts) {
-                int v = Integer.parseInt(p);
+            int[] octets = new int[4];
+            for (int i = 0; i < 4; i++) {
+                int v = Integer.parseInt(parts[i]);
                 if (v < 0 || v > 255) return false;
+                octets[i] = v;
             }
-            return first == 127;
+            if (octets[0] == 127 || octets[0] == 10 || octets[0] == 100) return true;
+            if (octets[0] == 192 && octets[1] == 168) return true;
+            return octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31;
         } catch (NumberFormatException ignored) {
             return false;
         }
@@ -173,9 +186,7 @@ public final class MainActivity extends Activity {
         String lowerHost = host.toLowerCase();
         if ("https".equals(lowerScheme)) return true;
         if ("http".equals(lowerScheme)) {
-            return "localhost".equals(lowerHost)
-                    || "10.0.2.2".equals(lowerHost)
-                    || isLoopbackIpv4(lowerHost);
+            return isLocalOrLanHost(lowerHost);
         }
         return false;
     }
@@ -208,6 +219,13 @@ public final class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri destination = request.getUrl();
                 if (sameOrigin(destination, activeOrigin)) {
+                    return false;
+                }
+                if (destination != null && "/pair".equals(destination.getPath()) && isAllowedTelosUri(destination)) {
+                    activeOrigin = destination;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putString(KEY_SERVER_URL, cleanOriginString(destination))
+                            .apply();
                     return false;
                 }
                 String scheme = destination.getScheme();

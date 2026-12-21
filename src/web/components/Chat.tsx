@@ -6,20 +6,25 @@ import type {
   Message,
   ModelProtocol,
   Run,
+  Session,
   SettingsState,
   ToolCallRecord,
 } from '../../shared/protocol'
 import { api, clock } from '../api'
-import { useStore } from '../store'
-import { COMPANION_MOOD_LABEL, TelosCompanion, useCompanionMood, type CompanionMood } from './Companion'
+import { splitMainAndSideSessions, useStore } from '../store'
+import { TelosCompanion, useCompanionMood } from './Companion'
 import {
+  IconAlert,
   IconArrowDown,
+  IconBolt,
   IconCheck,
+  IconCheckCircle,
   IconChevron,
   IconCopy,
   IconEqualMenu,
   IconPaperclip,
   IconSend,
+  IconSpinner,
   IconStop,
   IconX,
   TelosOrb,
@@ -31,7 +36,7 @@ const TOOL_LABELS: Record<string, string> = {
   memory_write: '记住关键信息',
   memory_search: '检索记忆档案',
   skill_read: '查看已学流程',
-  task_create: '登记待办目标',
+  task_create: '建任务',
   task_update: '更新目标状态',
   task_list: '查看当前目标',
   resource_list: '查看设备与能力',
@@ -54,16 +59,16 @@ const TOOL_LABELS: Record<string, string> = {
   schedule_delete: '删除定时任务',
 }
 
-const BUDGET_PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
-  { value: 'saver', label: '省钱', hint: '自动路由快速低成本模型，最多 8 步' },
-  { value: 'balanced', label: '均衡', hint: '主对话用默认模型、子任务自动走快速档，最多 16 步' },
-  { value: 'max', label: '全力', hint: '主对话自动路由强力推理模型，最多 28 步' },
+const BUDGET_PRESETS: Array<{ value: BudgetPreset; label: string; desc: string }> = [
+  { value: 'saver', label: '省钱', desc: '优先用快档模型，步骤尽量少。' },
+  { value: 'balanced', label: '均衡', desc: '按任务难度分配快档与强档模型。' },
+  { value: 'max', label: '全力', desc: '优先用强档模型，效果最好，花费也最高。' },
 ]
 
 const TIER_TEXT: Record<string, string> = {
-  fast: '快速档',
+  fast: '快档',
   balanced: '均衡档',
-  strong: '强力档',
+  strong: '强档',
 }
 
 type Row =
@@ -82,9 +87,11 @@ export function ChatPanel() {
   const settings = useStore((s) => s.settings)
   const meta = useStore((s) => s.meta)
   const assistantName = useStore((s) => s.assistantName)
+  const setActive = useStore((s) => s.setActive)
   const openAssistantSheet = useStore((s) => s.openAssistantSheet)
   const openSettings = useStore((s) => s.openSettings)
   const toggleMobileDrawer = useStore((s) => s.toggleMobileDrawer)
+  const toggleSidebarCollapsed = useStore((s) => s.toggleSidebarCollapsed)
   const liveBrowser = useStore((s) => s.liveBrowser)
   const setComposerFocused = useStore((s) => s.setComposerFocused)
   const notify = useStore((s) => s.notify)
@@ -96,20 +103,35 @@ export function ChatPanel() {
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const [switchingBudget, setSwitchingBudget] = useState(false)
+  const [budgetSheetOpen, setBudgetSheetOpen] = useState(false)
   const [showJump, setShowJump] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const blurTimerRef = useRef<number | undefined>(undefined)
+  const touchStartYRef = useRef<number | null>(null)
   const stickBottom = useRef(true)
   const { mood: companionMood, isCelebrating } = useCompanionMood()
 
+  const { mainSession } = useMemo(() => splitMainAndSideSessions(sessions), [sessions])
   const session = sessions.find((s) => s.id === sessionId) ?? null
-  const pendingApprovals = useMemo(
+  const isSideChat = Boolean(session && mainSession && session.id !== mainSession.id)
+
+  const pendingApprovalsCount = useMemo(
     () => Object.values(approvals).filter((a) => a.status === 'pending').length,
     [approvals],
   )
+
+  const hasOtherThreadAlert = useMemo(() => {
+    const otherPending = Object.values(approvals).some((a) => a.status === 'pending' && a.sessionId !== sessionId)
+    const otherRunning = Object.values(runs).some(
+      (r) => r.agent === 'dispatcher' && r.status === 'running' && r.sessionId !== sessionId,
+    )
+    return otherPending || otherRunning
+  }, [approvals, runs, sessionId])
+
   const currentPreset: BudgetPreset = settings?.budgetPreset ?? meta?.budgetPreset ?? 'balanced'
+  const currentPresetLabel = BUDGET_PRESETS.find((p) => p.value === currentPreset)?.label ?? '均衡'
   const needsSetup = Boolean(settings && !settings.ready)
   const isBrowserActive = Boolean(liveBrowser?.active)
   const isUserTakeover = liveBrowser?.controlMode === 'user'
@@ -176,8 +198,8 @@ export function ChatPanel() {
     const el = inputRef.current
     if (!el) return
     el.style.height = 'auto'
-    const cap = window.innerWidth <= 800 ? 116 : 220
-    const floor = window.innerWidth <= 800 ? 46 : 62
+    const cap = window.innerWidth <= 800 ? 132 : 200
+    const floor = 36
     el.style.height = `${Math.min(cap, Math.max(floor, el.scrollHeight))}px`
   }, [draft])
 
@@ -189,12 +211,27 @@ export function ChatPanel() {
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }
 
-  function pickExample(text: string) {
+  async function pickExample(id: string, text: string) {
+    if (id === 'side') {
+      try {
+        const created = await api<Session>('/api/sessions', {
+          method: 'POST',
+          body: JSON.stringify({ title: '开源笔记同步调研' }),
+        })
+        setActive(created.id)
+        setDraft('调研三款开源的笔记同步方案，对比优缺点')
+        window.requestAnimationFrame(() => inputRef.current?.focus())
+        return
+      } catch {
+        // fallback to draft
+      }
+    }
     setDraft(text)
     window.requestAnimationFrame(() => inputRef.current?.focus())
   }
 
   async function switchBudget(preset: BudgetPreset) {
+    setBudgetSheetOpen(false)
     if (switchingBudget || preset === currentPreset) return
     setSwitchingBudget(true)
     try {
@@ -208,7 +245,7 @@ export function ChatPanel() {
         useStore.setState({ meta: { ...currentMeta, budgetPreset: next.budgetPreset } })
       }
       const label = BUDGET_PRESETS.find((p) => p.value === preset)?.label ?? preset
-      notify('info', `已切换为「${label}」资源档位`)
+      notify('info', `预算档位：${label}`)
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '切换档位失败')
     } finally {
@@ -283,67 +320,88 @@ export function ChatPanel() {
     await api(`/api/runs/${activeRun.id}/cancel`, { method: 'POST' }).catch(() => undefined)
   }
 
+  const canSend = Boolean((draft.trim() || pendingAttachments.length > 0) && !sending && uploadingCount === 0 && connected)
+
+  function handleMenuClick() {
+    if (window.innerWidth <= 860) {
+      toggleMobileDrawer('sidebar')
+    } else {
+      toggleSidebarCollapsed()
+    }
+  }
+
+  const dotClass = !connected || needsSetup
+    ? 'is-off'
+    : pendingApprovalsCount > 0 || isUserTakeover
+      ? 'is-warn'
+      : ''
+
   return (
-    <main className="main muse-chat-main">
-      {/* Muse 风格悬浮顶部栏：左圆角菜单，正中动态伴侣圆形头像+重叠昵称胶囊（点击展开助手信息页），右胶囊按钮 */}
-      <header className="muse-chat-head">
-        <div className="muse-head-side is-left">
+    <main className="main chat-screen">
+      {/* 对话顶栏：左菜单、正中小海豚、右侧对称留白（严格对齐 Open Design 原型） */}
+      <header className="navbar-chat">
+        <div className="navbar-lead">
           <button
             type="button"
-            className="muse-circle-btn muse-mobile-menu-btn"
-            onClick={() => toggleMobileDrawer('sidebar')}
-            title="切换对话线程"
-            aria-label="切换对话线程"
+            className="icon-btn"
+            id="chat-menu"
+            onClick={handleMenuClick}
+            title="打开对话列表"
+            aria-label="打开对话列表"
           >
-            <IconEqualMenu size={18} />
+            <IconEqualMenu size={22} />
+            {hasOtherThreadAlert && <span className="menu-dot" />}
           </button>
-          <span className="muse-thread-chip hide-mobile" title={session?.title ?? '新对话'}>
-            {session?.title ?? '新对话'}
-          </span>
         </div>
 
         <button
           type="button"
-          className={`muse-center-avatar mood-${companionMood}`}
+          className={`mascot muse-center-avatar mood-${companionMood}`}
           onClick={() => openAssistantSheet()}
-          title="查看助手信息、实时浏览器与护栏"
-          aria-label="展开助手信息主页"
+          title={`${assistantName} · 打开助手面板`}
+          aria-label={`${assistantName}，打开助手设置`}
         >
-          <div className="muse-center-avatar-ring">
-            <TelosCompanion mood={companionMood} size={64} />
-            {(isBrowserActive || pendingApprovals > 0) && (
-              <span className={`muse-avatar-badge-dot${isUserTakeover || pendingApprovals > 0 ? ' is-warn' : ''}`} />
-            )}
-          </div>
-          <span className="muse-center-name-pill">
-            <span>{assistantName}</span>
+          <span className="mascot-ring muse-center-avatar-ring">
+            <TelosCompanion mood={companionMood} size={50} />
+            <span className={`mascot-dot ${dotClass}${isBrowserActive ? ' is-browser' : ''}`} />
           </span>
+          <span className="mascot-name muse-center-name-pill">{assistantName}</span>
         </button>
 
-        <div className="muse-head-side is-right">
-          {activeRun ? (
-            <button type="button" className="muse-pill-btn is-stop" onClick={() => void cancelRun()}>
-              <IconStop size={12} /> 停止
-            </button>
-          ) : pendingApprovals > 0 ? (
-            <button type="button" className="muse-pill-btn is-attn" onClick={() => openAssistantSheet('guard')}>
-              待确认 · {pendingApprovals}
-            </button>
-          ) : needsSetup ? (
-            <button type="button" className="muse-pill-btn is-attn" onClick={() => openSettings('models')}>
-              连接模型
+        <div className="navbar-trail">
+          {needsSetup ? (
+            <button type="button" className="chip-btn is-accent" onClick={() => openSettings('models')}>
+              连接大脑
             </button>
           ) : (
-            <button type="button" className="muse-pill-btn" onClick={() => openSettings('mobile')}>
-              配对
-            </button>
+            <span className="icon-btn nav-pad" aria-hidden="true" />
           )}
         </div>
       </header>
 
       <div
-        className="stream muse-stream"
+        className="stream chat-scroll"
         ref={scroller}
+        onTouchStart={(e) => {
+          if (e.touches.length === 1) touchStartYRef.current = e.touches[0]!.clientY
+        }}
+        onTouchMove={(e) => {
+          if (document.activeElement !== inputRef.current || touchStartYRef.current === null || e.touches.length !== 1) return
+          const dy = e.touches[0]!.clientY - touchStartYRef.current
+          if (dy > 32) {
+            touchStartYRef.current = null
+            inputRef.current?.blur()
+          }
+        }}
+        onClick={(e) => {
+          if (document.activeElement !== inputRef.current) return
+          if (window.getSelection()?.toString()) return
+          const target = e.target
+          if (target instanceof Element && target.closest('a, button, input, textarea, select, summary, [role="button"]')) {
+            return
+          }
+          inputRef.current?.blur()
+        }}
         onScroll={(e) => {
           const el = e.currentTarget
           const gap = el.scrollHeight - el.scrollTop - el.clientHeight
@@ -351,292 +409,332 @@ export function ChatPanel() {
           setShowJump(gap > 180)
         }}
       >
-        {rows.length === 0 && (
-          <EmptyState
-            needsSetup={needsSetup}
-            mood={companionMood}
-            onOpenProfile={() => openAssistantSheet('browser')}
-            onPick={pickExample}
-            onConnect={(proto) => openSettings('models', proto)}
-          />
-        )}
-        {rows.map((row, idx) => {
-          if (row.kind === 'message') {
-            const isLastRow = idx === rows.length - 1
-            const streaming = Boolean(
-              activeRun && row.message.role === 'assistant' && row.message.runId === activeRun.id && isLastRow,
-            )
-            const celebrateLatest = Boolean(!activeRun && isCelebrating && row.message.role === 'assistant' && isLastRow)
-            return (
-              <MessageRow
-                key={row.key}
-                message={row.message}
-                streaming={streaming}
-                celebrating={celebrateLatest}
-                assistantName={assistantName}
-              />
-            )
-          }
-          if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} />
-          return <ApprovalRow key={row.key} approval={row.approval} />
-        })}
-        {showThinking && (
-          <div className="thinking-row-wrap">
-            <div className="thinking-row" aria-live="polite">
-              <TelosCompanion mood="thinking" size={28} />
-              <span>正在思考并规划资源</span>
-              <span className="thinking-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
+        <div className="chat-container">
+          {isSideChat && rows.length > 0 && (
+            <div className="msg-meta-row">
+              <span className="meta-chip">旁聊 · {session?.title ?? '新旁聊'}</span>
             </div>
-          </div>
-        )}
+          )}
+
+          {rows.length === 0 && (
+            <EmptyState
+              isSideChat={isSideChat}
+              needsSetup={needsSetup}
+              assistantName={assistantName}
+              onPick={(id, text) => void pickExample(id, text)}
+              onConnect={(proto) => openSettings('models', proto)}
+            />
+          )}
+
+          {rows.length > 0 && (
+            <div className="timeline">
+              {rows.map((row, idx) => {
+                if (row.kind === 'message') {
+                  const isLastRow = idx === rows.length - 1
+                  const streaming = Boolean(
+                    activeRun && row.message.role === 'assistant' && row.message.runId === activeRun.id && isLastRow,
+                  )
+                  const celebrateLatest = Boolean(
+                    !activeRun && isCelebrating && row.message.role === 'assistant' && isLastRow,
+                  )
+                  return (
+                    <MessageRow
+                      key={row.key}
+                      message={row.message}
+                      streaming={streaming}
+                      celebrating={celebrateLatest}
+                      assistantName={assistantName}
+                    />
+                  )
+                }
+                if (row.kind === 'tool') return <ToolRow key={row.key} tool={row.tool} />
+                return <ApprovalRow key={row.key} approval={row.approval} />
+              })}
+            </div>
+          )}
+
+          {showThinking && (
+            <div className="thinking-row-wrap">
+              <div className="thinking-row" aria-live="polite">
+                <TelosCompanion mood="thinking" size={28} />
+                <span>正在思考并规划资源</span>
+                <span className="thinking-dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      <div className="composer-wrap">
-        {showJump && (
-          <button className={`jump-bottom${activeRun ? ' is-live' : ''}`} onClick={jumpToBottom}>
-            {activeRun && <span className="pulse" />}
-            <IconArrowDown size={13} />
-            <span>{activeRun ? '正在输出 · 回到底部' : '回到底部'}</span>
-          </button>
-        )}
-        {!connected && (
-          <div className="offline-banner" role="status">
-            <span className="dot dot-off" />
-            <span>本地服务暂时断开，正在自动重连…</span>
-          </div>
-        )}
-        {needsSetup && rows.length > 0 && (
-          <button className="setup-banner" onClick={() => openSettings('models')}>
-            <span>还没有连接可用的模型。添加一个 OpenAI 或 Anthropic 兼容接口即可继续。</span>
-            <span className="setup-go">去连接 →</span>
-          </button>
-        )}
-        {error && <div className="composer-error">{error}</div>}
-        <div
-          className={`composer${dragging ? ' is-dragging' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault()
-            if (!dragging) setDragging(true)
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget === e.target) setDragging(false)
-          }}
-          onDrop={(e) => {
-            e.preventDefault()
-            setDragging(false)
-            if (e.dataTransfer.files?.length) void uploadFiles(e.dataTransfer.files)
-          }}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.py,.ts,.tsx,.js,.log,.yaml,.yml"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              if (e.target.files?.length) void uploadFiles(e.target.files)
-              e.target.value = ''
-            }}
-          />
+      {/* 底部输入栏：严格还原设计稿圆角卡片、回形针、闪电档位芯片与圆形上箭头发送按钮 */}
+      <footer className="composer-wrap">
+        <div className="composer-container">
+          {showJump && (
+            <button type="button" className={`jump-bottom${activeRun ? ' is-live' : ''}`} onClick={jumpToBottom}>
+              {activeRun && <span className="pulse" />}
+              <IconArrowDown size={13} />
+              <span>{activeRun ? '正在输出 · 回到底部' : '回到底部'}</span>
+            </button>
+          )}
+          {!connected && (
+            <div className="offline-banner" role="status">
+              <span className="dot dot-off" />
+              <span>本地服务暂时断开，正在自动重连…</span>
+            </div>
+          )}
+          {needsSetup && rows.length > 0 && (
+            <button type="button" className="setup-banner" onClick={() => openSettings('models')}>
+              <span>还没有连接可用的模型。添加一个 OpenAI 或 Anthropic 兼容接口即可继续。</span>
+              <span className="setup-go">去连接 →</span>
+            </button>
+          )}
+          {error && <div className="composer-error">{error}</div>}
+
           {(pendingAttachments.length > 0 || uploadingCount > 0) && (
-            <div className="attach-strip">
+            <div className="attach-chips">
               {pendingAttachments.map((att) => (
-                <div key={att.id} className={`attach-chip${att.kind === 'image' ? ' is-img' : ''}`}>
+                <div key={att.id} className="attach-chip">
                   {att.kind === 'image' ? (
                     <img src={att.url} alt={att.name} className="attach-thumb" />
                   ) : (
-                    <span className="attach-file-icon">📄</span>
+                    <IconPaperclip size={14} />
                   )}
-                  <span className="attach-meta">
-                    <strong title={att.name}>{att.name}</strong>
-                    <em>{Math.max(1, Math.round(att.size / 1024))} KB</em>
-                  </span>
+                  <span className="attach-name">{att.name}</span>
                   <button
+                    type="button"
                     className="attach-rm"
                     onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== att.id))}
-                    title="移除附件"
                     aria-label="移除附件"
                   >
-                    <IconX size={12} />
+                    <IconX size={13} />
                   </button>
                 </div>
               ))}
-              {uploadingCount > 0 && <span className="attach-uploading">正在上传 {uploadingCount} 个文件…</span>}
+              {uploadingCount > 0 && <span className="attach-uploading">正在上传 {uploadingCount} 个附件…</span>}
             </div>
           )}
-          <textarea
-            ref={inputRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onFocus={() => {
-              window.clearTimeout(blurTimerRef.current)
-              setComposerFocused(true)
-              if (stickBottom.current) {
-                window.setTimeout(() => {
-                  scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
-                }, 120)
-                window.setTimeout(() => {
-                  scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
-                }, 340)
+
+          <div
+            className={`composer-box${dragging ? ' is-dragging' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault()
+              if (!dragging) setDragging(true)
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget === e.target) setDragging(false)
+            }}
+            onDrop={(e) => {
+              e.preventDefault()
+              setDragging(false)
+              if (e.dataTransfer.files?.length) void uploadFiles(e.dataTransfer.files)
+            }}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx,.py,.ts,.tsx,.js,.log,.yaml,.yml"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                if (e.target.files?.length) void uploadFiles(e.target.files)
+                e.target.value = ''
+              }}
+            />
+            <textarea
+              ref={inputRef}
+              className="composer-input"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onFocus={() => {
+                window.clearTimeout(blurTimerRef.current)
+                setComposerFocused(true)
+                if (stickBottom.current) {
+                  window.setTimeout(() => {
+                    scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
+                  }, 120)
+                }
+              }}
+              onBlur={() => {
+                window.clearTimeout(blurTimerRef.current)
+                setComposerFocused(false)
+              }}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items ?? [])
+                const pastedFiles = items
+                  .filter((it) => it.kind === 'file')
+                  .map((it) => it.getAsFile())
+                  .filter((f): f is File => f !== null)
+                if (pastedFiles.length > 0) {
+                  e.preventDefault()
+                  void uploadFiles(pastedFiles)
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault()
+                  void send()
+                }
+              }}
+              placeholder={
+                !connected
+                  ? '先连接本地服务…'
+                  : needsSetup
+                    ? '先连接大脑，才能开始对话'
+                    : isSideChat
+                      ? '继续说，或补充一句'
+                      : `把一件事交给${assistantName}`
               }
-            }}
-            onBlur={() => {
-              blurTimerRef.current = window.setTimeout(() => setComposerFocused(false), 120)
-            }}
-            onPaste={(e) => {
-              const items = Array.from(e.clipboardData?.items ?? [])
-              const pastedFiles = items
-                .filter((it) => it.kind === 'file')
-                .map((it) => it.getAsFile())
-                .filter((f): f is File => f !== null)
-              if (pastedFiles.length > 0) {
-                e.preventDefault()
-                void uploadFiles(pastedFiles)
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault()
-                void send()
-              }
-            }}
-            placeholder={
-              !connected
-                ? '等待重新连接本地服务…'
-                : needsSetup
-                  ? '先点击上方连接一个模型接口，然后在这里交代任务…'
-                  : activeRun
-                    ? '正在处理中…可随时点右上角停止'
-                    : '发消息…'
-            }
-            rows={1}
-          />
-          <div className="composer-foot">
-            <div className="composer-left">
+              rows={1}
+            />
+            <div className="composer-tools">
               <button
-                className="attach-btn"
                 type="button"
+                className="icon-btn composer-icon-btn"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={!connected || uploadingCount > 0}
-                title="上传图片或文件（支持拖拽与粘贴截图）"
-                aria-label="上传图片或文件"
+                title="添加附件"
+                aria-label="添加附件"
               >
-                <IconPaperclip size={15} />
-                <span className="hide-mobile">附件</span>
+                <IconPaperclip size={20} />
               </button>
-              <div className="budget-pills" role="group" aria-label="资源预算档位">
-                {BUDGET_PRESETS.map((p) => (
-                  <button
-                    key={p.value}
-                    className={`budget-pill${currentPreset === p.value ? ' is-on' : ''}`}
-                    onClick={() => void switchBudget(p.value)}
-                    disabled={switchingBudget || !connected}
-                    title={p.hint}
-                  >
-                    {p.label}
-                  </button>
-                ))}
+
+              <div className="budget-pop-anchor">
+                <button
+                  type="button"
+                  className="chip-btn"
+                  onClick={() => setBudgetSheetOpen((v) => !v)}
+                  disabled={!connected || switchingBudget}
+                  aria-label={`预算档位：${currentPresetLabel}档，点按切换`}
+                >
+                  <IconBolt size={14} />
+                  <span>{currentPresetLabel}</span>
+                </button>
+                {budgetSheetOpen && (
+                  <>
+                    <div className="pop-scrim" onClick={() => setBudgetSheetOpen(false)} />
+                    <div className="budget-popover" role="radiogroup" aria-label="预算档位">
+                      <div className="sheet-grip mobile-only-grip" aria-hidden="true" />
+                      <p className="budget-pop-note">档位决定分配给每件事的模型能力与步数上限。</p>
+                      <div className="od-group">
+                        {BUDGET_PRESETS.map((b) => (
+                          <button
+                            key={b.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={currentPreset === b.value}
+                            className="od-row row-button"
+                            onClick={() => void switchBudget(b.value)}
+                          >
+                            <span className="row-main">
+                              <span className="row-title is-strong">{b.label}档</span>
+                              <span className="row-sub">{b.desc}</span>
+                            </span>
+                            {currentPreset === b.value && (
+                              <span className="row-trail is-accent">
+                                <IconCheck size={18} />
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
-              <span className="hint hide-mobile">Enter 发送 · 点顶部头像打开浏览器与信息</span>
+
+              <span className="composer-spacer" />
+
+              {activeRun ? (
+                <button
+                  type="button"
+                  className="send-circle-btn is-stop"
+                  onClick={() => void cancelRun()}
+                  aria-label="停止生成"
+                  title="停止生成"
+                >
+                  <IconStop size={15} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="send-circle-btn"
+                  onClick={() => void send()}
+                  disabled={!canSend}
+                  aria-label="发送"
+                  title="发送"
+                >
+                  <IconSend size={18} />
+                </button>
+              )}
             </div>
-            <button
-              className="send-btn"
-              onClick={() => void send()}
-              disabled={(!draft.trim() && pendingAttachments.length === 0) || sending || uploadingCount > 0 || !!activeRun || !connected}
-            >
-              <IconSend size={15} />
-              发送
-            </button>
           </div>
         </div>
-      </div>
+      </footer>
     </main>
   )
 }
 
 function EmptyState({
+  isSideChat,
   needsSetup,
-  mood,
-  onOpenProfile,
+  assistantName,
   onPick,
   onConnect,
 }: {
+  isSideChat: boolean
   needsSetup: boolean
-  mood: CompanionMood
-  onOpenProfile: () => void
-  onPick: (text: string) => void
+  assistantName: string
+  onPick: (id: string, text: string) => void
   onConnect: (protocol: ModelProtocol) => void
 }) {
-  const starters = [
-    {
-      icon: '🗂',
-      title: '整理工作区文件',
-      desc: '扫描目录结构、归类文档并给出整理方案',
-      prompt: '帮我整理工作区里的文件，按类型和最近修改时间列一份清晰清单并给出整理建议',
-    },
-    {
-      icon: '⚡',
-      title: '运行脚本分析数据',
-      desc: '交给极简 Bash 执行者自动统计与提炼重点',
-      prompt: '写个简短脚本统计工作区里最近改动过的文件，并总结核心变化',
-    },
-    {
-      icon: '🌐',
-      title: '可视化网页浏览与接管',
-      desc: '点顶部头像可在「浏览器」菜单实时查看并接管画面',
-      prompt: '用浏览器打开 Hacker News 首页，帮我挑出今天最值得看的 5 条技术讨论',
-    },
-    {
-      icon: '⏰',
-      title: '设置后台定时早报',
-      desc: '关掉应用也能按 Cron 周期自动在后台运行',
-      prompt: '帮我创建一个每天早上 9 点的定时任务：检查工作区待办清单并给我生成一份简洁晨报',
-    },
+  const examples = [
+    { id: 'task', tag: '任务', text: '统计工作区里最近一周改过的文件，并生成摘要' },
+    ...(!isSideChat ? [{ id: 'side', tag: '旁聊', text: '开个旁聊，调研三款开源的笔记同步方案' }] : []),
+    { id: 'browser', tag: '浏览', text: '用浏览器打开 Hacker News 首页，挑出今天最值得看的 5 条技术讨论' },
+    { id: 'schedule', tag: '定时', text: '创建一个每天早上 9 点的定时任务，汇总待办清单写成晨报' },
   ]
-  return (
-    <div className="empty muse-welcome">
-      <button type="button" className="companion-mood-pill" onClick={onOpenProfile} style={{ marginBottom: 14 }}>
-        <span className={`companion-mood-dot mood-${mood}`} />
-        <span>{COMPANION_MOOD_LABEL[mood]} · 点击顶部头像查看助手与浏览器</span>
-      </button>
-      <h2>嗨，今天想把什么事交给我？</h2>
-      <p>
-        说出你的目标就行——数据 100% 留在你自己的电脑上。点击上方头像可随时查看我的状态、接管本机浏览器或调整权限护栏。
-      </p>
 
-      {needsSetup ? (
-        <div className="onboarding-card">
-          <div className="onboarding-head">
-            <span className="badge badge-warn">首次启程 · 1 分钟接通</span>
-            <strong>先为 Telos 接上大脑</strong>
+  return (
+    <div className="empty is-chat">
+      <div className="welcome">
+        <h2 className="welcome-title">{isSideChat ? '这是一个旁聊' : '今天想把什么事交给我？'}</h2>
+        <p className="welcome-text">
+          {isSideChat
+            ? '只聊这一件事。过程和结果都留在这里，不会挤进主聊天。'
+            : `说出目标就行。涉及改动或超预算时，${assistantName}会先问你；想单独跟进一件事，点左上菜单开个「旁聊」就好。`}
+        </p>
+        {!needsSetup && (
+          <div className="examples" role="group" aria-label="试试这样说">
+            {examples.map((ex) => (
+              <button
+                key={ex.id}
+                type="button"
+                className="example"
+                onClick={() => onPick(ex.id, ex.text)}
+              >
+                <span className="example-tag">{ex.tag}</span>
+                <span className="example-text">{ex.text}</span>
+              </button>
+            ))}
           </div>
-          <p className="onboarding-desc">
-            支持任意 OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）与 Anthropic 兼容接口，密钥通过系统钥匙串加密保存。
-          </p>
-          <div className="onboarding-actions">
-            <button className="btn-primary" onClick={() => onConnect('openai')}>
-              + 连接 OpenAI 兼容接口
+        )}
+      </div>
+
+      {needsSetup && (
+        <div className="connect-card">
+          <h3>先为 Telos 接上大脑</h3>
+          <p>支持 OpenAI 兼容接口、Anthropic 兼容接口和本地 Ollama。密钥通过系统钥匙串加密保存在你自己的电脑上。</p>
+          <div className="connect-card-actions">
+            <button type="button" className="btn-primary btn-block" onClick={() => onConnect('openai')}>
+              连接大脑
             </button>
-            <button className="btn-ghost" onClick={() => onConnect('anthropic')}>
-              + 连接 Anthropic 兼容接口
+            <button type="button" className="btn-secondary btn-block" onClick={() => onConnect('anthropic')}>
+              连接 Anthropic 接口
             </button>
           </div>
-        </div>
-      ) : (
-        <div className="starter-grid">
-          {starters.map((item) => (
-            <button key={item.title} className="starter-card" onClick={() => onPick(item.prompt)}>
-              <span className="starter-icon">{item.icon}</span>
-              <span className="starter-body">
-                <strong>{item.title}</strong>
-                <em>{item.desc}</em>
-              </span>
-            </button>
-          ))}
         </div>
       )}
     </div>
@@ -664,53 +762,63 @@ function MessageRow({
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
     } catch {
-      // 非安全上下文下剪贴板可能不可用
+      // ignore clipboard errors
     }
   }
 
-  return (
-    <article className={`msg ${isUser ? 'msg-user' : 'msg-bot'}${isWorker ? ' msg-worker' : ''}${streaming ? ' is-streaming' : ''}`}>
-      {!isUser && (
-        <div className="msg-meta">
-          {streaming ? (
-            <TelosCompanion mood="talking" size={22} />
-          ) : celebrating ? (
-            <TelosCompanion mood="happy" size={22} />
-          ) : (
-            <TelosOrb size={20} />
-          )}
-          <span>{isWorker ? '执行回报' : assistantName}</span>
-          <span className="msg-time">{clock(message.createdAt)}</span>
-          <button
-            className={`msg-copy${copied ? ' is-copied' : ''}`}
-            onClick={() => void copyText()}
-            title={copied ? '已复制' : '复制内容'}
-            aria-label={copied ? '已复制' : '复制内容'}
-          >
-            {copied ? <IconCheck size={11} /> : <IconCopy size={11} />}
-            <span>{copied ? '已复制' : '复制'}</span>
-          </button>
-        </div>
-      )}
-      <div className="msg-body">
+  if (isUser) {
+    return (
+      <article className="msg msg-user">
         {message.attachments && message.attachments.length > 0 && (
           <div className="msg-attachments">
             {message.attachments.map((att) =>
               att.kind === 'image' ? (
                 <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="msg-att-img" title={att.name}>
                   <img src={att.url} alt={att.name} loading="lazy" />
-                  <span>{att.name}</span>
                 </a>
               ) : (
                 <a key={att.id} href={att.url} target="_blank" rel="noreferrer" className="msg-att-file" title={att.workspacePath}>
-                  <span>📄 {att.name}</span>
+                  <span>{att.name}</span>
                   <em>{Math.max(1, Math.round(att.size / 1024))} KB</em>
                 </a>
               ),
             )}
           </div>
         )}
-        {message.text && (isUser ? <p className="plain">{message.text}</p> : <Markdown text={message.text} />)}
+        {message.text && <p className="plain">{message.text}</p>}
+      </article>
+    )
+  }
+
+  return (
+    <article className={`msg msg-assistant${isWorker ? ' msg-worker' : ''}${streaming ? ' is-streaming' : ''}`}>
+      <div className="msg-lead">
+        {streaming ? (
+          <TelosCompanion mood="talking" size={28} />
+        ) : celebrating ? (
+          <TelosCompanion mood="happy" size={28} />
+        ) : (
+          <TelosOrb size={28} />
+        )}
+      </div>
+      <div className="msg-content">
+        <div className="msg-head-line">
+          <span className="msg-author">{isWorker ? '执行回报' : assistantName}</span>
+          <span className="msg-time">{clock(message.createdAt)}</span>
+          <button
+            type="button"
+            className={`msg-copy${copied ? ' is-copied' : ''}`}
+            onClick={() => void copyText()}
+            title={copied ? '已复制' : '复制内容'}
+            aria-label={copied ? '已复制' : '复制内容'}
+          >
+            {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+            <span>{copied ? '已复制' : '复制'}</span>
+          </button>
+        </div>
+        <div className="msg-body">
+          {message.text && <Markdown text={message.text} />}
+        </div>
       </div>
     </article>
   )
@@ -746,12 +854,21 @@ function ToolRow({ tool }: { tool: ToolCallRecord }) {
   return (
     <div className={`tool tool-${tool.status}`}>
       <div className="tool-head-wrap">
-        <button className="tool-head" onClick={() => setOpen((v) => !v)}>
-          <span className={`tool-dot tool-dot-${tool.status}`} />
+        <button type="button" className="tool-head" onClick={() => setOpen((v) => !v)}>
+          <span className={`tool-ico is-${tool.status}`}>
+            {tool.status === 'running' ? (
+              <IconSpinner size={17} className="spin" />
+            ) : tool.status === 'ok' ? (
+              <IconCheckCircle size={17} />
+            ) : (
+              <IconAlert size={17} />
+            )}
+          </span>
           <span className="tool-name">{TOOL_LABELS[tool.name] ?? tool.name}</span>
-          {summary && <span className="tool-summary">{String(summary).slice(0, 96)}</span>}
+          {summary && <span className="tool-summary">{String(summary).slice(0, 88)}</span>}
+          {tool.durationMs != null && <span className="tool-ms">{tool.durationMs}ms</span>}
           <span className="tool-tail">
-            <IconChevron size={12} className={open ? 'rot' : ''} />
+            <IconChevron size={14} className={open ? 'rot' : ''} />
           </span>
         </button>
         {isBrowserTool && (
@@ -801,81 +918,34 @@ function ApprovalRow({ approval }: { approval: Approval }) {
   const meta = (() => {
     if (approval.tool === 'resource_allocation') {
       return {
-        kind: 'is-budget',
-        badge: '资源升级确认',
-        hint: '任务较复杂，助手申请超出当前预算档位的算力或步数：',
+        badge: '超出预算先问你',
         approveLabel: '同意升级',
         denyLabel: '按原档位继续',
       }
     }
     if (approval.tool === 'bash' || approval.tool === 'shell_exec') {
-      return {
-        kind: '',
-        badge: '运行本机命令',
-        hint: '助手准备在你的工作区内运行以下命令，请确认安全后再放行：',
-        approveLabel: '允许运行',
-        denyLabel: '拒绝',
-      }
+      return { badge: '运行本机命令', approveLabel: '允许', denyLabel: '拒绝' }
     }
     if (approval.tool === 'fs_write') {
-      return {
-        kind: '',
-        badge: '修改工作区文件',
-        hint: '助手准备写入或覆盖以下文件：',
-        approveLabel: '允许写入',
-        denyLabel: '拒绝',
-      }
+      return { badge: '写文件确认', approveLabel: '允许', denyLabel: '拒绝' }
     }
-    if (approval.tool === 'mcp_call') {
-      return {
-        kind: '',
-        badge: '调用外部服务 / 远程设备',
-        hint: '助手准备通过 MCP 调用以下外部能力，请确认参数与目标：',
-        approveLabel: '允许调用',
-        denyLabel: '拒绝',
-      }
-    }
-    if (approval.tool === 'browser_act') {
-      return {
-        kind: '',
-        badge: '浏览器页面交互',
-        hint: '助手准备在实时浏览器中点击或输入（你也可以点击顶部头像 → 浏览器直接接管操作）：',
-        approveLabel: '允许操作',
-        denyLabel: '拒绝',
-      }
-    }
-    if (approval.tool === 'browser_screenshot') {
-      return {
-        kind: '',
-        badge: '保存网页截图',
-        hint: '助手准备使用无头浏览器打开网页并将截图保存到工作区：',
-        approveLabel: '允许截图',
-        denyLabel: '拒绝',
-      }
-    }
-    return {
-      kind: '',
-      badge: '需要你的批准',
-      hint: '',
-      approveLabel: '同意',
-      denyLabel: '拒绝',
-    }
+    return { badge: '等你确认', approveLabel: '允许', denyLabel: '拒绝' }
   })()
 
   return (
-    <div className={`approval ${meta.kind}`}>
-      <div className="approval-head">
-        <span className="approval-badge">{meta.badge}</span>
-        <span className="approval-title">{approval.title}</span>
+    <div className="approval-card">
+      <div className="approval-tag">
+        <IconAlert size={15} />
+        <span>{meta.badge}</span>
       </div>
-      {meta.hint && <p className="approval-hint">{meta.hint}</p>}
-      <pre className="approval-detail">{approval.detail}</pre>
+      <strong className="approval-title">{approval.title}</strong>
+      {approval.detail && <pre className="approval-detail">{approval.detail}</pre>}
       <div className="approval-actions">
-        <button className="approve" disabled={busy} onClick={() => void decide('approved')}>
-          <IconCheck size={13} /> {meta.approveLabel}
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => void decide('denied')}>
+          {meta.denyLabel}
         </button>
-        <button className="deny" disabled={busy} onClick={() => void decide('denied')}>
-          <IconX size={13} /> {meta.denyLabel}
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => void decide('approved')}>
+          {meta.approveLabel}
         </button>
       </div>
     </div>

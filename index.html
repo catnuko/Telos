@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#f4f8fc" />
+    <meta name="theme-color" content="#ffffff" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -14,13 +14,13 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Telos · 个人 AI 助手</title>
     <script>
-      // 在样式加载前定主题，避免深色用户第一次进入时闪一下浅色
       try {
         var saved = localStorage.getItem('telos-theme')
-        var theme = saved === 'dark' ? 'dark' : 'light'
+        var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        var theme = saved === 'dark' || (saved === 'auto' && sysDark) ? 'dark' : 'light'
         document.documentElement.dataset.theme = theme
         document.querySelector('meta[name="color-scheme"]').setAttribute('content', theme)
-        document.querySelector('meta[name="theme-color"]').setAttribute('content', theme === 'light' ? '#f4f8fc' : '#0f151e')
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', theme === 'light' ? '#ffffff' : '#000000')
       } catch (e) {}
     </script>
   </head>
@@ -29,3 +29,4 @@
     <script type="module" src="/src/web/main.tsx"></script>
   </body>
 </html>
+

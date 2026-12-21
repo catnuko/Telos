@@ -1,5 +1,5 @@
 /**
- * 极简零依赖 ISO/IEC 18004 QR Code 编码器（Byte 模式，容错等级 M，支持 Version 1-10，最高 213 字节）。
+ * 极简零依赖 ISO/IEC 18004 QR Code 编码器（Byte 模式，容错等级 M，支持 Version 1-20，最高 666 字节）。
  * 专用于手机扫码配对链接（如 http://192.168.1.8:8787/pair?code=...）。
  */
 
@@ -24,6 +24,16 @@ const SPECS: VersionSpec[] = [
   { version: 8, size: 49, dataBytes: 154, ecPerBlock: 22, blocks: [{ count: 2, dataBytes: 38 }, { count: 2, dataBytes: 39 }], align: [6, 24, 42] },
   { version: 9, size: 53, dataBytes: 182, ecPerBlock: 22, blocks: [{ count: 3, dataBytes: 36 }, { count: 2, dataBytes: 37 }], align: [6, 26, 46] },
   { version: 10, size: 57, dataBytes: 216, ecPerBlock: 26, blocks: [{ count: 4, dataBytes: 43 }, { count: 1, dataBytes: 44 }], align: [6, 28, 50] },
+  { version: 11, size: 61, dataBytes: 254, ecPerBlock: 30, blocks: [{ count: 1, dataBytes: 50 }, { count: 4, dataBytes: 51 }], align: [6, 30, 54] },
+  { version: 12, size: 65, dataBytes: 290, ecPerBlock: 22, blocks: [{ count: 6, dataBytes: 36 }, { count: 2, dataBytes: 37 }], align: [6, 32, 58] },
+  { version: 13, size: 69, dataBytes: 334, ecPerBlock: 22, blocks: [{ count: 8, dataBytes: 37 }, { count: 1, dataBytes: 38 }], align: [6, 34, 62] },
+  { version: 14, size: 73, dataBytes: 365, ecPerBlock: 24, blocks: [{ count: 4, dataBytes: 40 }, { count: 5, dataBytes: 41 }], align: [6, 26, 46, 66] },
+  { version: 15, size: 77, dataBytes: 415, ecPerBlock: 24, blocks: [{ count: 5, dataBytes: 41 }, { count: 5, dataBytes: 42 }], align: [6, 26, 48, 70] },
+  { version: 16, size: 81, dataBytes: 453, ecPerBlock: 28, blocks: [{ count: 7, dataBytes: 45 }, { count: 3, dataBytes: 46 }], align: [6, 26, 50, 74] },
+  { version: 17, size: 85, dataBytes: 507, ecPerBlock: 28, blocks: [{ count: 10, dataBytes: 46 }, { count: 1, dataBytes: 47 }], align: [6, 30, 54, 78] },
+  { version: 18, size: 89, dataBytes: 563, ecPerBlock: 26, blocks: [{ count: 9, dataBytes: 43 }, { count: 4, dataBytes: 44 }], align: [6, 30, 56, 82] },
+  { version: 19, size: 93, dataBytes: 627, ecPerBlock: 26, blocks: [{ count: 3, dataBytes: 44 }, { count: 11, dataBytes: 45 }], align: [6, 30, 58, 86] },
+  { version: 20, size: 97, dataBytes: 669, ecPerBlock: 26, blocks: [{ count: 3, dataBytes: 41 }, { count: 13, dataBytes: 42 }], align: [6, 34, 62, 90] },
 ]
 
 // GF(256) with primitive polynomial 0x11d
@@ -82,7 +92,7 @@ function pickSpec(byteLen: number): VersionSpec {
     const capBytes = Math.floor((spec.dataBytes * 8 - overheadBits) / 8)
     if (byteLen <= capBytes) return spec
   }
-  throw new Error('QR payload too long (max 213 bytes)')
+  throw new Error('QR payload too long (max 666 bytes)')
 }
 
 function encodeCodewords(bytes: Uint8Array, spec: VersionSpec): Uint8Array {
@@ -195,6 +205,25 @@ function penalty(grid: boolean[][]): number {
       if (v === grid[r]![c + 1] && v === grid[r + 1]![c] && v === grid[r + 1]![c + 1]) score += 3
     }
   }
+  // N3: Finder-like 1:1:3:1:1 with 4 light modules on either side, including quiet zone (+40)
+  const at = (line: boolean[], idx: number) => (idx >= 0 && idx < n ? line[idx]! : false)
+  const isFinderLike = (line: boolean[], i: number) =>
+    (at(line, i) && !at(line, i + 1) && at(line, i + 2) && at(line, i + 3) && at(line, i + 4) && !at(line, i + 5) && at(line, i + 6) &&
+      !at(line, i + 7) && !at(line, i + 8) && !at(line, i + 9) && !at(line, i + 10)) ||
+    (!at(line, i) && !at(line, i + 1) && !at(line, i + 2) && !at(line, i + 3) &&
+      at(line, i + 4) && !at(line, i + 5) && at(line, i + 6) && at(line, i + 7) && at(line, i + 8) && !at(line, i + 9) && at(line, i + 10))
+  for (let r = 0; r < n; r++) {
+    const row = grid[r]!
+    for (let c = -4; c <= n - 7; c++) if (isFinderLike(row, c)) score += 40
+  }
+  for (let c = 0; c < n; c++) {
+    const col = grid.map((row) => row[c]!)
+    for (let r = -4; r <= n - 7; r++) if (isFinderLike(col, r)) score += 40
+  }
+  // N4: Dark module balance (+10 per 5% deviation from 50%)
+  let darkCount = 0
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (grid[r]![c]) darkCount++
+  score += Math.floor(Math.abs((darkCount * 100) / (n * n) - 50) / 5) * 10
   return score
 }
 
@@ -238,10 +267,13 @@ export function encodeQrMatrix(text: string): boolean[][] {
     setFunc(i, 6, i % 2 === 0)
   }
 
-  // Alignment patterns
-  for (const r of spec.align) {
-    for (const c of spec.align) {
-      if (isFunc[r]![c]) continue
+  // Alignment patterns (skip only the 3 finder-overlapping corners)
+  for (let ri = 0; ri < spec.align.length; ri++) {
+    for (let ci = 0; ci < spec.align.length; ci++) {
+      const last = spec.align.length - 1
+      if ((ri === 0 && ci === 0) || (ri === 0 && ci === last) || (ri === last && ci === 0)) continue
+      const r = spec.align[ri]!
+      const c = spec.align[ci]!
       for (let dr = -2; dr <= 2; dr++) {
         for (let dc = -2; dc <= 2; dc++) {
           const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1
@@ -311,7 +343,7 @@ export function encodeQrMatrix(text: string): boolean[][] {
     for (let i = 9; i < 15; i++) grid[14 - i]![8] = ((fb >>> (14 - i)) & 1) === 1
 
     for (let i = 0; i < 8; i++) grid[8]![n - 1 - i] = ((fb >>> i) & 1) === 1
-    for (let i = 0; i < 7; i++) grid[n - 7 + i]![8] = ((fb >>> (14 - i)) & 1) === 1
+    for (let i = 0; i < 7; i++) grid[n - 7 + i]![8] = ((fb >>> (8 + i)) & 1) === 1
 
     const s = penalty(grid)
     if (s < bestScore) {

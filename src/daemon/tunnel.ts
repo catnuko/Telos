@@ -337,6 +337,7 @@ export class RelayTunnelManager {
       outHeaders[low] = v
     }
     outHeaders['host'] = `${LOOPBACK_HOST}:${config.port}`
+    outHeaders['x-telos-via-relay'] = '1'
 
     const bodyBuf = msg.bodyB64 ? Buffer.from(msg.bodyB64, 'base64') : null
     if (bodyBuf) {
@@ -406,7 +407,7 @@ export class RelayTunnelManager {
   }
 
   private openLocalWsBridge(msg: Extract<RelayToDaemonMsg, { t: 'ws.open' }>): void {
-    const fwdHeaders: Record<string, string> = {}
+    const fwdHeaders: Record<string, string> = { 'x-telos-via-relay': '1' }
     for (const key of ['cookie', 'authorization', 'user-agent', 'x-telos-token', 'x-telos-client-id', 'x-forwarded-for', 'x-forwarded-proto']) {
       const raw = msg.headers[key]
       const val = Array.isArray(raw) ? raw[0] : raw

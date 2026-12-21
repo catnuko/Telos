@@ -3,11 +3,16 @@ import { createRelayServer } from './server'
 const port = Number(process.env.TELOS_RELAY_PORT ?? 8790)
 const host = process.env.TELOS_RELAY_HOST ?? '0.0.0.0'
 const baseDomain = (process.env.TELOS_RELAY_BASE_DOMAIN ?? 'relay.localhost').trim()
+const extraDomains = (process.env.TELOS_RELAY_EXTRA_DOMAINS ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
 const publicScheme = process.env.TELOS_RELAY_SCHEME === 'http' ? 'http' : 'https'
 const authToken = (process.env.TELOS_RELAY_AUTH_TOKEN ?? '').trim()
 
 const app = await createRelayServer({
   baseDomain,
+  extraDomains,
   publicScheme,
   authToken,
 })

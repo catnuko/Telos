@@ -1,9 +1,33 @@
 import { useMemo } from 'react'
 import { encodeQrMatrix } from '../qr'
 
+function shrinkPairUrlFallback(raw: string): string | null {
+  try {
+    const u = new URL(raw)
+    if (!u.searchParams.has('r') && !u.searchParams.has('n')) return null
+    u.searchParams.delete('r')
+    return u.toString()
+  } catch {
+    return null
+  }
+}
+
 export function QrCode({ value, size = 168 }: { value: string; size?: number }) {
   const { modules, path } = useMemo(() => {
-    const grid = encodeQrMatrix(value)
+    let grid: boolean[][] | null = null
+    try {
+      grid = encodeQrMatrix(value)
+    } catch {
+      const shorter = shrinkPairUrlFallback(value)
+      if (shorter) {
+        try {
+          grid = encodeQrMatrix(shorter)
+        } catch {
+          grid = null
+        }
+      }
+    }
+    if (!grid) return { modules: 0, path: '' }
     const n = grid.length
     const quiet = 3
     const parts: string[] = []
@@ -14,6 +38,26 @@ export function QrCode({ value, size = 168 }: { value: string; size?: number }) 
     }
     return { modules: n + quiet * 2, path: parts.join('') }
   }, [value])
+
+  if (modules === 0) {
+    return (
+      <div
+        className="qr-fallback"
+        style={{
+          width: size,
+          height: size,
+          display: 'grid',
+          placeItems: 'center',
+          padding: 12,
+          textAlign: 'center',
+          fontSize: 12,
+          color: 'var(--text-3)',
+        }}
+      >
+        链接较长，请点击下方「复制链接」配对
+      </div>
+    )
+  }
 
   return (
     <svg

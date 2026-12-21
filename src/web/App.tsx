@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AuthStatusBody, ServerMsg, Session, SettingsState } from '../shared/protocol'
 import { api, setUnauthorizedHandler } from './api'
-import { useStore } from './store'
+import { IosPushStack, useGlobalSheetGestures, useInteractiveDrawer } from './gestures'
+import { splitMainAndSideSessions, useStore, type ActiveSpace } from './store'
 import { AssistantSheet } from './components/AssistantSheet'
 import { AuthGate } from './components/AuthGate'
 import { ChatPanel } from './components/Chat'
+import { IconAlert, IconChevron } from './components/Icons'
 import { LiveWorkspace } from './components/LiveWorkspace'
 import { MobileTabBar } from './components/MobileTabBar'
-import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
-import { SpaceCanvas } from './components/SpaceCanvas'
+import { SpaceCanvas, SpaceSubpageView } from './components/SpaceCanvas'
 import { Toasts } from './components/Toasts'
 
 function useSocket(enabled: boolean, reconnectSeed: number) {
@@ -54,7 +55,7 @@ function useSocket(enabled: boolean, reconnectSeed: number) {
             socket?.close()
           }
         } catch {
-          // 忽略非法帧
+          // ignore malformed frame
         }
       }
     }
@@ -73,41 +74,133 @@ function useSocket(enabled: boolean, reconnectSeed: number) {
   }, [enabled, reconnectSeed, hydrate, apply, setConnected, setLiveBrowser, setKickedReason])
 }
 
-/** 同步移动端 visualViewport 真实可视高度，防止 iOS 软键盘遮挡底部聊天输入框。 */
-function useVisualViewportHeight(composerFocused: boolean): boolean {
+/**
+ * 同步移动端真实可视高度与固定底部安全区：
+ * 1. 在静止态采样并锁定 `--safe-bottom`，彻底消除 iOS WebKit 关闭键盘末尾 `env(safe-area-inset-bottom)` 从 0px 跳回 34px 导致的底栏高度闪烁。
+ * 2. 仅依据真实视口收缩量（带非对称迟滞）判定 `is-keyboard-open`，不再依赖可能失步的 `composerFocused`，并配合动画尾帧兜底采样，确保收起键盘后底栏 100% 稳定恢复。
+ */
+function useVisualViewportHeight(): boolean {
   const [keyboardShrunk, setKeyboardShrunk] = useState(false)
 
   useEffect(() => {
-    let baselineHeight = window.innerHeight
-    const update = () => {
-      const vv = window.visualViewport
-      const visibleH = Math.round(vv ? vv.height : window.innerHeight)
-      if (!composerFocused && visibleH > baselineHeight) {
-        baselineHeight = visibleH
+    const root = document.documentElement
+    const isNativeIosShell = /TelosMobile\//i.test(navigator.userAgent)
+    let baselineHeight = Math.max(window.innerHeight, Math.round(window.visualViewport?.height ?? 0))
+    let maxSafeBottom = 0
+    let wasShrunk = false
+    let settleTimers: number[] = []
+
+    const clearSettleTimers = () => {
+      for (const id of settleTimers) window.clearTimeout(id)
+      settleTimers = []
+    }
+
+    const syncSafeBottom = (isCurrentlyShrunk: boolean) => {
+      if (isCurrentlyShrunk) return
+      const probe = document.querySelector('.safe-area-probe') as HTMLElement | null
+      if (!probe) return
+      const pb = Math.round(parseFloat(window.getComputedStyle(probe).paddingBottom) || 0)
+      if (pb > maxSafeBottom) {
+        maxSafeBottom = pb
+        root.style.setProperty('--safe-bottom', `${maxSafeBottom}px`)
       }
-      document.documentElement.style.setProperty('--app-height', `${visibleH}px`)
+    }
+
+    const evaluate = () => {
+      const vv = window.visualViewport
+      const innerH = window.innerHeight
+      const vvH = vv ? Math.round(vv.height) : innerH
+      const visibleH = Math.min(innerH, vvH)
+      const highestNow = Math.max(innerH, vvH)
+
+      if (highestNow > baselineHeight) {
+        baselineHeight = highestNow
+      }
+
       const isNarrow = window.innerWidth <= 860
-      const shrunk = isNarrow && (baselineHeight - visibleH > 110 || (composerFocused && visibleH < 560))
-      setKeyboardShrunk(shrunk)
+      const delta = baselineHeight - visibleH
+      const nextShrunk = isNarrow && (wasShrunk ? delta > 36 : delta > 110)
+
+      if (nextShrunk) {
+        if (!isNativeIosShell) {
+          root.style.setProperty('--app-height', `${visibleH}px`)
+          if (window.scrollY !== 0) window.scrollTo(0, 0)
+        } else {
+          root.style.removeProperty('--app-height')
+        }
+      } else {
+        root.style.removeProperty('--app-height')
+      }
+
+      syncSafeBottom(nextShrunk)
+
+      if (wasShrunk && !nextShrunk) {
+        useStore.getState().setComposerFocused(false)
+        const active = document.activeElement
+        if (active instanceof HTMLElement && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+          active.blur()
+        }
+      }
+
+      if (wasShrunk !== nextShrunk) {
+        wasShrunk = nextShrunk
+        setKeyboardShrunk(nextShrunk)
+      }
     }
 
-    update()
+    const scheduleSettle = () => {
+      evaluate()
+      clearSettleTimers()
+      settleTimers = [
+        window.setTimeout(evaluate, 80),
+        window.setTimeout(evaluate, 200),
+        window.setTimeout(evaluate, 380),
+      ]
+    }
+
+    const onOrientationChange = () => {
+      baselineHeight = 0
+      maxSafeBottom = 0
+      root.style.removeProperty('--safe-bottom')
+      clearSettleTimers()
+      settleTimers = [
+        window.setTimeout(evaluate, 120),
+        window.setTimeout(evaluate, 360),
+      ]
+    }
+
+    evaluate()
+    const raf = window.requestAnimationFrame(() => evaluate())
+
     const vv = window.visualViewport
-    vv?.addEventListener('resize', update)
-    vv?.addEventListener('scroll', update)
-    window.addEventListener('resize', update)
-    window.addEventListener('orientationchange', () => {
-      baselineHeight = window.innerHeight
-      setTimeout(update, 120)
-    })
-    return () => {
-      vv?.removeEventListener('resize', update)
-      vv?.removeEventListener('scroll', update)
-      window.removeEventListener('resize', update)
-    }
-  }, [composerFocused])
+    vv?.addEventListener('resize', scheduleSettle)
+    vv?.addEventListener('scroll', evaluate)
+    window.addEventListener('resize', scheduleSettle)
+    window.addEventListener('focusin', scheduleSettle)
+    window.addEventListener('focusout', scheduleSettle)
+    window.addEventListener('touchend', scheduleSettle, { passive: true })
+    window.addEventListener('orientationchange', onOrientationChange)
 
-  return keyboardShrunk || (composerFocused && typeof window !== 'undefined' && window.innerWidth <= 800)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      clearSettleTimers()
+      vv?.removeEventListener('resize', scheduleSettle)
+      vv?.removeEventListener('scroll', evaluate)
+      window.removeEventListener('resize', scheduleSettle)
+      window.removeEventListener('focusin', scheduleSettle)
+      window.removeEventListener('focusout', scheduleSettle)
+      window.removeEventListener('touchend', scheduleSettle)
+      window.removeEventListener('orientationchange', onOrientationChange)
+    }
+  }, [])
+
+  return keyboardShrunk
+}
+
+function normalizeRootKey(space: ActiveSpace): string {
+  if (space === 'automations') return 'goals'
+  if (space === 'memory') return 'capabilities'
+  return space
 }
 
 export function App() {
@@ -121,16 +214,59 @@ export function App() {
   const connected = useStore((s) => s.connected)
   const hydrated = useStore((s) => s.hydrated)
   const sessions = useStore((s) => s.sessions)
+  const approvals = useStore((s) => s.approvals)
   const activeSpace = useStore((s) => s.activeSpace)
+  const selectedGoalId = useStore((s) => s.selectedGoalId)
+  const goalReturnSpace = useStore((s) => s.goalReturnSpace)
+  const settingsSubKey = useStore((s) => s.settingsSubKey)
+  const settingsReturnSpace = useStore((s) => s.settingsReturnSpace)
+  const capGroup = useStore((s) => s.capGroup)
+  const memSub = useStore((s) => s.memSub)
   const setActive = useStore((s) => s.setActive)
-  const settingsOpen = useStore((s) => s.settingsOpen)
-  const setSettingsOpen = useStore((s) => s.setSettingsOpen)
+  const popMobileNav = useStore((s) => s.popMobileNav)
   const setSettings = useStore((s) => s.setSettings)
+  const assistantSheetOpen = useStore((s) => s.assistantSheetOpen)
   const mobileDrawer = useStore((s) => s.mobileDrawer)
   const setMobileDrawer = useStore((s) => s.setMobileDrawer)
-  const composerFocused = useStore((s) => s.composerFocused)
-  const isKeyboardOpen = useVisualViewportHeight(composerFocused)
+  const sidebarCollapsed = useStore((s) => s.sidebarCollapsed)
+  const toggleSidebarCollapsed = useStore((s) => s.toggleSidebarCollapsed)
+  const isKeyboardOpen = useVisualViewportHeight()
   const bootstrapped = useRef(false)
+
+  // 计算当前是否处于推入二级页（Settings 子页 / 目标详情 / 能力分组 / 记忆档案）
+  const activePushKey = settingsSubKey
+    ? `settings:${settingsSubKey}`
+    : selectedGoalId
+      ? `goal:${selectedGoalId}`
+      : activeSpace === 'capabilities' && capGroup
+        ? `cap:${capGroup}`
+        : activeSpace === 'memory' && memSub
+          ? `mem:${memSub}`
+          : null
+
+  // 计算二级页下方的真实父级空间（例如从对话点「连接大脑」进入模型页，左滑返回时下方直接透出对话页！）
+  const effectiveBaseSpace: ActiveSpace = settingsSubKey && settingsReturnSpace
+    ? settingsReturnSpace
+    : selectedGoalId && goalReturnSpace
+      ? goalReturnSpace
+      : activeSpace
+
+  const pushDepth = settingsSubKey && settingsReturnSpace === 'capabilities' && capGroup
+    ? 2
+    : activePushKey
+      ? 1
+      : 0
+
+  useGlobalSheetGestures()
+  const { draggingDrawer, edgeDrawerZoneRef } = useInteractiveDrawer(Boolean(activePushKey))
+
+  const pendingApprovals = useMemo(
+    () =>
+      Object.values(approvals)
+        .filter((a) => a.status === 'pending')
+        .sort((a, b) => b.createdAt - a.createdAt),
+    [approvals],
+  )
 
   useEffect(() => {
     setUnauthorizedHandler(() => setAuth('locked', true))
@@ -154,19 +290,36 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && useStore.getState().mobileDrawer !== 'none') {
-        setMobileDrawer('none')
+      if (e.key === 'Escape') {
+        if (document.querySelector('.od-sheet-mask, .pop-scrim')) return
+        const st = useStore.getState()
+        if (st.assistantSheetOpen || st.liveWorkspaceOpen) return
+        if (st.popMobileNav()) {
+          e.preventDefault()
+          return
+        }
+        if (st.activeSpace === 'chat') {
+          const { mainSession } = splitMainAndSideSessions(st.sessions)
+          if (mainSession && st.activeSessionId && st.activeSessionId !== mainSession.id) {
+            e.preventDefault()
+            setActive(mainSession.id)
+          }
+        }
         return
       }
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return
       if (e.key === ',') {
         e.preventDefault()
-        setSettingsOpen(!useStore.getState().settingsOpen)
+        const st = useStore.getState()
+        st.setActiveSpace(st.activeSpace === 'settings' && !st.settingsSubKey ? 'chat' : 'settings')
+      } else if (e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        toggleSidebarCollapsed()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [setSettingsOpen, setMobileDrawer])
+  }, [setActive, toggleSidebarCollapsed])
 
   useEffect(() => {
     if (!connected || authStatus !== 'ok') return
@@ -179,7 +332,10 @@ export function App() {
     if (!connected || !hydrated || authStatus !== 'ok' || bootstrapped.current) return
     bootstrapped.current = true
     if (useStore.getState().sessions.length === 0) {
-      void api<Session>('/api/sessions', { method: 'POST', body: JSON.stringify({}) }).then((s) => setActive(s.id))
+      void api<Session>('/api/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ title: '主聊天' }),
+      }).then((s) => setActive(s.id))
     }
   }, [connected, hydrated, authStatus, sessions, setActive])
 
@@ -192,15 +348,15 @@ export function App() {
   }
 
   if (authStatus === 'locked') {
-    return <AuthGate onUnlocked={() => setAuth('ok', true)} />
+    return <AuthGate onUnlocked={(req = true) => setAuth('ok', req)} />
   }
 
   if (kickedReason) {
     return (
       <div className="auth-gate">
         <div className="auth-card" style={{ textAlign: 'center' }}>
-          <h2 style={{ margin: '0 0 8px', fontSize: 17 }}>连接已断开</h2>
-          <p style={{ margin: '0 0 16px', color: 'var(--muted)', fontSize: 13 }}>{kickedReason}</p>
+          <h2 style={{ margin: '0 0 8px', fontSize: 19 }}>连接已断开</h2>
+          <p style={{ margin: '0 0 18px', color: 'var(--muted)', fontSize: 14 }}>{kickedReason}</p>
           <button
             className="btn-primary auth-submit"
             onClick={() => {
@@ -219,20 +375,76 @@ export function App() {
     )
   }
 
+  const showGlobalInbox =
+    pendingApprovals.length > 0 &&
+    !assistantSheetOpen &&
+    mobileDrawer === 'none' &&
+    !(effectiveBaseSpace === 'chat' && pendingApprovals.some((a) => a.sessionId === useStore.getState().activeSessionId))
+
+  function jumpToPendingApproval() {
+    const first = pendingApprovals[0]
+    if (!first) return
+    if (first.sessionId) {
+      setActive(first.sessionId)
+    } else {
+      useStore.getState().setActiveSpace('goals')
+    }
+  }
+
+  // 当二级页是从「能力 -> 某分组」再推入「设置子页」时，底层保持渲染该能力分组二级页，支持连续两次右滑返回
+  const baseLayerContent =
+    pushDepth === 2 && capGroup ? (
+      <SpaceSubpageView pushKey={`cap:${capGroup}`} />
+    ) : (
+      <>
+        {effectiveBaseSpace === 'chat' ? <ChatPanel /> : <SpaceCanvas space={effectiveBaseSpace} />}
+        {showGlobalInbox && (
+          <button type="button" className="inbox-bar" onClick={jumpToPendingApproval}>
+            <span className="inbox-ico">
+              <IconAlert size={22} />
+            </span>
+            <span className="inbox-text">有 {pendingApprovals.length} 件事等你确认</span>
+            <span className="inbox-go">
+              <span>去处理</span>
+              <IconChevron size={16} />
+            </span>
+          </button>
+        )}
+        <MobileTabBar baseSpace={effectiveBaseSpace} />
+      </>
+    )
+
   return (
     <div
-      className={`app muse-shell${mobileDrawer !== 'none' ? ` mobile-drawer-${mobileDrawer}` : ''}${isKeyboardOpen ? ' is-keyboard-open' : ''}`}
+      className={`app muse-shell${mobileDrawer !== 'none' ? ` mobile-drawer-${mobileDrawer}` : ''}${draggingDrawer ? ' is-dragging-drawer' : ''}${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}${isKeyboardOpen ? ' is-keyboard-open' : ''}${selectedGoalId ? ' is-detail-open' : ''}`}
     >
       <Sidebar />
-      {activeSpace === 'chat' ? <ChatPanel /> : <SpaceCanvas />}
-      {mobileDrawer !== 'none' && (
-        <div className="drawer-backdrop" onClick={() => setMobileDrawer('none')} aria-hidden="true" />
+      <div className="stage-column">
+        {!activePushKey && mobileDrawer === 'none' && (
+          <div ref={edgeDrawerZoneRef} className="ios-edge-drawer-zone" aria-hidden="true" />
+        )}
+        <IosPushStack
+          activeKey={activePushKey}
+          depth={pushDepth}
+          baseKey={normalizeRootKey(effectiveBaseSpace)}
+          base={baseLayerContent}
+          detail={activePushKey ? <SpaceSubpageView pushKey={activePushKey} /> : null}
+          onPop={() => {
+            popMobileNav()
+          }}
+        />
+      </div>
+      {(mobileDrawer !== 'none' || draggingDrawer) && (
+        <div
+          className={`drawer-backdrop${draggingDrawer ? ' is-dragging' : ''}`}
+          onClick={() => setMobileDrawer('none')}
+          aria-hidden="true"
+        />
       )}
-      <MobileTabBar />
+      <div className="safe-area-probe" aria-hidden="true" />
       <Toasts />
       <AssistantSheet />
       <LiveWorkspace />
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
   )
 }

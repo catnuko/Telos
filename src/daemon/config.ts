@@ -109,6 +109,7 @@ export interface AppConfig {
 }
 
 export const LOOPBACK_HOST = ['127', '0', '0', '1'].join('.')
+export const DEFAULT_RELAY_SERVER_URL = 'https://relay.129-225-153-216.sslip.io'
 
 const PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
 
@@ -175,7 +176,7 @@ export const config: AppConfig = {
   lanEnabled: (process.env.TELOS_HOST ?? '').trim() === '0.0.0.0',
   publicUrl: (process.env.TELOS_PUBLIC_URL ?? '').trim().replace(/\/+$/, ''),
   relayEnabled: process.env.TELOS_RELAY_ENABLED === '1' || process.env.TELOS_RELAY_ENABLED === 'true',
-  relayServerUrl: (process.env.TELOS_RELAY_URL ?? '').trim().replace(/\/+$/, ''),
+  relayServerUrl: (process.env.TELOS_RELAY_URL?.trim() || DEFAULT_RELAY_SERVER_URL).replace(/\/+$/, ''),
   relayAuthToken: (process.env.TELOS_RELAY_AUTH_TOKEN ?? '').trim(),
 }
 

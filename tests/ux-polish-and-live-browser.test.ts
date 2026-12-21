@@ -139,7 +139,8 @@ test('UI & iOS code satisfies all 7 Muse/Magpie UX refinements and Muse center-a
   const settingsTsx = readFileSync('src/web/components/SettingsDialog.tsx', 'utf8')
   const liveWsTsx = readFileSync('src/web/components/LiveWorkspace.tsx', 'utf8')
   const stylesCss = readFileSync('src/web/styles.css', 'utf8')
-  const iosSwift = readFileSync('mobile/ios/Sources/TelosMobileApp.swift', 'utf8')
+  const iosNetSwift = readFileSync('mobile/ios/Sources/Core/TelosNetworking.swift', 'utf8')
+  const iosChatSwift = readFileSync('mobile/ios/Sources/Features/Chat/ChatTabView.swift', 'utf8')
 
   // 1. thinking-row 对齐包裹器
   assert.match(chatTsx, /thinking-row-wrap/)
@@ -149,9 +150,9 @@ test('UI & iOS code satisfies all 7 Muse/Magpie UX refinements and Muse center-a
   assert.match(settingsTsx, /已连接设备管理/)
   assert.match(settingsTsx, /\/api\/devices/)
 
-  // 3. iOS 软键盘避让 + Web visualViewport
-  assert.match(iosSwift, /\.ignoresSafeArea\(\.container,\s*edges:\s*\.bottom\)/)
-  assert.match(iosSwift, /TelosMobile\/1\.0/)
+  // 3. iOS 纯原生 SwiftUI 软键盘交互式收起 + Web visualViewport
+  assert.match(iosChatSwift, /\.safeAreaInset\(edge:\s*\.bottom/)
+  assert.match(iosNetSwift, /TelosMobile\/2\.0/)
   assert.match(stylesCss, /is-keyboard-open/)
 
   // 4. 非全屏圆角设置弹窗

@@ -167,9 +167,11 @@ test('Telos Relay server and Daemon tunnel multiplex HTTP pairing, REST APIs, an
   const prevWorkspace = config.workspace
   const prevPort = config.port
   const prevToken = config.accessToken
+  const prevPublicUrl = config.publicUrl
   const prevRelayEnabled = config.relayEnabled
   const prevRelayUrl = config.relayServerUrl
   const prevRelayAuth = config.relayAuthToken
+  config.publicUrl = ''
 
   config.home = dir
   config.workspace = dir
@@ -209,7 +211,7 @@ test('Telos Relay server and Daemon tunnel multiplex HTTP pairing, REST APIs, an
     assert.ok(st.nodeId)
     assert.equal(st.publicRelayUrl, `https://${st.nodeId}.relay.telos.test`)
 
-    // 1. 生成手机配对码自动把远程中继排在第一位
+    // 1. 未配置公网隧道时，生成手机配对码自动使用远程中继
     const pairCodeRes = await daemonApp.inject({
       method: 'POST',
       url: '/api/auth/pair-code',
@@ -217,6 +219,22 @@ test('Telos Relay server and Daemon tunnel multiplex HTTP pairing, REST APIs, an
     })
     const pairBody = pairCodeRes.json() as { code: string; endpoints: Array<{ url: string }> }
     assert.equal(pairBody.endpoints[0]?.url, `https://${st.nodeId}.relay.telos.test`)
+
+    // 1b. 同时配置公网隧道与远程中继时，互为备份且优先走公网隧道 (public priority 30 < relay priority 40)
+    config.publicUrl = 'https://telos-home.bookmark-sync.top'
+    const dualRes = await daemonApp.inject({
+      method: 'GET',
+      url: '/api/network/routes',
+      headers: { authorization: 'Bearer relay-e2e-pass' },
+    })
+    const dualRoutes = (dualRes.json() as { routes: Array<{ kind: string; priority: number; url: string }> }).routes
+    const pubIdx = dualRoutes.findIndex((r) => r.kind === 'public')
+    const relayIdx = dualRoutes.findIndex((r) => r.kind === 'relay')
+    assert.ok(pubIdx >= 0 && relayIdx >= 0)
+    assert.ok(pubIdx < relayIdx)
+    assert.equal(dualRoutes[pubIdx]?.priority, 30)
+    assert.equal(dualRoutes[relayIdx]?.priority, 40)
+    config.publicUrl = ''
 
     // 2. 手机从外网通过 Relay 子域名扫码，获取设备绑定 Cookie
     const relayBase = `http://${LOOPBACK_HOST}:${relayPort}`
@@ -290,6 +308,7 @@ test('Telos Relay server and Daemon tunnel multiplex HTTP pairing, REST APIs, an
     config.workspace = prevWorkspace
     config.port = prevPort
     config.accessToken = prevToken
+    config.publicUrl = prevPublicUrl
     config.relayEnabled = prevRelayEnabled
     config.relayServerUrl = prevRelayUrl
     config.relayAuthToken = prevRelayAuth
