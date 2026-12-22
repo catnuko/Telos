@@ -13,6 +13,7 @@ struct AssistantProfileSheet: View {
     @State private var nicknameDraft: String = ""
     @State private var showAvatarPhotoPicker: Bool = false
     @State private var selectedAvatarPhoto: PhotosPickerItem?
+    @State private var selectedActivity: ActivityEntry?
     @State private var selectedSchedule: TelosSchedule?
     @State private var showFullBrowserSheet: Bool = false
     @State private var editingDoc: EditablePersonaDoc?
@@ -173,6 +174,20 @@ struct AssistantProfileSheet: View {
         }
         .sheet(isPresented: $showPairQRSheet) {
             GeneratePairQRSheet(store: store)
+        }
+        .sheet(item: $selectedActivity) { entry in
+            ActivityRunDetailBottomSheet(
+                entry: entry,
+                store: store,
+                onOpenConversation: { sessionId in
+                    selectedActivity = nil
+                    store.selectSession(sessionId)
+                    store.selectedTab = .chat
+                    dismiss()
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $selectedSchedule) { schedule in
             ScheduleDetailBottomSheet(
@@ -344,51 +359,72 @@ struct AssistantProfileSheet: View {
         }
     }
 
-    // MARK: - Tab 1: 处理的事情 (IMG_9318.png)
+    // MARK: - Tab 1: 处理的事情 (IMG_9318.png & IMG_9332-2.png)
 
-    private struct ActivityEntry: Identifiable {
+    fileprivate struct ActivityEntry: Identifiable {
         let id: String
         let sessionId: String
         let title: String
+        let requestText: String
         let summary: String
+        let fullOutput: String
+        let status: String
+        let modelName: String?
+        let stepCount: Int
+        let errorText: String?
         let timestampMs: Double
         let isRunning: Bool
+        let isScheduled: Bool
     }
 
     private var activityGroups: [(header: String, items: [ActivityEntry])] {
         let allMessages = store.messagesById.values.sorted { $0.seq < $1.seq }
         let dispatcherRuns = store.runsById.values
-            .filter { $0.agent == "dispatcher" }
+            .filter { $0.agent == "dispatcher" || $0.scheduleId != nil }
             .sorted { $0.startedAt > $1.startedAt }
 
         var entries: [ActivityEntry] = []
         for run in dispatcherRuns {
             let sessionMsgs = allMessages.filter { $0.sessionId == run.sessionId }
-            let assistantMsg = sessionMsgs.last { $0.runId == run.id && $0.role == "assistant" }
+            let assistantMsgs = sessionMsgs.filter { $0.runId == run.id && $0.role == "assistant" }
+            let assistantMsg = assistantMsgs.last { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? assistantMsgs.last
             let userMsg = sessionMsgs.last {
                 $0.role == "user" && $0.createdAt <= run.startedAt + 2_000
             }
 
+            let promptLine: String = {
+                if let schedId = run.scheduleId, let sc = store.schedulesById[schedId] {
+                    return sc.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return userMsg?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }()
+
             let rawTitle: String = {
                 let t = run.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty && t != "主对话" && t != "新会话" && t != "新对话" {
+                let genericTitles: Set<String> = ["主对话", "新会话", "新对话", "主助手执行", "对话处理"]
+                if !t.isEmpty && !genericTitles.contains(t) {
                     return t
                 }
-                if let u = userMsg?.text.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty {
-                    return String(u.components(separatedBy: "\n").first?.prefix(36) ?? "")
+                if !promptLine.isEmpty {
+                    return String(promptLine.components(separatedBy: "\n").first?.prefix(28) ?? "")
                 }
                 return t.isEmpty ? "对话处理" : t
             }()
 
+            let fullOutput = assistantMsg?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
             let summary: String = {
                 if run.status == "running" {
-                    return "正在思考与调配工具执行（第 \(max(1, run.stepCount)) 步）…"
+                    return "正在处理中（第 \(max(1, run.stepCount)) 步）…"
                 }
                 if let err = run.error, !err.isEmpty {
                     return err
                 }
-                if let reply = assistantMsg?.text {
-                    let clean = Self.stripMarkdownPreview(reply)
+                if !promptLine.isEmpty && promptLine != rawTitle {
+                    return promptLine.replacingOccurrences(of: "\n", with: " ")
+                }
+                if !fullOutput.isEmpty {
+                    let clean = Self.stripMarkdownPreview(fullOutput)
                     if !clean.isEmpty { return clean }
                 }
                 let runTools = store.tools(forRunId: run.id)
@@ -403,9 +439,16 @@ struct AssistantProfileSheet: View {
                     id: run.id,
                     sessionId: run.sessionId,
                     title: rawTitle,
+                    requestText: promptLine,
                     summary: summary,
+                    fullOutput: fullOutput,
+                    status: run.status,
+                    modelName: run.model,
+                    stepCount: run.stepCount,
+                    errorText: run.error,
                     timestampMs: run.startedAt,
-                    isRunning: run.status == "running"
+                    isRunning: run.status == "running",
+                    isScheduled: run.scheduleId != nil
                 )
             )
         }
@@ -453,9 +496,7 @@ struct AssistantProfileSheet: View {
 
                     ForEach(group.items) { item in
                         Button {
-                            store.selectSession(item.sessionId)
-                            store.selectedTab = .chat
-                            dismiss()
+                            selectedActivity = item
                         } label: {
                             HStack(alignment: .top, spacing: 14) {
                                 ZStack {
@@ -466,9 +507,9 @@ struct AssistantProfileSheet: View {
                                         ProgressView()
                                             .controlSize(.small)
                                     } else {
-                                        Image(systemName: "circle.grid.2x2")
+                                        Image(systemName: item.isScheduled ? "clock.badge.checkmark" : "circle.grid.2x2")
                                             .font(.system(size: 18, weight: .medium))
-                                            .foregroundStyle(.primary.opacity(0.85))
+                                            .foregroundStyle(item.isScheduled ? Color.accentColor : .primary.opacity(0.85))
                                     }
                                 }
 
@@ -719,7 +760,7 @@ struct AssistantProfileSheet: View {
                     if !target.contains("://") { target = "https://" + target }
                     quickBrowserURL = ""
                     Task {
-                        await store.performBrowserAction(LiveBrowserActionPayload(action: "goto", url: target))
+                        await store.performBrowserAction(LiveBrowserActionPayload(action: "open", url: target))
                         showFullBrowserSheet = true
                     }
                 } label: {
@@ -743,9 +784,14 @@ struct AssistantProfileSheet: View {
                 if isActive {
                     Button {
                         Task {
+                            let returningControl = isUserMode
                             await store.performBrowserAction(
-                                LiveBrowserActionPayload(action: isUserMode ? "handback" : "takeover")
+                                LiveBrowserActionPayload(action: returningControl ? "handback" : "takeover")
                             )
+                            if returningControl {
+                                store.showToast(level: "info", text: "已交还给助手，正在自动继续处理…")
+                                dismiss()
+                            }
                         }
                     } label: {
                         Text(isUserMode ? "交还给助手" : "接管操作")
@@ -1047,7 +1093,7 @@ struct AssistantProfileSheet: View {
         .telosGlassCard(cornerRadius: 20)
     }
 
-    private static func stripMarkdownPreview(_ raw: String) -> String {
+    static func stripMarkdownPreview(_ raw: String) -> String {
         let lines = raw
             .components(separatedBy: "\n")
             .map { line in
@@ -1061,7 +1107,7 @@ struct AssistantProfileSheet: View {
         return lines.prefix(2).joined(separator: " ")
     }
 
-    private static func shortClockString(ms: Double) -> String {
+    static func shortClockString(ms: Double) -> String {
         let d = Date(timeIntervalSince1970: ms / 1000)
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -1219,6 +1265,436 @@ private struct ScheduleLeadingBadgeIcon: View {
     }
 }
 
+// MARK: - Activity Run Detail Bottom Sheet (IMG_9332-2.png)
+
+private struct ActivityRunDetailBottomSheet: View {
+    let entry: AssistantProfileSheet.ActivityEntry
+    @Bindable var store: TelosStore
+    let onOpenConversation: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var expandedToolIds: Set<String> = []
+
+    private var liveRun: TelosRun? {
+        store.runsById[entry.id]
+    }
+
+    private var currentStatus: String {
+        liveRun?.status ?? entry.status
+    }
+
+    private var runTools: [ToolCallRecord] {
+        store.tools(forRunId: entry.id)
+    }
+
+    private var currentOutput: String {
+        let msgs = store.messagesById.values
+            .filter { $0.runId == entry.id && $0.role == "assistant" }
+            .sorted { $0.seq < $1.seq }
+        if let latest = msgs.last(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.text {
+            return latest.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return entry.fullOutput
+    }
+
+    private var statusBadge: (text: String, fg: Color, bg: Color) {
+        switch currentStatus {
+        case "running":
+            return ("进行中", .blue, Color.blue.opacity(0.18))
+        case "failed":
+            return ("失败", .red, Color.red.opacity(0.18))
+        case "cancelled":
+            return ("已取消", .secondary, Color.primary.opacity(0.10))
+        default:
+            return ("已完成", .green, Color.green.opacity(0.18))
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Top Status Pill + Close Button
+                HStack(alignment: .center) {
+                    Text(statusBadge.text)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(statusBadge.fg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(statusBadge.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    if let model = liveRun?.model ?? entry.modelName, !model.isEmpty {
+                        Text(model)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer()
+
+                    if currentStatus == "running", let run = liveRun, run.agent == "dispatcher" {
+                        Button(role: .destructive) {
+                            Task {
+                                await store.cancelActiveRun()
+                                dismiss()
+                            }
+                        } label: {
+                            Label("终止", systemImage: "stop.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.red.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red)
+                    }
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .frame(width: 36, height: 36)
+                            .background(Color.primary.opacity(0.08), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Title, Request Subtitle & Timestamp
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(entry.title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.primary)
+
+                    if !entry.requestText.isEmpty && entry.requestText != entry.title {
+                        Text(entry.requestText)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary.opacity(0.88))
+                            .lineLimit(3)
+                    }
+
+                    Text(AssistantProfileSheet.shortClockString(ms: entry.timestampMs))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+
+                Divider()
+                    .opacity(0.45)
+
+                // Model Output / Result Summary
+                if let err = liveRun?.error ?? entry.errorText, !err.isEmpty {
+                    Text(err)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .lineSpacing(4)
+                } else if !currentOutput.isEmpty {
+                    Text(currentOutput)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary.opacity(0.9))
+                        .textSelection(.enabled)
+                        .lineSpacing(4)
+                } else if currentStatus == "running" {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在生成输出内容…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                // Execution Steps Timeline (MAIN / SCHEDULE)
+                if !runTools.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(entry.isScheduled ? "SCHEDULE" : "MAIN")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .tracking(0.8)
+                            .padding(.top, 8)
+                            .padding(.bottom, 12)
+
+                        ForEach(Array(runTools.enumerated()), id: \.element.id) { index, tool in
+                            toolTimelineRow(tool: tool, isLast: index == runTools.count - 1)
+                        }
+                    }
+                } else if let run = liveRun {
+                    HStack(spacing: 12) {
+                        Label("本次为纯模型回复，未调用外部工具", systemImage: "sparkles")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if run.tokenIn + run.tokenOut > 0 {
+                            Text("\(run.tokenIn + run.tokenOut) tokens")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 28)
+        }
+        .background(Color(.systemBackground))
+    }
+
+    @ViewBuilder
+    private func toolTimelineRow(tool: ToolCallRecord, isLast: Bool) -> some View {
+        let isExpanded = expandedToolIds.contains(tool.callId)
+        let title = Self.friendlyToolTitle(tool)
+        let subtitle = Self.friendlyToolSubtitle(tool)
+
+        HStack(alignment: .top, spacing: 12) {
+            // Timeline Icon + Vertical Dotted Connector
+            VStack(spacing: 0) {
+                Group {
+                    if tool.status == "running" {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else if tool.status == "error" || tool.status == "denied" {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 18, weight: .regular))
+                            .foregroundStyle(.orange)
+                    } else {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 18, weight: .regular))
+                            .foregroundStyle(.green)
+                    }
+                }
+                .frame(width: 22, height: 22)
+
+                if !isLast {
+                    DottedVerticalLine()
+                        .stroke(
+                            Color.secondary.opacity(0.35),
+                            style: StrokeStyle(lineWidth: 1.5, dash: [2, 3])
+                        )
+                        .frame(width: 2)
+                        .frame(minHeight: 28, maxHeight: .infinity)
+                        .padding(.vertical, 3)
+                }
+            }
+            .frame(width: 22)
+
+            // Tool Description + Expandable Raw Details
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if isExpanded {
+                            expandedToolIds.remove(tool.callId)
+                        } else {
+                            expandedToolIds.insert(tool.callId)
+                        }
+                    }
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(isExpanded ? nil : 2)
+
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                                    .lineLimit(isExpanded ? nil : 2)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(tool.name)
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            if let ms = tool.durationMs {
+                                Text("· \(Int(ms))ms")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Spacer()
+                            if let copyText = tool.error ?? tool.result ?? tool.args?.compactSummary, !copyText.isEmpty {
+                                Button {
+                                    UIPasteboard.general.string = copyText
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                } label: {
+                                    Label("复制", systemImage: "doc.on.doc")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if let args = tool.args?.compactSummary, !args.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("参数")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                Text(args)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+
+                        if let err = tool.error, !err.isEmpty {
+                            Text(err)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.red)
+                                .textSelection(.enabled)
+                        } else if let res = tool.result?.trimmingCharacters(in: .whitespacesAndNewlines), !res.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("输出")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                Text(String(res.prefix(2000)))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.primary.opacity(0.85))
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+            .padding(.bottom, isLast ? 4 : 14)
+        }
+    }
+
+    private static func argString(_ args: JSONValue?, keys: [String]) -> String? {
+        guard case .object(let dict) = args else { return nil }
+        for key in keys {
+            if case .string(let val) = dict[key] {
+                let clean = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { return clean }
+            }
+        }
+        return nil
+    }
+
+    private static func friendlyToolTitle(_ tool: ToolCallRecord) -> String {
+        switch tool.name {
+        case "browser_open":
+            if let url = argString(tool.args, keys: ["url"]) {
+                return "已打开页面：\(url)"
+            }
+            return "已打开网页"
+        case "browser_act":
+            let act = argString(tool.args, keys: ["action"]) ?? "操作"
+            if let ref = argString(tool.args, keys: ["ref"]) {
+                return "网页交互：\(act) (\(ref))"
+            }
+            return "网页交互：\(act)"
+        case "browser_close":
+            return "已关闭无头浏览器"
+        case "browser_screenshot":
+            return "已截取网页画面"
+        case "web_fetch":
+            if let url = argString(tool.args, keys: ["url"]) {
+                return "抓取网页：\(url)"
+            }
+            return "抓取网页内容"
+        case "fs_read":
+            if let p = argString(tool.args, keys: ["path", "file"]) {
+                return "读取 \(p)"
+            }
+            return "读取文件"
+        case "fs_write":
+            if let p = argString(tool.args, keys: ["path", "file"]) {
+                return "已编辑 \(p)"
+            }
+            return "写入文件"
+        case "fs_list":
+            if let p = argString(tool.args, keys: ["path", "dir"]) {
+                return "查看目录 \(p)"
+            }
+            return "查看工作区目录"
+        case "bash":
+            if let cmd = argString(tool.args, keys: ["command", "cmd"]) {
+                return "执行终端命令：\(String(cmd.prefix(48)))"
+            }
+            return "执行终端命令"
+        case "persona_read", "memory_read":
+            if let t = argString(tool.args, keys: ["target", "file"]) {
+                return "读取 ~/\(t)"
+            }
+            return "读取记忆档案"
+        case "persona_write", "memory_write":
+            if let t = argString(tool.args, keys: ["target", "file"]) {
+                return "已编辑 ~/\(t)"
+            }
+            return "更新记忆档案"
+        case "mcp_call":
+            let toolName = argString(tool.args, keys: ["tool", "name"]) ?? ""
+            return toolName.isEmpty ? "调用外部连接器" : "调用连接器：\(toolName)"
+        case "schedule_create":
+            if let n = argString(tool.args, keys: ["name"]) {
+                return "创建定时任务：\(n)"
+            }
+            return "创建定时任务"
+        case "task_create", "task_update":
+            if let t = argString(tool.args, keys: ["title"]) {
+                return "更新事务：\(t)"
+            }
+            return "更新事务记录"
+        case "resource_create", "resource_update":
+            if let n = argString(tool.args, keys: ["name"]) {
+                return "更新资源：\(n)"
+            }
+            return "更新资源池"
+        case "side_chat_create":
+            if let t = argString(tool.args, keys: ["title"]) {
+                return "创建旁聊：\(t)"
+            }
+            return "创建旁聊"
+        case "side_chat_list":
+            return "查看旁聊列表"
+        default:
+            return "调用 \(tool.name)"
+        }
+    }
+
+    private static func friendlyToolSubtitle(_ tool: ToolCallRecord) -> String {
+        if let err = tool.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+            return err.replacingOccurrences(of: "\n", with: " ")
+        }
+        if let res = tool.result?.trimmingCharacters(in: .whitespacesAndNewlines), !res.isEmpty {
+            let singleLine = res.replacingOccurrences(of: "\n", with: " ")
+            return String(singleLine.prefix(120))
+        }
+        if let args = tool.args?.compactSummary, !args.isEmpty {
+            return String(args.prefix(100))
+        }
+        return ""
+    }
+}
+
+private struct DottedVerticalLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        return path
+    }
+}
+
 // MARK: - Schedule Detail Bottom Sheet (matching IMG_9321.png 1:1)
 
 private struct ScheduleDetailBottomSheet: View {
@@ -1230,6 +1706,47 @@ private struct ScheduleDetailBottomSheet: View {
 
     private var current: TelosSchedule {
         store.schedulesById[schedule.id] ?? schedule
+    }
+
+    @ViewBuilder
+    private func scheduleRunRow(_ run: TelosRun) -> some View {
+        let timeLabel = "\(Self.dayAndWeekday(ms: run.startedAt)) \(Self.time24h(ms: run.startedAt))"
+        let statusLabel: String = {
+            switch run.status {
+            case "running": return "后台运行中"
+            case "failed": return "失败"
+            case "cancelled": return "已取消"
+            default: return "已完成"
+            }
+        }()
+        let statusColor: Color = run.status == "running" ? .accentColor : (run.status == "failed" ? .red : .secondary)
+        let reportText = store.messagesById.values.first(where: { $0.runId == run.id && $0.role == "assistant" })?.text
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(timeLabel)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(statusLabel)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(statusColor)
+            }
+            if let err = run.error, !err.isEmpty {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+            } else if let reportText, !reportText.isEmpty {
+                Text(AssistantProfileSheet.stripMarkdownPreview(reportText))
+                    .font(.caption)
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(3)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     var body: some View {
@@ -1365,8 +1882,11 @@ private struct ScheduleDetailBottomSheet: View {
                     .buttonStyle(.plain)
 
                     if showRunDetail {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("累计执行 \(current.runCount) 次 · Cron: \(current.cron)")
+                        let historyRuns = store.runsById.values
+                            .filter { $0.scheduleId == current.id }
+                            .sorted { $0.startedAt > $1.startedAt }
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("累计执行 \(current.runCount) 次 · 后台静默运行并汇报至主聊 · Cron: \(current.cron)")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                             Text(current.prompt)
@@ -1376,6 +1896,12 @@ private struct ScheduleDetailBottomSheet: View {
                                 Text("最近报错：\(err)")
                                     .font(.caption)
                                     .foregroundStyle(.red)
+                            }
+                            if !historyRuns.isEmpty {
+                                Divider().padding(.vertical, 2)
+                                ForEach(Array(historyRuns.prefix(8))) { run in
+                                    scheduleRunRow(run)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

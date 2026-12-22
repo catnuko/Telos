@@ -7,10 +7,24 @@ struct GenerativeUICardsStackView: View {
     @Bindable var store: TelosStore
 
     private var renderableTools: [ToolCallRecord] {
-        tools.filter { tool in
+        let candidates = tools.filter { tool in
+            if tool.name == "space_update_data" { return false }
             if tool.ui != nil { return true }
             if tool.name == "resource_create" && tool.status == "denied" { return true }
             return false
+        }
+        // 同一气泡或挂起栈内若针对同一个空间存在多次 space_card，仅保留最新一张，杜绝重复刷屏
+        var latestSpaceCallIdBySpaceId: [String: String] = [:]
+        for tool in candidates {
+            if tool.ui?.kind == "space_card", let spId = tool.ui?.space?.id, !spId.isEmpty {
+                latestSpaceCallIdBySpaceId[spId] = tool.callId
+            }
+        }
+        return candidates.filter { tool in
+            if tool.ui?.kind == "space_card", let spId = tool.ui?.space?.id, !spId.isEmpty {
+                return latestSpaceCallIdBySpaceId[spId] == tool.callId
+            }
+            return true
         }
     }
 
@@ -33,6 +47,14 @@ struct GenerativeUICardsStackView: View {
                         case "schedule_card":
                             if let sc = ui.schedule {
                                 InlineScheduleGenUICard(snapshot: sc, action: ui.action, store: store)
+                            }
+                        case "space_card":
+                            if let sp = ui.space {
+                                InlineSpaceGenUICard(snapshot: sp, action: ui.action, store: store)
+                            }
+                        case "side_chat_card":
+                            if let side = ui.sideChat {
+                                InlineSideChatGenUICard(snapshot: side, badge: ui.badge, store: store)
                             }
                         case "custom_card":
                             InlineCustomGenUICard(payload: ui, store: store)
@@ -690,7 +712,6 @@ struct InlineCustomGenUICard: View {
                                 .frame(maxWidth: .infinity)
                             }
                             .telosGlassButtonStyle(prominent: act.style == "primary")
-                            .disabled(store.activeRunningRun != nil)
                         }
                     }
                 }
@@ -700,3 +721,191 @@ struct InlineCustomGenUICard: View {
         .telosGlassCard(cornerRadius: 19, tint: accentColor.opacity(0.11), interactive: true)
     }
 }
+
+// MARK: - 6. Inline AI-Generated Space Card (Open Space App directly from Chat)
+
+private struct InlineSpaceGenUICard: View {
+    let snapshot: GenerativeUISpaceSnapshot
+    let action: String?
+    @Bindable var store: TelosStore
+
+    private var liveSpace: TelosSpaceSummary? {
+        store.spacesById[snapshot.id]
+    }
+
+    private var accentColor: Color {
+        switch (liveSpace?.accent ?? snapshot.accent ?? "blue").lowercased() {
+        case "cyan": return .cyan
+        case "indigo": return .indigo
+        case "purple": return .purple
+        case "green": return .green
+        case "amber": return .orange
+        case "rose": return .pink
+        default: return .blue
+        }
+    }
+
+    private var iconName: String {
+        TelosIconResolver.symbol(iconHint: liveSpace?.icon ?? snapshot.icon, kind: "space")
+    }
+
+    private var displayName: String {
+        liveSpace?.name ?? snapshot.name
+    }
+
+    private var displaySummary: String? {
+        let s = liveSpace?.summary ?? snapshot.summary ?? liveSpace?.description ?? snapshot.description
+        return s?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? s : nil
+    }
+
+    private var displayVersion: Int {
+        liveSpace?.version ?? snapshot.version ?? 1
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: iconName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(action == "updated" ? "已更新空间" : "已创建空间")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(accentColor.opacity(0.14), in: Capsule())
+
+                        Text("v\(displayVersion)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(displayName)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+            }
+
+            if let summary = displaySummary {
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                store.openSpace(snapshot.id)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.caption.weight(.semibold))
+                    Text("打开空间")
+                        .font(.footnote.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .telosGlassButtonStyle(prominent: true)
+        }
+        .padding(14)
+        .telosGlassCard(cornerRadius: 19, tint: accentColor.opacity(0.12), interactive: true)
+    }
+}
+
+// MARK: - 7. Inline Side Chat Card (Jump into Assistant-Created Side Chat)
+
+private struct InlineSideChatGenUICard: View {
+    let snapshot: GenerativeUISideChatSnapshot
+    let badge: String?
+    @Bindable var store: TelosStore
+
+    private var liveSession: TelosSession? {
+        store.sessions.first(where: { $0.id == snapshot.id })
+    }
+
+    private var isRemoved: Bool {
+        !store.sessions.isEmpty && liveSession == nil
+    }
+
+    private var displayTitle: String {
+        liveSession?.title ?? snapshot.title
+    }
+
+    private var latestPreview: String? {
+        let msgs = store.messagesById.values
+            .filter { $0.sessionId == snapshot.id && $0.intermediate != true && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { $0.seq < $1.seq }
+        if let last = msgs.last {
+            return last.text.replacingOccurrences(of: "\n", with: " ")
+        }
+        let fallback = snapshot.preview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return fallback.isEmpty ? nil : fallback
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(isRemoved ? Color.secondary : Color.indigo)
+                    .frame(width: 34, height: 34)
+                    .background((isRemoved ? Color.secondary : Color.indigo).opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(isRemoved ? "旁聊已删除" : (badge ?? "已创建旁聊"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(isRemoved ? Color.secondary : Color.indigo)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background((isRemoved ? Color.secondary : Color.indigo).opacity(0.14), in: Capsule())
+
+                        Text("平行对话")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(displayTitle)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(isRemoved ? Color.secondary : Color.primary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+            }
+
+            if let preview = latestPreview {
+                Text(preview)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            if !isRemoved {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.selectSession(snapshot.id)
+                    store.selectedTab = .chat
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.caption.weight(.semibold))
+                        Text(store.activeSession?.id == snapshot.id ? "当前正在此旁聊" : "进入旁聊")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .telosGlassButtonStyle(prominent: store.activeSession?.id != snapshot.id)
+            }
+        }
+        .padding(14)
+        .telosGlassCard(cornerRadius: 19, tint: Color.indigo.opacity(0.12), interactive: !isRemoved)
+    }
+}
+

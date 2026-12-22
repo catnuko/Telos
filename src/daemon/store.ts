@@ -9,6 +9,7 @@ import type {
   Run,
   Schedule,
   Session,
+  SpaceSummary,
   Task,
   ToolCallRecord,
   WireState,
@@ -25,6 +26,7 @@ export interface State {
   runs: Record<string, Run>
   approvals: Record<string, Approval>
   schedules: Record<string, Schedule>
+  spaces: Record<string, SpaceSummary>
 }
 
 export function emptyState(): State {
@@ -38,6 +40,7 @@ export function emptyState(): State {
     runs: {},
     approvals: {},
     schedules: {},
+    spaces: {},
   }
 }
 
@@ -124,6 +127,16 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       delete state.schedules[id]
       break
     }
+    case 'space.upsert': {
+      const sp = p as SpaceSummary
+      state.spaces[sp.id] = sp
+      break
+    }
+    case 'space.removed': {
+      const { id } = p as { id: string }
+      delete state.spaces[id]
+      break
+    }
     case 'state.snapshot': {
       const snap = p as Partial<Omit<State, 'seq'>>
       Object.assign(state, {
@@ -135,6 +148,7 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
         runs: snap.runs ?? {},
         approvals: snap.approvals ?? {},
         schedules: snap.schedules ?? {},
+        spaces: snap.spaces ?? {},
       })
       break
     }
@@ -157,6 +171,7 @@ export function toWireState(state: State): WireState {
     runs: Object.values(state.runs).sort((a, b) => a.startedAt - b.startedAt),
     approvals: Object.values(state.approvals).sort((a, b) => a.seq - b.seq),
     schedules: Object.values(state.schedules).sort((a, b) => b.updatedAt - a.updatedAt),
+    spaces: Object.values(state.spaces).sort((a, b) => b.updatedAt - a.updatedAt),
   }
 }
 
@@ -206,6 +221,7 @@ export class EventStore {
       runs: this.state.runs,
       approvals: this.state.approvals,
       schedules: this.state.schedules,
+      spaces: this.state.spaces,
     }
     const ev: HarnessEvent = {
       seq: this.state.seq + 1,

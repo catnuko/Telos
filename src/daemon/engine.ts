@@ -13,7 +13,8 @@ import {
   saveResourceSecret,
 } from './resource-secrets'
 import { computeNextRun, SchedulerLoop, validateCron } from './scheduler'
-import { listExternalServers, saveSettings } from './settings' 
+import { listExternalServers, saveSettings } from './settings'
+import * as spaceStore from './spaces' 
 import {
   coreExecutionTools,
   mainTools,
@@ -40,8 +41,13 @@ import type {
   RunAgent,
   Schedule,
   Session,
+  SpaceBundle,
+  SpaceContextPayload,
+  SpaceSummary,
   CreateResourceBody,
   Task,
+  UpdateSpaceDataBody,
+  UpsertSpaceBody,
   TaskAllocation,
   TaskPhase,
   TaskUsage,
@@ -113,6 +119,7 @@ const ACTION_TOOL_NAMES = new Set([
   'fs_write',
   'browser_open',
   'browser_act',
+  'browser_close',
   'browser_screenshot',
   'mcp_call',
 ])
@@ -150,6 +157,8 @@ interface RunOptions {
   title?: string
   systemOverride?: string
   input?: string
+  /** 内部协同触发说明（不写入可见聊天记录，仅作为本轮附加指令传给主控模型，如浏览器交还后自动接续） */
+  ephemeralPrompt?: string
   runId?: string
   modelId?: string | null
   modelTier?: ModelTier | null
@@ -157,6 +166,8 @@ interface RunOptions {
   maxTokens?: number
   budgetPreset?: BudgetPreset | null
   isScheduled?: boolean
+  scheduleId?: string | null
+  scheduleName?: string | null
 }
 
 function isProviderInstance(value: unknown): value is Provider {
@@ -168,6 +179,9 @@ export class Engine {
   private readonly memory = new Memory()
   private provider: Provider
   private readonly active = new Map<string, AbortController>()
+  private readonly activeSchedules = new Map<string, string>()
+  private readonly activeSpaceActions = new Map<string, string>()
+  private readonly pendingInterjections = new Map<string, Message[]>()
   private readonly approvals = new Map<string, (ok: boolean) => void>()
   private readonly scheduler: SchedulerLoop
 
@@ -184,7 +198,10 @@ export class Engine {
       (id) => {
         void this.triggerSchedule(id).catch((err: unknown) => {
           const sc = this.store.state.schedules[id]
-          if (sc?.sessionId) this.notice(sc.sessionId, 'error', `定时任务「${sc.name}」触发失败：${errorText(err)}`)
+          const targetSessionId = this.findMainSessionId()
+          if (sc && targetSessionId) {
+            this.notice(targetSessionId, 'error', `定时任务「${sc.name}」触发失败：${errorText(err)}`)
+          }
         })
       },
     )
@@ -247,6 +264,7 @@ export class Engine {
     this.memory.load()
     this.purgeLegacyAutoResources()
     this.syncExternalResources()
+    this.syncSpacesFromDisk()
     this.reconcileCrashedRuns()
     this.reconcileSchedules()
     this.refreshSystemPromptMirror()
@@ -386,7 +404,11 @@ export class Engine {
   }
 
   createSession(title = '新会话'): Session {
-    const now = Date.now()
+    const maxCreatedAt = Object.values(this.store.state.sessions).reduce(
+      (maxTs, item) => Math.max(maxTs, item.createdAt),
+      0,
+    )
+    const now = Math.max(Date.now(), maxCreatedAt + 1)
     const session: Session = { id: newId('ses'), title, createdAt: now, updatedAt: now }
     this.store.append('session.upsert', session)
     return session
@@ -396,6 +418,87 @@ export class Engine {
     const existing = this.store.state.sessions[sessionId]
     if (existing) return existing
     throw new Error(`会话不存在：${sessionId}`)
+  }
+
+  private findMainSessionId(): string | null {
+    const sessions = Object.values(this.store.state.sessions)
+    if (!sessions.length) return null
+    sessions.sort((a, b) => a.createdAt - b.createdAt)
+    return sessions[0]!.id
+  }
+
+  ensureMainSession(): Session {
+    const sessions = Object.values(this.store.state.sessions)
+    if (sessions.length > 0) {
+      sessions.sort((a, b) => a.createdAt - b.createdAt)
+      return sessions[0]!
+    }
+    return this.createSession('主聊')
+  }
+
+  listSideChats(): Array<{
+    id: string
+    title: string
+    updatedAt: number
+    messageCount: number
+    lastPreview: string
+  }> {
+    const mainId = this.findMainSessionId()
+    const allMsgs = Object.values(this.store.state.messages).sort((a, b) => a.seq - b.seq)
+    return Object.values(this.store.state.sessions)
+      .filter((s) => s.id !== mainId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((s) => {
+        const msgs = allMsgs.filter(
+          (m) => m.sessionId === s.id && !m.intermediate && m.text.trim().length > 0,
+        )
+        const last = msgs[msgs.length - 1]
+        return {
+          id: s.id,
+          title: s.title,
+          updatedAt: s.updatedAt,
+          messageCount: msgs.length,
+          lastPreview: last ? last.text.replace(/\s+/g, ' ').slice(0, 80) : '',
+        }
+      })
+  }
+
+  createSideChat(input: {
+    title: string
+    initialMessage?: string
+    promptToRun?: string
+  }): Session {
+    this.ensureMainSession()
+    const cleanTitle = input.title.trim() || '新旁聊'
+    const side = this.createSession(cleanTitle)
+    const cleanInit = input.initialMessage?.trim() ?? ''
+    const cleanPrompt = input.promptToRun?.trim() ?? ''
+
+    if (cleanInit && !cleanPrompt) {
+      const msg: Message = {
+        id: newId('msg'),
+        seq: this.store.state.seq + 1,
+        sessionId: side.id,
+        runId: null,
+        role: 'assistant',
+        agent: 'dispatcher',
+        text: cleanInit,
+        createdAt: Date.now(),
+      }
+      this.store.append('message.upsert', msg, side.id)
+      this.store.append('session.upsert', { ...side, updatedAt: Date.now() })
+    } else if (cleanPrompt) {
+      const directive = [
+        `[系统协同：你在主聊中刚刚为用户创建了这个专属旁聊「${cleanTitle}」。]`,
+        ...(cleanInit ? [`背景上下文：${cleanInit}`] : []),
+        '请直接围绕以下主题给出清晰、自然的首轮回复或方案（无需重复寒暄）：',
+        cleanPrompt,
+      ].join('\n\n')
+      void this.runMainAgent(side.id, null, false, directive).catch((err: unknown) => {
+        this.notice(side.id, 'error', `旁聊首轮初始化中断：${errorText(err)}`)
+      })
+    }
+    return side
   }
 
   deleteSession(sessionId: string): void {
@@ -415,7 +518,6 @@ export class Engine {
     opts?: { budgetPreset?: BudgetPreset | null; attachments?: Attachment[] },
   ): Message {
     const session = this.ensureSession(sessionId)
-    if (this.isBusy(sessionId)) throw new Error('该会话正在执行中，请等待当前任务结束')
     const seq = this.store.state.seq + 1
     const attachments = opts?.attachments?.length ? opts.attachments : undefined
     const cleanText = text.trim()
@@ -438,10 +540,57 @@ export class Engine {
       updatedAt: Date.now(),
     }
     this.store.append('session.upsert', patch)
+
+    // 支持随时插话（Mid-Run Interjection）：若当前会话正在运行，入队让模型跑完当前单步后下一轮立即看到新消息
+    if (this.isBusy(sessionId)) {
+      const queue = this.pendingInterjections.get(sessionId) ?? []
+      queue.push(message)
+      this.pendingInterjections.set(sessionId, queue)
+      return message
+    }
+
     void this.runMainAgent(sessionId, opts?.budgetPreset ?? null, false).catch((err: unknown) => {
       this.notice(sessionId, 'error', `运行中断：${errorText(err)}`)
     })
     return message
+  }
+
+  /** 用户在实时浏览器接管操作完毕并点击「交还给助手」后，自动唤醒主聊模型继续执行未竟任务（零伪造用户消息气泡） */
+  async resumeAfterBrowserHandback(handoffSummary: string): Promise<{ resumed: boolean; sessionId: string }> {
+    const mainSessionId = this.findMainSessionId()
+    if (!mainSessionId) return { resumed: false, sessionId: '' }
+    const hasConversation = Object.values(this.store.state.messages).some((m) => m.sessionId === mainSessionId)
+    if (!hasConversation) {
+      return { resumed: false, sessionId: mainSessionId }
+    }
+
+    const resumeDirective = [
+      '[系统协同通知：用户刚刚在实时浏览器中完成了接管操作（如登录、二次验证码填写或页面确认），并主动点击了「交还给助手」。]',
+      '请直接根据下方最新页面状态，接着往下完成用户刚才交代的任务，无需再让用户发消息提醒；若任务已全部完成，请简洁向用户汇报并调用 browser_close 关闭浏览器。',
+      '',
+      handoffSummary,
+    ].join('\n')
+
+    if (this.isBusy(mainSessionId)) {
+      const queue = this.pendingInterjections.get(mainSessionId) ?? []
+      queue.push({
+        id: `sys-handback-${Date.now()}`,
+        seq: this.store.state.seq,
+        sessionId: mainSessionId,
+        runId: null,
+        role: 'user',
+        agent: null,
+        text: resumeDirective,
+        createdAt: Date.now(),
+      })
+      this.pendingInterjections.set(mainSessionId, queue)
+      return { resumed: true, sessionId: mainSessionId }
+    }
+
+    void this.runMainAgent(mainSessionId, null, false, resumeDirective).catch((err: unknown) => {
+      this.notice(mainSessionId, 'error', `浏览器交还后自动继续受阻：${errorText(err)}`)
+    })
+    return { resumed: true, sessionId: mainSessionId }
   }
 
   isBusy(sessionId: string): boolean {
@@ -576,23 +725,23 @@ export class Engine {
     this.store.append('schedule.removed', { id })
   }
 
-  /** 触发一次后台定时任务（未显式指定专用档位时，自动走高性价比 schedule 路由）。 */
+  /** 触发一次后台定时任务：静默在后台执行，不创建旁聊、不伪造用户发言，完成后以助手身份主动汇报至主聊。 */
   async triggerSchedule(id: string): Promise<{ schedule: Schedule; sessionId: string }> {
     const current = this.store.state.schedules[id]
     if (!current) throw new Error(`定时任务不存在：${id}`)
-    let sessionId = current.sessionId
-    if (!sessionId || !this.store.state.sessions[sessionId]) {
-      const created = this.createSession(`定时 · ${current.name}`)
-      sessionId = created.id
+    if (this.activeSchedules.has(id)) {
+      throw new Error(`定时任务「${current.name}」正在后台执行中，已跳过本次触发`)
     }
-    if (this.isBusy(sessionId)) {
-      throw new Error(`定时任务「${current.name}」的会话正在执行中，已跳过本次触发`)
-    }
+
+    const mainSession = this.ensureMainSession()
+    const sessionId = mainSession.id
+    const runId = newId('run')
+    this.activeSchedules.set(id, runId)
 
     const now = Date.now()
     const running: Schedule = {
       ...current,
-      sessionId,
+      sessionId: null,
       lastRunAt: now,
       nextRunAt: current.enabled ? computeNextRun(current.cron, now) : null,
       lastStatus: 'running',
@@ -602,45 +751,365 @@ export class Engine {
     }
     this.store.append('schedule.upsert', running, sessionId)
 
-    const seq = this.store.state.seq + 1
-    const message: Message = {
-      id: newId('msg'),
-      seq,
-      sessionId,
-      runId: null,
-      role: 'user',
-      agent: null,
-      text: `[定时任务 · ${current.name}]\n${current.prompt}`,
-      createdAt: Date.now(),
-    }
-    this.store.append('message.upsert', message, sessionId)
-    this.touchSession(sessionId)
-
-    void this.runMainAgent(sessionId, current.budgetPreset ?? null, !current.budgetPreset)
+    void this.runScheduledBackground(running, sessionId, runId)
       .then(() => {
         const latest = this.store.state.schedules[id]
         if (!latest) return
         this.store.append('schedule.upsert', {
           ...latest,
+          sessionId: null,
           lastStatus: 'ok',
           lastError: null,
           updatedAt: Date.now(),
         })
       })
       .catch((err: unknown) => {
+        const errMsg = errorText(err)
         const latest = this.store.state.schedules[id]
         if (latest) {
           this.store.append('schedule.upsert', {
             ...latest,
+            sessionId: null,
             lastStatus: 'error',
-            lastError: errorText(err),
+            lastError: errMsg,
             updatedAt: Date.now(),
           })
         }
-        this.notice(sessionId, 'error', `定时任务「${current.name}」执行失败：${errorText(err)}`)
+        const failReport: Message = {
+          id: newId('msg'),
+          seq: this.store.state.seq + 1,
+          sessionId,
+          runId,
+          role: 'assistant',
+          agent: 'dispatcher',
+          text: `定时任务「${current.name}」本次后台执行未成功：${errMsg}`,
+          scheduleId: current.id,
+          scheduleName: current.name,
+          createdAt: Date.now(),
+        }
+        this.store.append('message.upsert', failReport, sessionId)
+        this.touchSession(sessionId)
+      })
+      .finally(() => {
+        if (this.activeSchedules.get(id) === runId) {
+          this.activeSchedules.delete(id)
+        }
       })
 
     return { schedule: running, sessionId }
+  }
+
+  private async runScheduledBackground(schedule: Schedule, mainSessionId: string, runId: string): Promise<void> {
+    const route = this.resolveRuntimeRoute('schedule', schedule.budgetPreset ?? null)
+    const baseSystem = this.refreshSystemPromptMirror(route.preset)
+    const scheduledSystem = [
+      baseSystem,
+      '',
+      '## 后台定时任务执行模式',
+      `你正在后台自动执行定时任务「${schedule.name}」（Cron: ${schedule.cron}）。`,
+      '- 你的最终回复会以助手主动汇报的形式直接发送到主聊中，请直接面向用户呈现清晰、精炼的执行结果或结论。',
+      '- 不要复述触发指令，也不要假装这是用户刚刚发来的聊天消息；必要时直接调用工具获取最新实时信息后再汇报。',
+    ].join('\n')
+
+    const res = await this.runAgent({
+      sessionId: mainSessionId,
+      agent: 'worker',
+      runId,
+      title: `定时 · ${schedule.name}`,
+      tools: mainTools,
+      systemOverride: scheduledSystem,
+      input: `请执行以下定时任务并整理结果向用户汇报：\n\n任务名称：${schedule.name}\n执行要求：${schedule.prompt}`,
+      modelTier: route.modelTier,
+      maxSteps: route.maxSteps,
+      maxTokens: route.maxTokens,
+      budgetPreset: route.preset,
+      isScheduled: true,
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+    })
+
+    const reportText = res.text.trim() || `已完成定时任务「${schedule.name}」的后台执行。`
+    const reportMessage: Message = {
+      id: newId('msg'),
+      seq: this.store.state.seq + 1,
+      sessionId: mainSessionId,
+      runId: res.runId,
+      role: 'assistant',
+      agent: 'dispatcher',
+      text: reportText,
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      createdAt: Date.now(),
+    }
+    this.store.append('message.upsert', reportMessage, mainSessionId)
+    this.touchSession(mainSessionId)
+
+    const usedTools = Object.values(this.store.state.tools)
+      .filter((t) => t.runId === res.runId)
+      .map((t) => t.name)
+    if (usedTools.some((name) => ACTION_TOOL_NAMES.has(name)) && schedule.prompt.trim()) {
+      this.recordDirectEpisode({
+        sessionId: mainSessionId,
+        runId: res.runId,
+        promptText: `[定时任务 · ${schedule.name}] ${schedule.prompt}`,
+        outcome: 'completed',
+        blockerCode: null,
+      })
+    }
+  }
+
+  /* ── 交互式个人空间（Spaces Mini-Apps） ───────────────────── */
+
+  private syncSpacesFromDisk(): void {
+    const diskSpaces = spaceStore.listSpaces(config.home)
+    const diskIds = new Set(diskSpaces.map((s) => s.id))
+    for (const sp of diskSpaces) {
+      const existing = this.store.state.spaces[sp.id]
+      if (!existing || existing.updatedAt !== sp.updatedAt || existing.version !== sp.version) {
+        this.store.append('space.upsert', sp)
+      }
+    }
+    for (const existingId of Object.keys(this.store.state.spaces)) {
+      if (!diskIds.has(existingId)) {
+        this.store.append('space.removed', { id: existingId })
+      }
+    }
+  }
+
+  listSpaces(): SpaceSummary[] {
+    return Object.values(this.store.state.spaces).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  exportAllSpaceBundles(): SpaceBundle[] {
+    return spaceStore.exportAllSpaceBundles(config.home)
+  }
+
+  getSpaceBundle(id: string): SpaceBundle | null {
+    return spaceStore.getSpaceBundle(id, config.home)
+  }
+
+  upsertSpace(input: UpsertSpaceBody): SpaceBundle {
+    const cleanId = spaceStore.sanitizeSpaceId(input.id)
+    const prev = spaceStore.getSpaceBundle(cleanId, config.home)
+    let scheduleId: string | null | undefined = prev?.space.scheduleId ?? null
+
+    if (input.autoRefreshCron !== undefined) {
+      const nextCron = (input.autoRefreshCron ?? '').trim()
+      if (nextCron) {
+        validateCron(nextCron)
+        const displayName = (input.name ?? prev?.space.name ?? cleanId).trim()
+        const promptBody =
+          (input.autoRefreshPrompt ?? prev?.space.autoRefreshPrompt ?? '').trim() ||
+          `请检查与更新空间「${displayName}」（id: ${cleanId}）的最新数据，并调用 space_update_data 更新该空间的 data.json 与摘要。`
+        const fullPrompt = `[空间自动刷新 · ${displayName} (${cleanId})]\n${promptBody}\n完成后请调用 space_update_data 更新 id=${cleanId} 的 data.json 与 summary。`
+        if (scheduleId && this.store.state.schedules[scheduleId]) {
+          this.patchSchedule(scheduleId, {
+            name: `空间刷新 · ${displayName}`,
+            cron: nextCron,
+            prompt: fullPrompt,
+            enabled: true,
+          })
+        } else {
+          const created = this.createSchedule({
+            name: `空间刷新 · ${displayName}`,
+            cron: nextCron,
+            prompt: fullPrompt,
+            enabled: true,
+          })
+          scheduleId = created.id
+        }
+      } else {
+        if (scheduleId && this.store.state.schedules[scheduleId]) {
+          try {
+            this.deleteSchedule(scheduleId)
+          } catch {
+            // ignore
+          }
+        }
+        scheduleId = null
+      }
+    }
+
+    const bundle = spaceStore.upsertSpace({ ...input, id: cleanId, scheduleId }, config.home)
+    this.store.append('space.upsert', bundle.space)
+    return bundle
+  }
+
+  updateSpaceData(id: string, body: UpdateSpaceDataBody): SpaceBundle {
+    const bundle = spaceStore.updateSpaceData(
+      id,
+      body.data,
+      { mode: body.mode, summary: body.summary, badge: body.badge },
+      config.home,
+    )
+    this.store.append('space.upsert', bundle.space)
+    return bundle
+  }
+
+  rollbackSpace(id: string, version?: number): SpaceBundle {
+    const bundle = spaceStore.rollbackSpace(id, version, config.home)
+    this.store.append('space.upsert', bundle.space)
+    return bundle
+  }
+
+  deleteSpace(id: string): boolean {
+    const removed = spaceStore.deleteSpace(id, config.home)
+    if (!removed) return false
+    if (removed.scheduleId && this.store.state.schedules[removed.scheduleId]) {
+      try {
+        this.deleteSchedule(removed.scheduleId)
+      } catch {
+        // ignore
+      }
+    }
+    this.store.append('space.removed', { id: removed.id })
+    return true
+  }
+
+  buildSpaceContext(scope?: string): SpaceContextPayload {
+    const cleanScope = (scope ?? 'all').trim().toLowerCase()
+    const includeAll = !cleanScope || cleanScope === 'all'
+    const SECRET_KEY_RE = /(secret|token|password|passwd|apikey|api_key|private_key|credential)/i
+
+    const resources =
+      includeAll || cleanScope === 'resources'
+        ? Object.values(this.store.state.resources)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map((r) => {
+              let safeFields: Record<string, string> | undefined
+              if (r.fields && r.kind !== 'api_key') {
+                const filtered: Record<string, string> = {}
+                for (const [k, v] of Object.entries(r.fields)) {
+                  if (SECRET_KEY_RE.test(k)) continue
+                  filtered[k] = v
+                }
+                if (Object.keys(filtered).length > 0) safeFields = filtered
+              }
+              return {
+                id: r.id,
+                kind: r.kind,
+                ...(r.categoryLabel ? { categoryLabel: r.categoryLabel } : {}),
+                ...(r.icon ? { icon: r.icon } : {}),
+                name: r.name,
+                description: r.description,
+                ...(safeFields ? { fields: safeFields } : {}),
+                tags: r.tags,
+                online: r.online,
+                updatedAt: r.updatedAt,
+              }
+            })
+        : []
+
+    const tasks =
+      includeAll || cleanScope === 'tasks'
+        ? Object.values(this.store.state.tasks)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map((t) => ({
+              id: t.id,
+              title: t.title,
+              objective: t.objective,
+              phase: t.phase,
+              updatedAt: t.updatedAt,
+            }))
+        : []
+
+    const schedules =
+      includeAll || cleanScope === 'schedules'
+        ? Object.values(this.store.state.schedules)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map((sc) => ({
+              id: sc.id,
+              name: sc.name,
+              cron: sc.cron,
+              enabled: sc.enabled,
+              lastRunAt: sc.lastRunAt,
+              nextRunAt: sc.nextRunAt,
+              lastStatus: sc.lastStatus,
+            }))
+        : []
+
+    const spaces = includeAll || cleanScope === 'spaces' ? this.listSpaces() : []
+    return { resources, tasks, schedules, spaces }
+  }
+
+  async triggerSpaceAction(
+    id: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; runId: string; message: string }> {
+    const bundle = this.getSpaceBundle(id)
+    if (!bundle) throw new Error(`空间不存在：${id}`)
+    const spaceId = bundle.space.id
+    if (this.activeSpaceActions.has(spaceId)) {
+      throw new Error(`空间「${bundle.space.name}」正在后台刷新中，请稍候`)
+    }
+    const mainSessionId = this.findMainSessionId() ?? this.createSession('主对话').id
+    const runId = newId('run')
+    this.activeSpaceActions.set(spaceId, runId)
+
+    void this.runSpaceActionBackground(bundle, mainSessionId, runId, action, payload)
+      .catch((err: unknown) => {
+        this.notice(mainSessionId, 'error', `空间「${bundle.space.name}」执行失败：${errorText(err)}`)
+      })
+      .finally(() => {
+        if (this.activeSpaceActions.get(spaceId) === runId) {
+          this.activeSpaceActions.delete(spaceId)
+        }
+      })
+
+    return {
+      ok: true,
+      runId,
+      message: `已开始在后台为空间「${bundle.space.name}」执行 ${action}`,
+    }
+  }
+
+  private async runSpaceActionBackground(
+    bundle: SpaceBundle,
+    mainSessionId: string,
+    runId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<void> {
+    const sp = bundle.space
+    const route = this.resolveRuntimeRoute('schedule', null)
+    const baseSystem = this.refreshSystemPromptMirror(route.preset)
+    const spaceSystem = [
+      baseSystem,
+      '',
+      '## 空间后台数据刷新与动作执行模式',
+      `你正在后台响应交互式空间「${sp.name}」（id=${sp.id}）触发的动作「${action}」。`,
+      '- 请先采集或核实最新实时数据，再务必调用 `space_update_data` 将更新后的结构化数据写回该空间的 data.json，并同步更新 `summary` 与 `badge`。',
+      '- 如仅需刷新数据，不要重写 HTML；本次执行为静默后台更新，无需输出长篇聊天文本。',
+    ].join('\n')
+
+    const payloadBlock =
+      payload && Object.keys(payload).length > 0
+        ? `\n附带参数：${JSON.stringify(payload)}`
+        : ''
+    const refreshGuide = sp.autoRefreshPrompt
+      ? `\n该空间的刷新说明：${sp.autoRefreshPrompt}`
+      : ''
+    const input = [
+      `请响应空间「${sp.name}」（id=${sp.id}）的动作：${action}${payloadBlock}${refreshGuide}`,
+      `当前 data.json 快照：\n${JSON.stringify(bundle.data, null, 2).slice(0, 6000)}`,
+      `完成后调用 space_update_data(id="${sp.id}", ...) 写回最新数据。`,
+    ].join('\n\n')
+
+    await this.runAgent({
+      sessionId: mainSessionId,
+      agent: 'worker',
+      runId,
+      title: `空间刷新 · ${sp.name}`,
+      tools: mainTools,
+      systemOverride: spaceSystem,
+      input,
+      modelTier: route.modelTier,
+      maxSteps: route.maxSteps,
+      maxTokens: route.maxTokens,
+      budgetPreset: route.preset,
+      isScheduled: true,
+    })
   }
 
   /* ── 任务看板 ─────────────────────────────────────────── */
@@ -924,18 +1393,21 @@ export class Engine {
     tasks?: Task[]
     resources?: Array<CreateResourceBody & { id?: string; createdAt?: number; updatedAt?: number; online?: boolean }>
     personaFiles?: Array<{ target: string; content: string }>
+    spaces?: SpaceBundle[]
   }): {
     mergedSessions: number
     mergedMessages: number
     mergedTasks: number
     mergedResources: number
     mergedPersona: number
+    mergedSpaces: number
   } {
     let mergedSessions = 0
     let mergedMessages = 0
     let mergedTasks = 0
     let mergedResources = 0
     let mergedPersona = 0
+    let mergedSpaces = 0
 
     for (const s of delta.sessions ?? []) {
       if (!s?.id || !s.title) continue
@@ -1097,11 +1569,23 @@ export class Engine {
       }
     }
 
+    for (const spBundle of delta.spaces ?? []) {
+      try {
+        const merged = spaceStore.mergeStandaloneSpaceBundle(spBundle, config.home)
+        if (merged) {
+          this.store.append('space.upsert', merged.space)
+          mergedSpaces += 1
+        }
+      } catch {
+        // ignore invalid standalone space bundle
+      }
+    }
+
     if (mergedResources > 0) {
       this.refreshSystemPromptMirror()
     }
 
-    return { mergedSessions, mergedMessages, mergedTasks, mergedResources, mergedPersona }
+    return { mergedSessions, mergedMessages, mergedTasks, mergedResources, mergedPersona, mergedSpaces }
   }
 
   /* ── 全能主脑运行 + 并行/跨设备子代理 ──────────────────── */
@@ -1110,39 +1594,45 @@ export class Engine {
     sessionId: string,
     budgetPreset: BudgetPreset | null = null,
     isScheduled = false,
+    ephemeralPrompt?: string,
   ): Promise<void> {
-    const route = this.resolveRuntimeRoute(isScheduled ? 'schedule' : 'main', budgetPreset)
-    const lastUserMsg =
-      Object.values(this.store.state.messages)
-        .filter((m) => m.sessionId === sessionId && m.role === 'user')
-        .sort((a, b) => a.seq - b.seq)
-        .pop()?.text ?? ''
+    let nextEphemeral = ephemeralPrompt
+    do {
+      const route = this.resolveRuntimeRoute(isScheduled ? 'schedule' : 'main', budgetPreset)
+      const lastUserMsg =
+        Object.values(this.store.state.messages)
+          .filter((m) => m.sessionId === sessionId && m.role === 'user')
+          .sort((a, b) => a.seq - b.seq)
+          .pop()?.text ?? ''
 
-    const res = await this.runAgent({
-      sessionId,
-      agent: 'dispatcher',
-      title: '主助手执行',
-      tools: mainTools,
-      modelTier: route.modelTier,
-      maxSteps: route.maxSteps,
-      maxTokens: route.maxTokens,
-      budgetPreset: route.preset,
-      isScheduled,
-    })
-
-    // 主脑在本机直接执行了实操工具时，同样自动记录经验以沉淀高频 SOP 技能
-    const usedTools = Object.values(this.store.state.tools)
-      .filter((t) => t.runId === res.runId)
-      .map((t) => t.name)
-    if (usedTools.some((name) => ACTION_TOOL_NAMES.has(name)) && lastUserMsg.trim()) {
-      this.recordDirectEpisode({
+      const res = await this.runAgent({
         sessionId,
-        runId: res.runId,
-        promptText: lastUserMsg,
-        outcome: 'completed',
-        blockerCode: null,
+        agent: 'dispatcher',
+        title: nextEphemeral ? '浏览器交还接续' : '主助手执行',
+        tools: mainTools,
+        ...(nextEphemeral ? { ephemeralPrompt: nextEphemeral } : {}),
+        modelTier: route.modelTier,
+        maxSteps: route.maxSteps,
+        maxTokens: route.maxTokens,
+        budgetPreset: route.preset,
+        isScheduled,
       })
-    }
+      nextEphemeral = undefined
+
+      // 主脑在本机直接执行了实操工具时，同样自动记录经验以沉淀高频 SOP 技能
+      const usedTools = Object.values(this.store.state.tools)
+        .filter((t) => t.runId === res.runId)
+        .map((t) => t.name)
+      if (usedTools.some((name) => ACTION_TOOL_NAMES.has(name)) && lastUserMsg.trim()) {
+        this.recordDirectEpisode({
+          sessionId,
+          runId: res.runId,
+          promptText: lastUserMsg,
+          outcome: 'completed',
+          blockerCode: null,
+        })
+      }
+    } while ((this.pendingInterjections.get(sessionId)?.length ?? 0) > 0 && !this.isBusy(sessionId))
   }
 
   private runtimeEnvironmentSummary(presetOverride?: BudgetPreset | null): string {
@@ -1161,7 +1651,7 @@ export class Engine {
 
   private recentSessionDigest(sessionId: string): string {
     const recent = Object.values(this.store.state.messages)
-      .filter((m) => m.sessionId === sessionId && m.text.trim().length > 0)
+      .filter((m) => m.sessionId === sessionId && !m.intermediate && m.text.trim().length > 0)
       .sort((a, b) => a.seq - b.seq)
       .slice(-6)
     if (!recent.length) return ''
@@ -1318,7 +1808,7 @@ export class Engine {
     const agent = opts.agent
     const controller = new AbortController()
     const startedAt = Date.now()
-    const effectiveMaxSteps = Math.max(1, Math.min(40, opts.maxSteps ?? config.maxSteps))
+    let effectiveMaxSteps = Math.max(1, Math.min(40, opts.maxSteps ?? config.maxSteps))
     const resolved = this.provider.resolve({ modelId: opts.modelId, tier: opts.modelTier })
     // 只有主脑直接向主聊天写入消息气泡；子代理静默跑完后通过工具结果汇总给主脑，避免聊天流刷屏重复气泡
     const emitChatBubbles = agent === 'dispatcher'
@@ -1329,6 +1819,8 @@ export class Engine {
       agent,
       parentRunId: opts.parentRunId ?? null,
       title: opts.title ?? (agent === 'dispatcher' ? '主助手执行' : '并行子代理'),
+      ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
+      ...(opts.scheduleName ? { scheduleName: opts.scheduleName } : {}),
       status: 'running',
       modelId: resolved?.id,
       model: resolved?.model ?? this.provider.model,
@@ -1347,13 +1839,53 @@ export class Engine {
         ? this.refreshSystemPromptMirror(opts.budgetPreset)
         : (opts.systemOverride ?? subagentPrompt({ workspace: config.workspace }))
 
+    const seenMessageIds = new Set<string>()
+    const initialHistory =
+      agent === 'dispatcher' ? this.historyFor(opts.sessionId, seenMessageIds) : []
+
+    if (agent === 'dispatcher') {
+      const preQueued = this.pendingInterjections.get(opts.sessionId)
+      if (preQueued?.length) {
+        this.pendingInterjections.set(
+          opts.sessionId,
+          preQueued.filter((m) => !seenMessageIds.has(m.id)),
+        )
+      }
+    }
+
     const messages: ChatMessage[] =
       agent === 'dispatcher'
-        ? [{ role: 'system', content: systemContent }, ...this.historyFor(opts.sessionId)]
+        ? [
+            { role: 'system', content: systemContent },
+            ...initialHistory,
+            ...(opts.ephemeralPrompt ? [{ role: 'user' as const, content: opts.ephemeralPrompt }] : []),
+          ]
         : [
             { role: 'system', content: systemContent },
             { role: 'user', content: opts.input ?? '' },
           ]
+
+    const drainSessionInterjections = (): ChatMessage[] => {
+      if (agent !== 'dispatcher') return []
+      const queued = this.pendingInterjections.get(opts.sessionId)
+      if (!queued || queued.length === 0) return []
+      this.pendingInterjections.delete(opts.sessionId)
+      const out: ChatMessage[] = []
+      for (const m of queued) {
+        if (!m.id.startsWith('sys-') && seenMessageIds.has(m.id)) continue
+        seenMessageIds.add(m.id)
+        if (m.attachments?.length) {
+          out.push({
+            role: 'user',
+            content: m.text,
+            attachments: hydrateAttachmentsForModel(m.attachments),
+          })
+        } else {
+          out.push({ role: 'user', content: m.text })
+        }
+      }
+      return out
+    }
 
     const schemas = opts.tools.map((t) => ({
       name: t.name,
@@ -1420,9 +1952,20 @@ export class Engine {
         }
 
         if (emitChatBubbles && message) {
-          this.store.append('message.upsert', { ...message, text: stepText }, opts.sessionId)
+          // 若本轮伴随有工具调用，标记为 intermediate=true，主聊/旁聊消息流隐藏该中间过渡废话，仅保留在运行时间线详情中
+          this.store.append(
+            'message.upsert',
+            {
+              ...message,
+              text: stepText,
+              ...(calls.length > 0 ? { intermediate: true } : {}),
+            },
+            opts.sessionId,
+          )
         }
-        lastText = stepText || lastText
+        if (calls.length === 0 || stepText.trim()) {
+          lastText = stepText || lastText
+        }
 
         if (opts.maxTokens && tokenIn + tokenOut > opts.maxTokens) {
           throw new BudgetExhaustedError(
@@ -1430,7 +1973,18 @@ export class Engine {
           )
         }
 
-        if (!calls.length) break
+        if (!calls.length) {
+          const interjected = drainSessionInterjections()
+          if (interjected.length > 0) {
+            if (stepText.trim()) {
+              messages.push({ role: 'assistant', content: stepText })
+            }
+            messages.push(...interjected)
+            effectiveMaxSteps = Math.min(40, Math.max(effectiveMaxSteps, steps + 8))
+            continue
+          }
+          break
+        }
 
         if (steps >= effectiveMaxSteps) {
           if (agent === 'worker') {
@@ -1457,9 +2011,45 @@ export class Engine {
           const result = await this.execTool(tool, call, {
             sessionId: opts.sessionId,
             runId,
+            agent,
+            isBackground: Boolean(opts.isScheduled || agent !== 'dispatcher'),
             budgetPreset: opts.budgetPreset ?? null,
           })
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result })
+        }
+
+        // 当前单步工具执行完毕后，立即注入用户在此期间发来的插话，下一轮模型调用当场可见
+        const interjectedAfterTools = drainSessionInterjections()
+        if (interjectedAfterTools.length > 0) {
+          messages.push(...interjectedAfterTools)
+          effectiveMaxSteps = Math.min(40, Math.max(effectiveMaxSteps, steps + 8))
+        }
+      }
+
+      // 若前台主聊本轮生成了 Generative UI 卡片但最末轮未输出可见气泡文本，补一条空锚点消息将卡片固定在当前时序位置，杜绝卡片沉底漂移
+      if (emitChatBubbles && !opts.isScheduled) {
+        const hasVisibleMsg = Object.values(this.store.state.messages).some(
+          (m) =>
+            m.sessionId === opts.sessionId &&
+            m.runId === runId &&
+            m.role === 'assistant' &&
+            !m.intermediate,
+        )
+        const hasUiTool = Object.values(this.store.state.tools).some(
+          (t) => t.sessionId === opts.sessionId && t.runId === runId && Boolean(t.ui),
+        )
+        if (!hasVisibleMsg && hasUiTool) {
+          const anchorMsg: Message = {
+            id: newId('msg'),
+            seq: this.store.state.seq + 1,
+            sessionId: opts.sessionId,
+            runId,
+            role: 'assistant',
+            agent,
+            text: '',
+            createdAt: Date.now(),
+          }
+          this.store.append('message.upsert', anchorMsg, opts.sessionId)
         }
       }
 
@@ -1517,12 +2107,15 @@ export class Engine {
     }
   }
 
-  private historyFor(sessionId: string): ChatMessage[] {
+  private historyFor(sessionId: string, seenIds?: Set<string>): ChatMessage[] {
     const list = Object.values(this.store.state.messages)
       .filter((m) => m.sessionId === sessionId)
       .sort((a, b) => a.seq - b.seq)
-      .filter((m) => m.role === 'user' || (m.agent === 'dispatcher' && m.text.trim().length > 0))
+      .filter((m) => m.role === 'user' || (m.agent === 'dispatcher' && !m.intermediate && m.text.trim().length > 0))
       .slice(-config.historyMessages)
+    if (seenIds) {
+      for (const m of list) seenIds.add(m.id)
+    }
     const visionStart = Math.max(0, list.length - 4)
     return list.map((m, idx) => {
       if (m.role !== 'user' || !m.attachments?.length) {
@@ -1546,7 +2139,13 @@ export class Engine {
   private async execTool(
     tool: ToolDef,
     call: ToolCall,
-    scope: { sessionId: string; runId: string; budgetPreset: BudgetPreset | null },
+    scope: {
+      sessionId: string
+      runId: string
+      agent: RunAgent
+      isBackground: boolean
+      budgetPreset: BudgetPreset | null
+    },
   ): Promise<string> {
     return (await this.execToolDetailed(tool, call, scope)).text
   }
@@ -1554,7 +2153,13 @@ export class Engine {
   private async execToolDetailed(
     tool: ToolDef,
     call: ToolCall,
-    scope: { sessionId: string; runId: string; budgetPreset: BudgetPreset | null },
+    scope: {
+      sessionId: string
+      runId: string
+      agent: RunAgent
+      isBackground: boolean
+      budgetPreset: BudgetPreset | null
+    },
   ): Promise<{ text: string; ok: boolean }> {
     const seq = this.store.state.seq + 1
     const sanitizedArgs =
@@ -1577,6 +2182,8 @@ export class Engine {
       sessionId: scope.sessionId,
       runId: scope.runId,
       workspace: config.workspace,
+      agent: scope.agent,
+      isBackground: scope.isBackground,
       requestApproval: (input) =>
         this.requestApproval({
           sessionId: scope.sessionId,
@@ -1647,17 +2254,26 @@ export class Engine {
       createSchedule: (input) => this.createSchedule(input),
       updateSchedule: (id, patch) => this.patchSchedule(id, patch),
       deleteSchedule: (id) => this.deleteSchedule(id),
+      listSpaces: () => this.listSpaces(),
+      getSpaceBundle: (id) => this.getSpaceBundle(id),
+      upsertSpace: (input) => this.upsertSpace(input),
+      updateSpaceData: (id, body) => this.updateSpaceData(id, body),
+      rollbackSpace: (id, version) => this.rollbackSpace(id, version),
+      deleteSpace: (id) => this.deleteSpace(id),
+      listSideChats: () => this.listSideChats(),
+      createSideChat: (input) => this.createSideChat(input),
     }
 
     try {
       const result = await tool.run(call.args, ctx)
+      const uiPayload = !scope.isBackground && scope.agent === 'dispatcher' ? result.ui : undefined
       this.store.append(
         'tool.finished',
         {
           ...record,
           status: 'ok',
           result: result.text,
-          ...(result.ui ? { ui: result.ui } : {}),
+          ...(uiPayload ? { ui: uiPayload } : {}),
           endedAt: Date.now(),
           durationMs: Date.now() - record.startedAt,
         },
@@ -1885,12 +2501,24 @@ export class Engine {
 
   private reconcileSchedules(): void {
     const now = Date.now()
+    const mainId = this.findMainSessionId()
+
+    // 清理早期版本为定时任务自动创建的「定时 · xxx」旁聊，并解绑旧 sessionId
+    for (const sess of Object.values(this.store.state.sessions)) {
+      if (sess.id === mainId) continue
+      if (sess.title.startsWith('定时 · ') && !this.isBusy(sess.id)) {
+        this.store.append('session.removed', { id: sess.id }, sess.id)
+      }
+    }
+
     for (const sc of Object.values(this.store.state.schedules)) {
       const needsFixStatus = sc.lastStatus === 'running'
+      const needsClearSession = sc.sessionId !== null
       const nextRunAt = sc.enabled ? computeNextRun(sc.cron, now) : null
-      if (needsFixStatus || sc.nextRunAt !== nextRunAt) {
+      if (needsFixStatus || needsClearSession || sc.nextRunAt !== nextRunAt) {
         this.store.append('schedule.upsert', {
           ...sc,
+          sessionId: null,
           lastStatus: needsFixStatus ? 'idle' : sc.lastStatus,
           nextRunAt,
           updatedAt: now,

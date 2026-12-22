@@ -84,6 +84,7 @@ private struct StandalonePersistedBundle: Codable {
     var dirtyTaskIds: [String]?
     var dirtyResourceIds: [String]?
     var dirtyPersonaTargets: [String]?
+    var dirtySpaceIds: [String]?
 }
 
 // MARK: - Standalone Persona Markdown Store (Shared Mirror with Host Computer)
@@ -342,6 +343,7 @@ final class LocalStandaloneEngine {
     var runsById: [String: TelosRun] = [:]
     var approvalsById: [String: TelosApproval] = [:]
     var schedulesById: [String: TelosSchedule] = [:]
+    var spacesById: [String: TelosSpaceSummary] = [:]
 
     var models: [ModelEndpointView] = []
     var defaultModelId: String?
@@ -357,12 +359,14 @@ final class LocalStandaloneEngine {
     var dirtyTaskIds: Set<String> = []
     var dirtyResourceIds: Set<String> = []
     var dirtyPersonaTargets: Set<String> = []
+    var dirtySpaceIds: Set<String> = []
 
     var onStateChanged: (() -> Void)?
     var onToast: ((String, String) -> Void)?
     var onCelebrate: (() -> Void)?
 
     private var activeRunTasks: [String: Task<Void, Never>] = [:]
+    private var pendingInterjectionsBySession: [String: [TelosMessage]] = [:]
     private var approvalWaiters: [String: CheckedContinuation<Bool, Never>] = [:]
     private var saveWorkTask: Task<Void, Never>?
 
@@ -377,6 +381,9 @@ final class LocalStandaloneEngine {
         if messagesById.isEmpty, let cached = TelosDiskCache.load() {
             absorbHostWireState(cached.state, activeSessionId: cached.activeSessionId, transitionToStandalone: true)
         }
+        for sp in SpaceLocalStorage.listSpaces() {
+            spacesById[sp.id] = sp
+        }
         reconcileInterruptedRuns()
         ensureMainSession()
     }
@@ -387,6 +394,7 @@ final class LocalStandaloneEngine {
             || !dirtyTaskIds.isEmpty
             || !dirtyResourceIds.isEmpty
             || !dirtyPersonaTargets.isEmpty
+            || !dirtySpaceIds.isEmpty
     }
 
     private func nextSeq() -> Int {
@@ -427,6 +435,10 @@ final class LocalStandaloneEngine {
         dirtyTaskIds = Set(decoded.dirtyTaskIds ?? [])
         dirtyResourceIds = Set(decoded.dirtyResourceIds ?? [])
         dirtyPersonaTargets = Set(decoded.dirtyPersonaTargets ?? [])
+        dirtySpaceIds = Set(decoded.dirtySpaceIds ?? [])
+        for sp in SpaceLocalStorage.listSpaces() {
+            spacesById[sp.id] = sp
+        }
     }
 
     func scheduleSave() {
@@ -461,7 +473,8 @@ final class LocalStandaloneEngine {
             dirtyToolIds: Array(dirtyToolIds),
             dirtyTaskIds: Array(dirtyTaskIds),
             dirtyResourceIds: Array(dirtyResourceIds),
-            dirtyPersonaTargets: Array(dirtyPersonaTargets)
+            dirtyPersonaTargets: Array(dirtyPersonaTargets),
+            dirtySpaceIds: Array(dirtySpaceIds)
         )
         if let data = try? JSONEncoder().encode(bundle) {
             try? data.write(to: Self.bundleFileURL, options: .atomic)
@@ -538,8 +551,24 @@ final class LocalStandaloneEngine {
         }
         resourcesById = mergedResources
 
-        // Merge schedules & runs
+        // Merge schedules, spaces & runs
         schedulesById = Dictionary(uniqueKeysWithValues: (wire.schedules ?? []).map { ($0.id, $0) })
+
+        if let hostSpaces = wire.spaces {
+            var mergedSpaces = Dictionary(uniqueKeysWithValues: hostSpaces.map { ($0.id, $0) })
+            for sid in dirtySpaceIds {
+                if let dirtySp = spacesById[sid] {
+                    if let hostSp = mergedSpaces[sid] {
+                        if dirtySp.updatedAt >= hostSp.updatedAt {
+                            mergedSpaces[sid] = dirtySp
+                        }
+                    } else {
+                        mergedSpaces[sid] = dirtySp
+                    }
+                }
+            }
+            spacesById = mergedSpaces
+        }
 
         var mergedRuns = Dictionary(uniqueKeysWithValues: wire.runs.map { ($0.id, $0) })
         if transitionToStandalone {
@@ -713,13 +742,17 @@ final class LocalStandaloneEngine {
             guard !content.hasPrefix("（档案尚未创建") && !content.hasPrefix("不支持的档案") else { return nil }
             return StandaloneMergePersonaItem(target: target, content: content)
         }
+        let dirtySpaces: [TelosSpaceBundle] = dirtySpaceIds.compactMap { sid in
+            SpaceLocalStorage.readBundle(id: sid)
+        }
         return StandaloneDeltaMergePayload(
             sessions: dirtySessions,
             messages: dirtyMessages,
             tools: dirtyTools,
             tasks: dirtyTasks,
             resources: dirtyResources,
-            personaFiles: dirtyPersonas
+            personaFiles: dirtyPersonas,
+            spaces: dirtySpaces
         )
     }
 
@@ -730,6 +763,7 @@ final class LocalStandaloneEngine {
         dirtyTaskIds.removeAll()
         dirtyResourceIds.removeAll()
         dirtyPersonaTargets.removeAll()
+        dirtySpaceIds.removeAll()
         saveNow()
     }
 
@@ -948,15 +982,76 @@ final class LocalStandaloneEngine {
 
     // MARK: - Sessions, Tasks, Schedules, Resources CRUD
 
-    func createSession(title: String) -> TelosSession {
-        let now = Date().timeIntervalSince1970 * 1000
+    func createSession(title: String, activate: Bool = true) -> TelosSession {
+        let maxCreatedAt = sessions.map(\.createdAt).max() ?? 0
+        let now = max(Date().timeIntervalSince1970 * 1000, maxCreatedAt + 1)
         let s = TelosSession(id: newId("ses"), title: title, createdAt: now, updatedAt: now)
         sessions.insert(s, at: 0)
-        activeSessionId = s.id
+        if activate {
+            activeSessionId = s.id
+        }
         dirtySessionIds.insert(s.id)
         scheduleSave()
         onStateChanged?()
         return s
+    }
+
+    func listSideChats() -> [(session: TelosSession, messageCount: Int, preview: String)] {
+        let mainId = sessions.min(by: { $0.createdAt < $1.createdAt })?.id
+        let allMsgs = messagesById.values.sorted { $0.seq < $1.seq }
+        return sessions
+            .filter { $0.id != mainId }
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .map { ses in
+                let msgs = allMsgs.filter {
+                    $0.sessionId == ses.id
+                        && $0.intermediate != true
+                        && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                let preview = msgs.last?.text.replacingOccurrences(of: "\n", with: " ") ?? ""
+                return (ses, msgs.count, String(preview.prefix(80)))
+            }
+    }
+
+    func createSideChat(title: String, initialMessage: String?, promptToRun: String?) -> TelosSession {
+        _ = ensureMainSession()
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "新旁聊" : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let side = createSession(title: cleanTitle, activate: false)
+        let cleanInit = initialMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanPrompt = promptToRun?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if !cleanInit.isEmpty && cleanPrompt.isEmpty {
+            let now = Date().timeIntervalSince1970 * 1000
+            let msg = TelosMessage(
+                id: newId("msg"),
+                seq: nextSeq(),
+                sessionId: side.id,
+                runId: nil,
+                role: "assistant",
+                agent: "dispatcher",
+                text: cleanInit,
+                attachments: nil,
+                createdAt: now
+            )
+            messagesById[msg.id] = msg
+            dirtyMessageIds.insert(msg.id)
+            scheduleSave()
+            onStateChanged?()
+        } else if !cleanPrompt.isEmpty,
+                  let endpoint = resolveEndpoint(),
+                  let apiKey = StandaloneVault.load(scope: "model", id: endpoint.id),
+                  !apiKey.isEmpty {
+            let directive = [
+                "[系统协同：你在主聊中刚刚为用户创建了这个专属旁聊「\(cleanTitle)」。]",
+                cleanInit.isEmpty ? nil : "背景上下文：\(cleanInit)",
+                "请直接围绕以下主题给出清晰、自然的首轮回复或方案（无需重复寒暄）：",
+                cleanPrompt
+            ]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
+            startStandaloneRun(sessionId: side.id, endpoint: endpoint, apiKey: apiKey, ephemeralDirective: directive, silentWorker: false)
+        }
+        return side
     }
 
     func deleteSession(_ id: String) {
@@ -1181,6 +1276,81 @@ final class LocalStandaloneEngine {
         }
         resourcesById.removeValue(forKey: id)
         dirtyResourceIds.remove(id)
+        scheduleSave()
+        onStateChanged?()
+    }
+
+    // MARK: - Standalone Spaces (Mini-Apps) Operations
+
+    func upsertSpace(
+        id: String?,
+        name: String,
+        description: String? = nil,
+        icon: String? = nil,
+        accent: String? = nil,
+        summary: String? = nil,
+        badge: String? = nil,
+        html: String? = nil,
+        data: [String: JSONValue]? = nil,
+        autoRefreshCron: String? = nil,
+        autoRefreshPrompt: String? = nil,
+        note: String? = nil
+    ) throws -> TelosSpaceBundle {
+        let bundle = try SpaceLocalStorage.upsertLocalSpace(
+            id: id,
+            name: name,
+            description: description,
+            icon: icon,
+            accent: accent,
+            summary: summary,
+            badge: badge,
+            html: html,
+            data: data,
+            autoRefreshCron: autoRefreshCron,
+            autoRefreshPrompt: autoRefreshPrompt,
+            note: note
+        )
+        spacesById[bundle.space.id] = bundle.space
+        dirtySpaceIds.insert(bundle.space.id)
+        scheduleSave()
+        onStateChanged?()
+        return bundle
+    }
+
+    func updateSpaceData(
+        id: String,
+        data: [String: JSONValue],
+        mode: String = "merge",
+        summary: String? = nil,
+        badge: String? = nil
+    ) throws -> TelosSpaceBundle {
+        let bundle = try SpaceLocalStorage.updateLocalSpaceData(
+            id: id,
+            data: data,
+            mode: mode,
+            summary: summary,
+            badge: badge
+        )
+        spacesById[bundle.space.id] = bundle.space
+        dirtySpaceIds.insert(bundle.space.id)
+        scheduleSave()
+        onStateChanged?()
+        return bundle
+    }
+
+    func rollbackSpace(id: String, targetVersion: Int? = nil) throws -> TelosSpaceBundle {
+        let bundle = try SpaceLocalStorage.rollbackLocalSpace(id: id, targetVersion: targetVersion)
+        spacesById[bundle.space.id] = bundle.space
+        dirtySpaceIds.insert(bundle.space.id)
+        scheduleSave()
+        onStateChanged?()
+        return bundle
+    }
+
+    func deleteSpace(id: String) {
+        SpaceLocalStorage.deleteLocalSpace(id: id)
+        spacesById.removeValue(forKey: id)
+        dirtySpaceIds.remove(id)
         scheduleSave()
         onStateChanged?()
     }
@@ -1521,6 +1691,15 @@ final class LocalStandaloneEngine {
         scheduleSave()
         onStateChanged?()
 
+        // 支持随时插话：若当前会话正在运行中，入队等待当前单步完成后下一轮立即注入上下文
+        let sessionIsRunning = runsById.values.contains {
+            $0.sessionId == sessionId && $0.agent == "dispatcher" && $0.status == "running"
+        }
+        if sessionIsRunning {
+            pendingInterjectionsBySession[sessionId, default: []].append(userMsg)
+            return true
+        }
+
         guard let endpoint = resolveEndpoint(),
               let apiKey = StandaloneVault.load(scope: "model", id: endpoint.id),
               !apiKey.isEmpty else {
@@ -1528,13 +1707,59 @@ final class LocalStandaloneEngine {
             return true
         }
 
+        startStandaloneRun(sessionId: sessionId, endpoint: endpoint, apiKey: apiKey)
+        return true
+    }
+
+    func runSpaceActionInBackground(
+        spaceId: String,
+        action: String,
+        payload: [String: JSONValue]? = nil
+    ) -> Bool {
+        guard let endpoint = resolveEndpoint(),
+              let apiKey = StandaloneVault.load(scope: "model", id: endpoint.id),
+              !apiKey.isEmpty else {
+            return false
+        }
+        let mainSes = ensureMainSession()
+        let spName = spacesById[spaceId]?.name ?? spaceId
+        let payloadHint = payload.flatMap { try? String(data: JSONEncoder().encode($0), encoding: .utf8) } ?? ""
+        let bundle = SpaceLocalStorage.readBundle(id: spaceId)
+        let dataSnapshot = (bundle.flatMap { try? String(data: JSONEncoder.pretty.encode($0.data), encoding: .utf8) }) ?? "{}"
+        let directive = [
+            "[空间后台静默动作执行 · \(spName) (\(spaceId))]",
+            "请响应空间「\(spName)」（id=\(spaceId)）触发的动作：\(action)\(payloadHint.isEmpty ? "" : "\n附带参数：\(payloadHint)")",
+            "当前 data.json 快照：\n\(String(dataSnapshot.prefix(5000)))",
+            "请采集或计算最新结构化数据，并务必调用 space_update_data(id=\"\(spaceId)\", ...) 写回最新数据。本次为后台静默执行，无需输出聊天正文。"
+        ].joined(separator: "\n\n")
+
+        startStandaloneRun(
+            sessionId: mainSes.id,
+            endpoint: endpoint,
+            apiKey: apiKey,
+            ephemeralDirective: directive,
+            silentWorker: true,
+            customTitle: "空间刷新 · \(spName)"
+        )
+        return true
+    }
+
+    private func startStandaloneRun(
+        sessionId: String,
+        endpoint: ModelEndpointView,
+        apiKey: String,
+        ephemeralDirective: String? = nil,
+        silentWorker: Bool = false,
+        customTitle: String? = nil
+    ) {
+        let now = Date().timeIntervalSince1970 * 1000
         let runId = newId("run")
         let run = TelosRun(
             id: runId,
             sessionId: sessionId,
-            agent: "dispatcher",
+            agent: silentWorker ? "worker" : "dispatcher",
             parentRunId: nil,
-            title: "手机本机运行",
+            title: customTitle ?? (silentWorker ? "后台刷新" : "手机本机运行"),
             status: "running",
             modelId: endpoint.id,
             model: endpoint.model,
@@ -1550,10 +1775,16 @@ final class LocalStandaloneEngine {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.executeAgentLoop(sessionId: sessionId, runId: runId, endpoint: endpoint, apiKey: apiKey)
+            await self.executeAgentLoop(
+                sessionId: sessionId,
+                runId: runId,
+                endpoint: endpoint,
+                apiKey: apiKey,
+                ephemeralDirective: ephemeralDirective,
+                silentWorker: silentWorker
+            )
         }
         activeRunTasks[runId] = task
-        return true
     }
 
     private func emitSetupGuidanceReply(sessionId: String) {
@@ -1632,11 +1863,15 @@ final class LocalStandaloneEngine {
         }
         return [
             "你是运行在用户 iPhone 本机上的随身个人智能伙伴（当前处于「仅手机本机模式」，已完整保留与电脑端共享的聊天记录、个人记忆、事务与资源）。",
-            "- 你直接拥有：长期记忆与人脉档案（memory_read / memory_write / memory_search）、开放式动态资源库（resource_list / resource_read / resource_create / resource_update / resource_delete）、长期事务管理（task_create / task_update / task_list）、聊天流原生 Generative UI 动态交互卡片（render_ui_card）、网页阅读抓取（web_fetch）以及云端连接器（mcp_list_tools / mcp_call）。",
+            "- 你直接拥有：交互式个人空间 App 引擎（space_list / space_read / space_upsert / space_update_data / space_rollback / space_delete）、自主创建与查看旁聊（side_chat_create / side_chat_list）、长期记忆与人脉档案（memory_read / memory_write / memory_search）、底层加密资源保险箱（resource_list / resource_read / resource_create / resource_update / resource_delete）、长期事务管理（task_create / task_update / task_list）、聊天流原生 Generative UI 卡片（render_ui_card）、网页阅读抓取（web_fetch）以及云端连接器（mcp_list_tools / mcp_call）。",
+            "- 中间步骤静默直干：准备调用工具或连续多步调用工具时，不要输出过渡自言自语（不要说「我现在去查一下…」），直接调用工具——界面顶部你的名字黑色胶囊会自动向下展开显示实时动作；拿到最终结果后再像真人朋友聊天一样自然回复一条。",
+            "- 自主开启旁聊：当用户想针对某个独立话题开一个旁聊（如「帮我创建一个旁聊讨论…」），直接调用 side_chat_create 创建旁聊（可在当前聊天流生成一键「进入旁聊」卡片，也可传入 promptToRun 在新旁聊中立即开工）。",
+            "- 交互式个人空间（「空间」Tab）：用户让你打造任何专属小应用（如资源管理空间、订阅到期提醒、习惯打卡、预算看板、计算器等）时，直接调用 space_upsert 生成单文件内联 HTML/CSS/JS（严禁任何外部 CDN 脚本或样式表！）+ 结构化 data.json，使用宿主注入的 --telos-* 视觉变量，并通过 window.telos Bridge（getData / setData / queryContext / runAction / openChat / toast / haptic）与 telos:dataUpdated 事件交互。仅刷新数据时调用 space_update_data，不会重复刷卡片。",
             "- 实事求是：当前已与电脑断开连接，因此依赖电脑终端（bash 编译/本地文件）或电脑桌面 Chrome 浏览器、远程电脑设备（device 资源）的操作此刻无法直接执行；若用户提到这些操作，自然提醒去「设置 → 主机与连接」点一下重连电脑即可恢复。",
-            "- 动态资源与 Generative UI：识别到值得沉淀的 API Key、单元模型、远程设备、工作流 SOP 或任何新类型资源（如 database 数据库、webhook、bookmark 站点等）时，调用 resource_create 弹出确认卡片（重连电脑后会自动合并过去）。需要展示结构化对比或快捷按钮时可调用 render_ui_card。",
+            "- 底层加密凭据与 Generative UI：面向用户浏览管理的资源台账优先做成「空间」App；需要加密保存的 API Key、单元模型或连接凭据调用 resource_create 弹出确认卡片。需要展示结构化对比或快捷按钮时可调用 render_ui_card。",
             "- 语言自然亲切，隐去内部工具名黑话。",
             "- 当前统一资源：\(resSummary)",
+            "- 当前已创建空间：\(spacesById.isEmpty ? "暂无" : spacesById.values.map { "\($0.id)「\($0.name)」" }.joined(separator: "、"))",
             "",
             StandalonePersonaDisk.promptContextBlock()
         ].joined(separator: "\n")
@@ -1844,6 +2079,104 @@ final class LocalStandaloneEngine {
                     ],
                     "required": ["title"]
                 ]
+            ],
+            [
+                "name": "space_list",
+                "description": "列出「空间」Tab 中所有 AI 生成的交互式个人空间 App",
+                "parameters": ["type": "object", "properties": [:]]
+            ],
+            [
+                "name": "space_read",
+                "description": "读取指定空间的元信息、最新 data.json 数据与快照列表（可选包含 index.html）",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string", "description": "空间 ID"],
+                        "includeHtml": ["type": "boolean", "description": "是否包含 index.html 源码"]
+                    ],
+                    "required": ["id"]
+                ]
+            ],
+            [
+                "name": "space_upsert",
+                "description": "创建或更新一个交互式个人 Web 空间（显示在「空间」Tab 并在聊天流生成打开卡片）。index.html 必须单文件内联 CSS/JS、零外链 CDN、使用 --telos-* CSS 变量和 window.telos Bridge。",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string", "description": "可选：空间 ID（更新时填已有 ID）"],
+                        "name": ["type": "string", "description": "空间显示名称"],
+                        "description": ["type": "string", "description": "用途简介"],
+                        "icon": ["type": "string", "description": "语义图标名或 SF Symbol"],
+                        "accent": ["type": "string", "enum": ["cyan", "blue", "indigo", "purple", "green", "amber", "rose"]],
+                        "summary": ["type": "string", "description": "首页卡片摘要（如 共 45 项 · 2 项明日截止）"],
+                        "badge": ["type": "string", "description": "首页状态小标签"],
+                        "html": ["type": "string", "description": "单文件完整 index.html（新建必填）"],
+                        "data": ["type": "object", "description": "结构化 data.json 数据"],
+                        "autoRefreshCron": ["type": "string", "description": "可选：5 位 Cron 自动刷新规则"],
+                        "autoRefreshPrompt": ["type": "string", "description": "可选：刷新说明"],
+                        "note": ["type": "string", "description": "本次修改备注"]
+                    ],
+                    "required": ["name"]
+                ]
+            ],
+            [
+                "name": "space_update_data",
+                "description": "轻量更新指定空间的 data.json 数据与摘要（不重写 HTML）",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string"],
+                        "data": ["type": "object"],
+                        "mode": ["type": "string", "enum": ["merge", "replace"]],
+                        "summary": ["type": "string"],
+                        "badge": ["type": "string"]
+                    ],
+                    "required": ["id", "data"]
+                ]
+            ],
+            [
+                "name": "space_rollback",
+                "description": "将指定空间的 HTML 回滚到之前的历史快照版本",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string"],
+                        "version": ["type": "number"]
+                    ],
+                    "required": ["id"]
+                ]
+            ],
+            [
+                "name": "space_delete",
+                "description": "删除指定空间",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "id": ["type": "string"]
+                    ],
+                    "required": ["id"]
+                ]
+            ],
+            [
+                "name": "side_chat_list",
+                "description": "列出当前已有的全部旁聊（平行分支对话，不含主聊），包含 ID、标题、消息数与最近摘要",
+                "parameters": [
+                    "type": "object",
+                    "properties": [String: Any]()
+                ]
+            ],
+            [
+                "name": "side_chat_create",
+                "description": "为用户自主创建一个新的旁聊（平行独立分支会话，不干扰当前主聊上下文），并在当前对话流生成一键「进入旁聊」交互卡片",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "title": ["type": "string", "description": "旁聊标题"],
+                        "initialMessage": ["type": "string", "description": "可选：写入新旁聊首条助手开场说明或上下文摘要"],
+                        "promptToRun": ["type": "string", "description": "可选：创建后立即在新旁聊中自动启动处理的任务指令"]
+                    ],
+                    "required": ["title"]
+                ]
             ]
         ]
     }
@@ -1862,11 +2195,27 @@ final class LocalStandaloneEngine {
         case tool(callId: String, name: String, content: String)
     }
 
-    private func executeAgentLoop(sessionId: String, runId: String, endpoint: ModelEndpointView, apiKey: String) async {
-        let historyMsgs = messagesById.values
-            .filter { $0.sessionId == sessionId }
-            .sorted { $0.seq < $1.seq }
-            .suffix(24)
+    private func executeAgentLoop(
+        sessionId: String,
+        runId: String,
+        endpoint: ModelEndpointView,
+        apiKey: String,
+        ephemeralDirective: String? = nil,
+        silentWorker: Bool = false
+    ) async {
+        let historyMsgs = silentWorker
+            ? []
+            : Array(
+                messagesById.values
+                    .filter { $0.sessionId == sessionId && $0.intermediate != true }
+                    .sorted { $0.seq < $1.seq }
+                    .suffix(24)
+            )
+
+        var seenIds = Set(historyMsgs.map(\.id))
+        if !silentWorker, let preQueued = pendingInterjectionsBySession[sessionId] {
+            pendingInterjectionsBySession[sessionId] = preQueued.filter { !seenIds.contains($0.id) }
+        }
 
         var turns: [ConversationTurn] = historyMsgs.compactMap { m in
             if m.role == "user" {
@@ -1876,8 +2225,24 @@ final class LocalStandaloneEngine {
             }
             return nil
         }
+        if let ephemeralDirective, !ephemeralDirective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            turns.append(.user(text: ephemeralDirective, attachments: []))
+        }
 
-        let limit = max(4, min(30, maxSteps))
+        func drainInterjections() -> [ConversationTurn] {
+            guard !silentWorker,
+                  let queued = pendingInterjectionsBySession[sessionId],
+                  !queued.isEmpty else { return [] }
+            pendingInterjectionsBySession[sessionId] = nil
+            var added: [ConversationTurn] = []
+            for m in queued where !seenIds.contains(m.id) {
+                seenIds.insert(m.id)
+                added.append(.user(text: m.text, attachments: m.attachments ?? []))
+            }
+            return added
+        }
+
+        var limit = max(4, min(30, maxSteps))
         var step = 0
 
         do {
@@ -1896,6 +2261,7 @@ final class LocalStandaloneEngine {
                 let onDelta: (String) -> Void = { [weak self] delta in
                     guard let self, !delta.isEmpty else { return }
                     accumulatedText += delta
+                    guard !silentWorker else { return }
                     if let mid = currentMsgId, var existing = self.messagesById[mid] {
                         existing.text = accumulatedText
                         self.messagesById[mid] = existing
@@ -1927,7 +2293,22 @@ final class LocalStandaloneEngine {
                     calls = try await streamOpenAI(endpoint: endpoint, apiKey: apiKey, turns: turns, onTextDelta: onDelta)
                 }
 
+                if !calls.isEmpty, let mid = currentMsgId, var existing = messagesById[mid] {
+                    existing.intermediate = true
+                    messagesById[mid] = existing
+                    onStateChanged?()
+                }
+
                 if calls.isEmpty {
+                    let injected = drainInterjections()
+                    if !injected.isEmpty {
+                        if !accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            turns.append(.assistant(text: accumulatedText, calls: []))
+                        }
+                        turns.append(contentsOf: injected)
+                        limit = min(40, max(limit, step + 6))
+                        continue
+                    }
                     break
                 }
 
@@ -1938,6 +2319,37 @@ final class LocalStandaloneEngine {
                     let out = await runStandaloneTool(call: call, sessionId: sessionId, runId: runId)
                     turns.append(.tool(callId: call.id, name: call.name, content: out))
                 }
+
+                let injectedAfterTools = drainInterjections()
+                if !injectedAfterTools.isEmpty {
+                    turns.append(contentsOf: injectedAfterTools)
+                    limit = min(40, max(limit, step + 6))
+                }
+            }
+
+            if !silentWorker {
+                let hasVisibleMsg = messagesById.values.contains {
+                    $0.sessionId == sessionId && $0.runId == runId && $0.role == "assistant" && $0.intermediate != true
+                }
+                let hasUiTool = toolsById.values.contains {
+                    $0.sessionId == sessionId && $0.runId == runId && $0.ui != nil
+                }
+                if !hasVisibleMsg && hasUiTool {
+                    let mid = newId("msg")
+                    let anchor = TelosMessage(
+                        id: mid,
+                        seq: nextSeq(),
+                        sessionId: sessionId,
+                        runId: runId,
+                        role: "assistant",
+                        agent: "dispatcher",
+                        text: "",
+                        attachments: nil,
+                        createdAt: Date().timeIntervalSince1970 * 1000
+                    )
+                    messagesById[mid] = anchor
+                    dirtyMessageIds.insert(mid)
+                }
             }
 
             if var r = runsById[runId] {
@@ -1945,7 +2357,9 @@ final class LocalStandaloneEngine {
                 r.endedAt = Date().timeIntervalSince1970 * 1000
                 runsById[runId] = r
             }
-            onCelebrate?()
+            if !silentWorker {
+                onCelebrate?()
+            }
         } catch is CancellationError {
             if var r = runsById[runId] {
                 r.status = "cancelled"
@@ -1960,24 +2374,32 @@ final class LocalStandaloneEngine {
                 r.endedAt = now
                 runsById[runId] = r
             }
-            let errMsg = TelosMessage(
-                id: newId("msg"),
-                seq: nextSeq(),
-                sessionId: sessionId,
-                runId: runId,
-                role: "assistant",
-                agent: "dispatcher",
-                text: "模型请求遇到问题：\(error.localizedDescription)",
-                attachments: nil,
-                createdAt: now
-            )
-            messagesById[errMsg.id] = errMsg
-            dirtyMessageIds.insert(errMsg.id)
+            if !silentWorker {
+                let errMsg = TelosMessage(
+                    id: newId("msg"),
+                    seq: nextSeq(),
+                    sessionId: sessionId,
+                    runId: runId,
+                    role: "assistant",
+                    agent: "dispatcher",
+                    text: "模型请求遇到问题：\(error.localizedDescription)",
+                    attachments: nil,
+                    createdAt: now
+                )
+                messagesById[errMsg.id] = errMsg
+                dirtyMessageIds.insert(errMsg.id)
+            }
         }
 
         activeRunTasks.removeValue(forKey: runId)
         scheduleSave()
         onStateChanged?()
+
+        // 若退出瞬间刚有新插话入队，自动接力启动下一轮
+        if !silentWorker, let leftover = pendingInterjectionsBySession[sessionId], !leftover.isEmpty {
+            pendingInterjectionsBySession[sessionId] = nil
+            startStandaloneRun(sessionId: sessionId, endpoint: endpoint, apiKey: apiKey)
+        }
     }
 
     private func streamOpenAI(
@@ -2236,9 +2658,10 @@ final class LocalStandaloneEngine {
         do {
             let (text, ui) = try await dispatchToolBody(name: call.name, args: rawObj, sessionId: sessionId, runId: runId, callId: call.id)
             let endMs = Date().timeIntervalSince1970 * 1000
+            let isWorker = runsById[runId]?.agent == "worker"
             rec.status = "ok"
             rec.result = text
-            rec.ui = ui
+            rec.ui = isWorker ? nil : ui
             rec.endedAt = endMs
             rec.durationMs = endMs - startMs
             toolsById[call.id] = rec
@@ -2573,8 +2996,159 @@ final class LocalStandaloneEngine {
             )
             return ("已渲染动态交互卡片「\(title)」", ui)
 
+        case "space_list":
+            let allSpaces = spacesById.values.sorted { $0.updatedAt > $1.updatedAt }
+            if allSpaces.isEmpty {
+                return ("当前「空间」Tab 尚未创建任何交互式应用，可直接调用 space_upsert 创建。", nil)
+            }
+            let lines = allSpaces.map { sp in
+                "- 「\(sp.name)」(id=\(sp.id), v\(sp.version)\(sp.summary.map { " | \($0)" } ?? ""))：\(sp.description)"
+            }.joined(separator: "\n")
+            return ("当前共有 \(allSpaces.count) 个空间：\n\(lines)", nil)
+
+        case "space_read":
+            let sid = ((args["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let bundle = SpaceLocalStorage.readBundle(id: sid) else {
+                throw NSError(domain: "Tool", code: 404, userInfo: [NSLocalizedDescriptionKey: "未找到空间 \(sid)"])
+            }
+            let includeHtml = (args["includeHtml"] as? Bool) ?? false
+            let dataText = (try? String(data: JSONEncoder.pretty.encode(bundle.data), encoding: .utf8)) ?? "{}"
+            var parts = [
+                "空间「\(bundle.space.name)」(\(bundle.space.id), v\(bundle.space.version))",
+                "data.json：\n\(dataText)"
+            ]
+            if includeHtml {
+                parts.append("index.html：\n\(bundle.html)")
+            }
+            return (parts.joined(separator: "\n\n"), nil)
+
+        case "space_upsert":
+            let rawId = (args["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let existed = rawId.flatMap { SpaceLocalStorage.readBundle(id: $0) } != nil
+            let spName = ((args["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bundle = try upsertSpace(
+                id: rawId?.isEmpty == false ? rawId : nil,
+                name: spName,
+                description: args["description"] as? String,
+                icon: args["icon"] as? String,
+                accent: args["accent"] as? String,
+                summary: args["summary"] as? String,
+                badge: args["badge"] as? String,
+                html: args["html"] as? String,
+                data: SpaceLocalStorage.jsonDict(from: args["data"]),
+                autoRefreshCron: args["autoRefreshCron"] as? String,
+                autoRefreshPrompt: args["autoRefreshPrompt"] as? String,
+                note: args["note"] as? String
+            )
+            let sp = bundle.space
+            let ui = GenerativeUIPayload(
+                kind: "space_card",
+                action: existed ? "updated" : "created",
+                title: sp.name,
+                subtitle: sp.summary ?? sp.description,
+                badge: sp.badge ?? "v\(sp.version)",
+                icon: sp.icon,
+                accent: sp.accent,
+                body: nil,
+                resource: nil,
+                tasks: nil,
+                schedule: nil,
+                space: GenerativeUISpaceSnapshot(
+                    id: sp.id,
+                    name: sp.name,
+                    description: sp.description,
+                    icon: sp.icon,
+                    accent: sp.accent,
+                    summary: sp.summary,
+                    badge: sp.badge,
+                    version: sp.version,
+                    autoRefreshCron: sp.autoRefreshCron,
+                    dataUpdatedAt: sp.dataUpdatedAt
+                ),
+                metrics: nil,
+                items: nil,
+                actions: nil
+            )
+            return ("\(existed ? "已更新" : "已创建")空间「\(sp.name)」（id=\(sp.id), v\(sp.version)）", ui)
+
+        case "space_update_data":
+            let sid = ((args["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let dataDict = SpaceLocalStorage.jsonDict(from: args["data"]) else {
+                throw NSError(domain: "Tool", code: 400, userInfo: [NSLocalizedDescriptionKey: "data 必须是 JSON 对象"])
+            }
+            let mode = (args["mode"] as? String) == "replace" ? "replace" : "merge"
+            let bundle = try updateSpaceData(
+                id: sid,
+                data: dataDict,
+                mode: mode,
+                summary: args["summary"] as? String,
+                badge: args["badge"] as? String
+            )
+            let sp = bundle.space
+            // 仅刷新空间数据与现有卡片绑定摘要，绝不在对话流重复生成 space_card
+            return ("已刷新空间「\(sp.name)」的数据", nil)
+
+        case "space_rollback":
+            let sid = ((args["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ver = (args["version"] as? NSNumber)?.intValue
+            let bundle = try rollbackSpace(id: sid, targetVersion: ver)
+            return ("已回滚空间「\(bundle.space.name)」并发布为 v\(bundle.space.version)", nil)
+
+        case "space_delete":
+            let sid = ((args["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            deleteSpace(id: sid)
+            return ("已删除空间 \(sid)", nil)
+
+        case "side_chat_list":
+            let list = listSideChats()
+            if list.isEmpty {
+                return ("当前还没有任何旁聊，主聊是唯一活跃对话。可直接调用 side_chat_create 为用户创建新旁聊。", nil)
+            }
+            let lines = list.map { item in
+                "- 「\(item.session.title)」(id=\(item.session.id), \(item.messageCount) 条消息)" + (item.preview.isEmpty ? "" : "：\(item.preview)")
+            }
+            return ("当前共有 \(list.count) 个旁聊：\n" + lines.joined(separator: "\n"), nil)
+
+        case "side_chat_create":
+            let rawTitle = ((args["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = rawTitle.isEmpty ? "新旁聊" : rawTitle
+            let initMsg = (args["initialMessage"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let runPrompt = (args["promptToRun"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let side = createSideChat(
+                title: title,
+                initialMessage: initMsg?.isEmpty == false ? initMsg : nil,
+                promptToRun: runPrompt?.isEmpty == false ? runPrompt : nil
+            )
+            let hasPrompt = (runPrompt?.isEmpty == false)
+            let preview = (initMsg?.isEmpty == false ? initMsg! : nil)
+                ?? (hasPrompt ? "正在围绕「\(title)」准备首轮内容…" : "独立上下文旁聊 · 点击即可进入深聊")
+            let ui = GenerativeUIPayload(
+                kind: "side_chat_card",
+                action: "created",
+                title: side.title,
+                subtitle: preview,
+                badge: hasPrompt ? "已在旁聊展开" : "新旁聊",
+                icon: "bubble.left.and.bubble.right.fill",
+                accent: "indigo",
+                body: nil,
+                resource: nil,
+                tasks: nil,
+                schedule: nil,
+                space: nil,
+                sideChat: GenerativeUISideChatSnapshot(
+                    id: side.id,
+                    title: side.title,
+                    preview: preview
+                ),
+                metrics: nil,
+                items: nil,
+                actions: nil
+            )
+            return ("已创建旁聊「\(side.title)」（id=\(side.id)）\(hasPrompt ? "，并已在该旁聊中启动首轮回复" : "")", ui)
+
         default:
             throw NSError(domain: "Tool", code: 404, userInfo: [NSLocalizedDescriptionKey: "未知工具 \(name)"])
         }
     }
 }
+

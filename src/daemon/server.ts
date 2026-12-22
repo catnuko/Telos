@@ -23,6 +23,10 @@ import type {
   PatchTaskBody,
   SendMessageBody,
   ServerMsg,
+  SpaceActionBody,
+  SpaceRollbackBody,
+  UpdateSpaceDataBody,
+  UpsertSpaceBody,
 } from '../shared/protocol'
 import {
   buildClearSessionCookie,
@@ -47,7 +51,9 @@ import {
 } from './attachments'
 import {
   getLiveBrowserFrame,
+  getLiveBrowserHandoffSummary,
   getLiveBrowserState,
+  hasPendingHandbackWaiters,
   performLiveBrowserAction,
   subscribeBrowserState,
 } from './browser'
@@ -188,6 +194,7 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
     schedules: Object.keys(engine.state.schedules).length,
+    spaces: Object.keys(engine.state.spaces).length,
   }))
 
   app.get('/api/auth/status', async (request): Promise<AuthStatusBody> => {
@@ -327,11 +334,21 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   app.get('/api/live/browser', async (): Promise<LiveBrowserState> => getLiveBrowserState())
 
   app.get('/api/live/browser/frame', async (request, reply) => {
-    const query = (request.query ?? {}) as { refresh?: string }
+    const query = (request.query ?? {}) as { refresh?: string; clientSeq?: string }
+    const curState = getLiveBrowserState()
+    if (
+      query.clientSeq !== undefined &&
+      Number(query.clientSeq) === curState.frameSeq &&
+      !curState.loading &&
+      query.refresh !== '1'
+    ) {
+      return reply.code(204).send()
+    }
     const frame = await getLiveBrowserFrame(query.refresh === '1')
     if (!frame) return reply.code(204).send()
     reply.header('Content-Type', 'image/jpeg')
     reply.header('Cache-Control', 'no-store, max-age=0')
+    reply.header('X-Telos-Frame-Seq', String(getLiveBrowserState().frameSeq))
     return reply.send(frame)
   })
 
@@ -340,8 +357,19 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     if (!body || typeof body.action !== 'string') {
       return reply.code(400).send({ error: '缺少 action 字段' })
     }
+    const beforeState = getLiveBrowserState()
+    const hadWaiters = hasPendingHandbackWaiters()
     try {
       const state = await performLiveBrowserAction(body, 'user')
+      const isHandback =
+        (body.action === 'handback' && (beforeState.controlMode === 'user' || state.active)) ||
+        (body.action === 'sync_cookies' && body.autoHandback !== false)
+      if (isHandback && !hadWaiters && state.active) {
+        void (async () => {
+          const summary = await getLiveBrowserHandoffSummary()
+          await engine.resumeAfterBrowserHandback(summary)
+        })().catch(() => undefined)
+      }
       return state
     } catch (err) {
       return reply.code(400).send({ error: errText(err), state: getLiveBrowserState() })
@@ -614,6 +642,87 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     } catch (err) {
       return reply.code(409).send({ error: errText(err) })
     }
+  })
+
+  /* ── AI 生成的交互式个人空间（Spaces Mini-Apps） ───────────── */
+
+  app.get('/api/spaces', async () => engine.listSpaces())
+
+  app.get('/api/spaces/bundles', async () => engine.exportAllSpaceBundles())
+
+  app.get('/api/spaces/context', async (request) => {
+    const query = (request.query ?? {}) as { scope?: string }
+    return engine.buildSpaceContext(query.scope)
+  })
+
+  app.get('/api/spaces/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const bundle = engine.getSpaceBundle(id)
+    if (!bundle) return reply.code(404).send({ error: '空间不存在' })
+    return bundle
+  })
+
+  app.post('/api/spaces', async (request, reply) => {
+    const body = (request.body ?? {}) as UpsertSpaceBody
+    if (!body.name?.trim()) {
+      return reply.code(400).send({ error: 'name 必填' })
+    }
+    try {
+      return reply.code(201).send(engine.upsertSpace(body))
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.put('/api/spaces/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as UpsertSpaceBody
+    try {
+      return engine.upsertSpace({ ...body, id })
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.patch('/api/spaces/:id/data', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as UpdateSpaceDataBody
+    if (!body.data || typeof body.data !== 'object' || Array.isArray(body.data)) {
+      return reply.code(400).send({ error: 'data 必须是 JSON 对象' })
+    }
+    try {
+      return engine.updateSpaceData(id, body)
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.post('/api/spaces/:id/action', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as SpaceActionBody
+    const action = String(body.action ?? 'refresh').trim() || 'refresh'
+    try {
+      return reply.code(202).send(await engine.triggerSpaceAction(id, action, body.payload))
+    } catch (err) {
+      return reply.code(409).send({ error: errText(err) })
+    }
+  })
+
+  app.post('/api/spaces/:id/rollback', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as SpaceRollbackBody
+    try {
+      return engine.rollbackSpace(id, body.version)
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.delete('/api/spaces/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const ok = engine.deleteSpace(id)
+    if (!ok) return reply.code(404).send({ error: '空间不存在' })
+    return reply.code(204).send()
   })
 
   app.post('/api/approvals/:id', async (request, reply) => {

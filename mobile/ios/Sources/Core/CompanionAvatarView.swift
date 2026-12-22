@@ -139,10 +139,16 @@ struct CompanionCenterHeaderBadge: View {
     }
 
     var body: some View {
+        let activity = store.activeActivitySummary
+
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            store.assistantProfileInitialTab = "activities"
-            store.showAssistantProfileSheet = true
+            if let activity, activity.opensBrowser {
+                store.showLiveBrowserSheet = true
+            } else {
+                store.assistantProfileInitialTab = "activities"
+                store.showAssistantProfileSheet = true
+            }
         } label: {
             VStack(spacing: 6) {
                 CompanionAvatarView(
@@ -152,23 +158,55 @@ struct CompanionCenterHeaderBadge: View {
                 )
                 .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
 
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 7.5, height: 7.5)
+                // Muse 原版黑色名字胶囊：空闲时仅展示「● 昵称」，工作时同一个黑色背景向下自然扩展显示动作提示，结束时平滑缩回
+                VStack(spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 7.5, height: 7.5)
 
-                    Text(store.assistantName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        Text(store.assistantName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                    }
+
+                    if let activity {
+                        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+                            let pulse = 0.55 + 0.45 * ((sin(timeline.date.timeIntervalSinceReferenceDate * 4.2) + 1.0) / 2.0)
+                            HStack(spacing: 4.5) {
+                                Image(systemName: activity.icon)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(activity.opensBrowser ? Color.orange : Color.cyan)
+                                    .opacity(pulse)
+
+                                Text(activity.text)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(Color.white.opacity(0.84))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 4.5)
-                .telosGlassCapsule(interactive: false)
-                .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                .padding(.horizontal, 12)
+                .padding(.vertical, activity == nil ? 5 : 6.5)
+                .background(
+                    RoundedRectangle(cornerRadius: activity == nil ? 14 : 15, style: .continuous)
+                        .fill(Color.black.opacity(0.82))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: activity == nil ? 14 : 15, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7)
+                )
+                .shadow(color: .black.opacity(0.22), radius: 7, y: 3)
             }
+            // 顶部对齐固定最小高度，保证黑色胶囊向下扩展/缩回时聊天列表零抖动
+            .frame(minHeight: 112, alignment: .top)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(store.assistantName)，点击打开助手主页")
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: activity)
+        .accessibilityLabel(activity?.text ?? "\(store.assistantName)，点击打开助手主页")
     }
 }
+

@@ -37,6 +37,21 @@ enum TelosIconResolver {
         "shield": "lock.shield.fill",
         "tool": "wrench.and.screwdriver.fill",
         "agent": "person.crop.rectangle.stack.fill",
+        "calendar": "calendar",
+        "checklist": "checklist",
+        "creditcard": "creditcard.fill",
+        "ledger": "list.bullet.rectangle.portrait.fill",
+        "space": "square.grid.2x2.fill",
+        "side_chat": "bubble.left.and.bubble.right.fill",
+        "chat": "bubble.left.and.bubble.right.fill",
+        "app": "app.dashed",
+        "monitor": "waveform.path.ecg",
+        "clock": "clock.fill",
+        "flame": "flame.fill",
+        "star": "star.fill",
+        "heart": "heart.fill",
+        "book": "book.fill",
+        "note": "note.text",
     ]
 
     static func symbol(iconHint: String?, kind: String = "") -> String {
@@ -217,6 +232,9 @@ struct TelosMessage: Codable, Equatable, Identifiable, Sendable {
     let agent: String? // "dispatcher" | "worker"
     var text: String
     var attachments: [TelosAttachment]?
+    var scheduleId: String? = nil
+    var scheduleName: String? = nil
+    var intermediate: Bool? = nil
     let createdAt: Double
 }
 
@@ -268,8 +286,27 @@ struct GenerativeUIScheduleSnapshot: Codable, Equatable, Sendable {
     var nextRunAt: Double?
 }
 
+struct GenerativeUISpaceSnapshot: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var description: String?
+    var icon: String?
+    var accent: String?
+    var summary: String?
+    var badge: String?
+    var version: Int?
+    var autoRefreshCron: String?
+    var dataUpdatedAt: Double?
+}
+
+struct GenerativeUISideChatSnapshot: Codable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var preview: String?
+}
+
 struct GenerativeUIPayload: Codable, Equatable, Sendable {
-    var kind: String // "resource_card" | "task_card" | "schedule_card" | "custom_card"
+    var kind: String // "resource_card" | "task_card" | "schedule_card" | "space_card" | "side_chat_card" | "custom_card"
     var action: String?
     var title: String?
     var subtitle: String?
@@ -280,6 +317,8 @@ struct GenerativeUIPayload: Codable, Equatable, Sendable {
     var resource: GenerativeUIResourceSnapshot?
     var tasks: [GenerativeUITaskSnapshot]?
     var schedule: GenerativeUIScheduleSnapshot?
+    var space: GenerativeUISpaceSnapshot? = nil
+    var sideChat: GenerativeUISideChatSnapshot? = nil
     var metrics: [GenerativeUIMetric]?
     var items: [GenerativeUIItem]?
     var actions: [GenerativeUIAction]?
@@ -446,6 +485,8 @@ struct TelosRun: Codable, Equatable, Identifiable, Sendable {
     let agent: String
     let parentRunId: String?
     let title: String
+    var scheduleId: String? = nil
+    var scheduleName: String? = nil
     var status: String // "running" | "completed" | "failed" | "cancelled"
     var modelId: String?
     var model: String?
@@ -488,6 +529,66 @@ struct TelosSchedule: Codable, Equatable, Identifiable, Sendable {
     var updatedAt: Double
 }
 
+// MARK: - AI-Generated Interactive Spaces (Mini-Apps)
+
+struct TelosSpaceSnapshotMeta: Codable, Equatable, Identifiable, Sendable {
+    var id: Int { version }
+    let version: Int
+    let createdAt: Double
+    var note: String?
+}
+
+struct TelosSpaceSummary: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    var name: String
+    var description: String
+    var icon: String
+    var accent: String?
+    var summary: String?
+    var badge: String?
+    var autoRefreshCron: String?
+    var autoRefreshPrompt: String?
+    var scheduleId: String?
+    var version: Int
+    var snapshotCount: Int
+    let createdAt: Double
+    var updatedAt: Double
+    var dataUpdatedAt: Double
+
+    var symbolName: String {
+        TelosIconResolver.symbol(iconHint: icon, kind: "space")
+    }
+}
+
+struct TelosSpaceBundle: Codable, Equatable, Sendable {
+    var space: TelosSpaceSummary
+    var html: String
+    var data: [String: JSONValue]
+    var snapshots: [TelosSpaceSnapshotMeta]
+}
+
+struct UpdateSpaceDataPayload: Encodable, Sendable {
+    var data: [String: JSONValue]
+    var mode: String?
+    var summary: String?
+    var badge: String?
+}
+
+struct SpaceActionPayload: Encodable, Sendable {
+    var action: String
+    var payload: [String: JSONValue]?
+}
+
+struct SpaceActionResponse: Decodable, Sendable {
+    let ok: Bool
+    let runId: String?
+    let message: String?
+}
+
+struct SpaceRollbackPayload: Encodable, Sendable {
+    var version: Int?
+}
+
 struct WireState: Codable, Equatable, Sendable {
     var seq: Int
     var sessions: [TelosSession]
@@ -498,6 +599,7 @@ struct WireState: Codable, Equatable, Sendable {
     var runs: [TelosRun]
     var approvals: [TelosApproval]
     var schedules: [TelosSchedule]?
+    var spaces: [TelosSpaceSummary]? = nil
 }
 
 struct DaemonMeta: Codable, Equatable, Sendable {
@@ -830,6 +932,27 @@ struct DevicesResponse: Decodable, Sendable {
     let devices: [ConnectedClientView]
 }
 
+struct BrowserFocusedInput: Codable, Equatable, Sendable {
+    var tag: String
+    var inputType: String // "text" | "email" | "password" | "tel" | "number" | "search" | "url" | "otp"
+    var autocomplete: String?
+    var label: String?
+    var placeholder: String?
+    var value: String?
+    var domain: String?
+}
+
+struct BrowserCookieInput: Codable, Equatable, Sendable {
+    var name: String
+    var value: String
+    var domain: String
+    var path: String
+    var secure: Bool
+    var httpOnly: Bool
+    var sameSite: String?
+    var expires: Double?
+}
+
 struct LiveBrowserState: Codable, Equatable, Sendable {
     var available: Bool
     var active: Bool
@@ -842,6 +965,7 @@ struct LiveBrowserState: Codable, Equatable, Sendable {
     var updatedAt: Double
     var frameSeq: Int
     var lastAction: String?
+    var focusedInput: BrowserFocusedInput?
     var error: String?
 }
 
@@ -854,6 +978,8 @@ struct LiveBrowserActionPayload: Encodable, Sendable {
     var submit: Bool?
     var key: String?
     var deltaY: Double?
+    var cookies: [BrowserCookieInput]?
+    var autoHandback: Bool?
 }
 
 // MARK: - Realtime WebSocket Envelope
@@ -958,6 +1084,7 @@ struct StandaloneDeltaMergePayload: Encodable, Sendable {
     let tasks: [TelosTask]
     let resources: [StandaloneMergeResourceItem]
     let personaFiles: [StandaloneMergePersonaItem]
+    let spaces: [TelosSpaceBundle]
 }
 
 struct StandaloneDeltaMergeResponse: Decodable, Sendable {

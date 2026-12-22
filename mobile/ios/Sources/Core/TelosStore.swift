@@ -5,7 +5,7 @@ import UIKit
 enum MainTab: String, CaseIterable, Identifiable {
     case chat
     case goals
-    case capabilities
+    case spaces
     case settings
 
     var id: String { rawValue }
@@ -49,6 +49,10 @@ final class TelosStore {
     var runsById: [String: TelosRun] = [:]
     var approvalsById: [String: TelosApproval] = [:]
     var schedulesById: [String: TelosSchedule] = [:]
+    var spacesById: [String: TelosSpaceSummary] = [:]
+    var activeSpaceIdToOpen: String? = nil
+    var spaceDataRevision: Int = 0
+    var refreshingSpaceIds: Set<String> = []
 
     // MARK: - Auxiliary Panels State
 
@@ -137,6 +141,7 @@ final class TelosStore {
         runsById = standalone.runsById
         approvalsById = standalone.approvalsById
         schedulesById = standalone.schedulesById
+        spacesById = standalone.spacesById
         activeSessionId = standalone.activeSessionId ?? standalone.sessions.first?.id
         settings = standalone.buildSettingsState()
         let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
@@ -190,33 +195,151 @@ final class TelosStore {
             .sorted { $0.seq < $1.seq }
     }
 
-    /// Attach run tools only to the final assistant bubble of a run so multi-step runs never duplicate Generative UI cards.
-    func toolsForAssistantMessage(_ msg: TelosMessage, in sessionMessages: [TelosMessage]) -> [ToolCallRecord] {
-        guard msg.role == "assistant", let runId = msg.runId else { return [] }
-        let lastForRun = sessionMessages.last(where: { $0.role == "assistant" && $0.runId == runId })
-        guard lastForRun?.id == msg.id else { return [] }
-        return tools(forRunId: runId)
+    private func isForegroundChatTool(_ tool: ToolCallRecord) -> Bool {
+        // space_update_data 仅静默刷新空间数据与已绑定卡片摘要，绝不在聊天流重复生成小卡片
+        if tool.name == "space_update_data" { return false }
+        if let run = runsById[tool.runId] {
+            if run.agent != "dispatcher" { return false }
+            if run.scheduleId != nil { return false }
+        }
+        return true
     }
 
-    /// Tools belonging to active/completed runs in the current session that haven't emitted an assistant bubble yet.
+    private static func deduplicateSpaceCards(_ list: [ToolCallRecord]) -> [ToolCallRecord] {
+        var latestCallIdBySpaceId: [String: String] = [:]
+        for tool in list {
+            if tool.ui?.kind == "space_card", let spId = tool.ui?.space?.id, !spId.isEmpty {
+                latestCallIdBySpaceId[spId] = tool.callId
+            }
+        }
+        return list.filter { tool in
+            if tool.ui?.kind == "space_card", let spId = tool.ui?.space?.id, !spId.isEmpty {
+                return latestCallIdBySpaceId[spId] == tool.callId
+            }
+            return true
+        }
+    }
+
+    /// Attach run tools only to the final visible assistant bubble of a foreground run so multi-step runs never duplicate Generative UI cards.
+    func toolsForAssistantMessage(_ msg: TelosMessage, in sessionMessages: [TelosMessage]) -> [ToolCallRecord] {
+        guard msg.role == "assistant", let runId = msg.runId else { return [] }
+        let sameRun = sessionMessages.filter { $0.role == "assistant" && $0.runId == runId }
+        let target = sameRun.last(where: { $0.intermediate != true }) ?? sameRun.last
+        guard target?.id == msg.id else { return [] }
+        let raw = tools(forRunId: runId).filter { isForegroundChatTool($0) }
+        return Self.deduplicateSpaceCards(raw)
+    }
+
+    /// 仅展示当前正在运行的前台主脑 run 尚未输出最终回复气泡前的挂起卡片；已结束或后台 worker 的工具绝不残留置底，彻底根除新消息错位与底部卡片闪烁
     var activeSessionUnattachedTools: [ToolCallRecord] {
-        guard let sid = activeSession?.id else { return [] }
+        guard let sid = activeSession?.id,
+              let activeRun = activeRunningRun else { return [] }
         let attachedRunIds = Set(
             activeMessages
-                .filter { $0.role == "assistant" }
+                .filter { $0.role == "assistant" && $0.intermediate != true }
                 .compactMap(\.runId)
         )
-        return toolsById.values
-            .filter { $0.sessionId == sid && !attachedRunIds.contains($0.runId) }
+        guard !attachedRunIds.contains(activeRun.id) else { return [] }
+        let raw = toolsById.values
+            .filter { tool in
+                tool.sessionId == sid && tool.runId == activeRun.id && isForegroundChatTool(tool)
+            }
             .sorted { $0.seq < $1.seq }
+        return Self.deduplicateSpaceCards(raw)
     }
 
     var activeRunningRun: TelosRun? {
         guard let sid = activeSession?.id else { return nil }
         return runsById.values
-            .filter { $0.sessionId == sid && $0.status == "running" }
+            .filter { $0.sessionId == sid && $0.status == "running" && $0.agent == "dispatcher" && $0.scheduleId == nil }
             .sorted { $0.startedAt > $1.startedAt }
             .first
+    }
+
+    struct AvatarActivitySummary: Equatable {
+        let icon: String
+        let text: String
+        let opensBrowser: Bool
+    }
+
+    /// Muse 风格名字黑色胶囊内实时展开的操作提示（空闲时为 nil）
+    var activeActivitySummary: AvatarActivitySummary? {
+        if !activeSessionPendingApprovals.isEmpty {
+            return AvatarActivitySummary(icon: "hand.raised.fill", text: "等待你确认", opensBrowser: false)
+        }
+        if liveBrowser?.active == true && liveBrowser?.controlMode == "user" {
+            return AvatarActivitySummary(icon: "safari.fill", text: "等待你操作浏览器", opensBrowser: true)
+        }
+        guard let run = activeRunningRun else { return nil }
+
+        let runToolsList = tools(forRunId: run.id)
+        if let activeTool = runToolsList.last(where: { $0.status == "running" }) {
+            return Self.summaryForTool(activeTool)
+        }
+
+        let hasFinalReplyStreaming = messagesById.values.contains {
+            $0.runId == run.id
+                && $0.role == "assistant"
+                && $0.intermediate != true
+                && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if hasFinalReplyStreaming {
+            return AvatarActivitySummary(icon: "text.bubble.fill", text: "正在回复", opensBrowser: false)
+        }
+        if let recentTool = runToolsList.last {
+            let mapped = Self.summaryForTool(recentTool)
+            if mapped.opensBrowser {
+                return AvatarActivitySummary(icon: "safari", text: "正在查看浏览器", opensBrowser: true)
+            }
+            return AvatarActivitySummary(icon: "sparkles", text: "正在整理结果", opensBrowser: false)
+        }
+        return AvatarActivitySummary(icon: "sparkles", text: "正在工作", opensBrowser: false)
+    }
+
+    private static func summaryForTool(_ tool: ToolCallRecord) -> AvatarActivitySummary {
+        switch tool.name {
+        case "browser_open":
+            return AvatarActivitySummary(icon: "globe", text: "正在查看浏览器", opensBrowser: true)
+        case "browser_act", "browser_screenshot":
+            if case .object(let dict) = tool.args,
+               case .string(let act) = dict["action"] {
+                if act == "read" || act == "snapshot" {
+                    return AvatarActivitySummary(icon: "safari", text: "正在查看浏览器", opensBrowser: true)
+                }
+                if act == "fill" || act == "type" {
+                    return AvatarActivitySummary(icon: "character.cursor.ibeam", text: "正在填写网页", opensBrowser: true)
+                }
+            }
+            return AvatarActivitySummary(icon: "safari", text: "正在操作浏览器", opensBrowser: true)
+        case "browser_close":
+            return AvatarActivitySummary(icon: "safari", text: "正在关闭浏览器", opensBrowser: false)
+        case "web_fetch":
+            return AvatarActivitySummary(icon: "doc.text.magnifyingglass", text: "正在读取文章", opensBrowser: false)
+        case "fs_read", "fs_list":
+            return AvatarActivitySummary(icon: "folder", text: "正在查阅文件", opensBrowser: false)
+        case "fs_write":
+            return AvatarActivitySummary(icon: "pencil.line", text: "正在编写文件", opensBrowser: false)
+        case "bash":
+            return AvatarActivitySummary(icon: "terminal", text: "正在执行命令", opensBrowser: false)
+        case "memory_read", "memory_write", "memory_search", "persona_read", "persona_write":
+            return AvatarActivitySummary(icon: "brain.head.profile", text: "正在整理记忆", opensBrowser: false)
+        case "space_upsert", "space_update_data", "space_read", "space_list", "space_rollback", "space_delete":
+            return AvatarActivitySummary(icon: "square.grid.2x2", text: "正在构建空间", opensBrowser: false)
+        case "side_chat_create", "side_chat_list":
+            return AvatarActivitySummary(icon: "bubble.left.and.bubble.right.fill", text: "正在创建旁聊", opensBrowser: false)
+        case "mcp_call", "mcp_list_tools":
+            return AvatarActivitySummary(icon: "powerplug", text: "正在调用连接器", opensBrowser: false)
+        case "spawn_subagents":
+            return AvatarActivitySummary(icon: "person.2.wave.2", text: "正在并行处理", opensBrowser: false)
+        case "resource_create", "resource_update", "resource_read", "resource_list", "resource_delete":
+            return AvatarActivitySummary(icon: "cube.box", text: "正在调配资源", opensBrowser: false)
+        case "schedule_create", "schedule_update", "schedule_list", "schedule_delete":
+            return AvatarActivitySummary(icon: "clock", text: "正在安排定时", opensBrowser: false)
+        case "task_create", "task_update", "task_list":
+            return AvatarActivitySummary(icon: "checklist", text: "正在跟进事务", opensBrowser: false)
+        default:
+            return AvatarActivitySummary(icon: "sparkles", text: "正在工作", opensBrowser: false)
+        }
     }
 
     var pendingApprovals: [TelosApproval] {
@@ -235,6 +358,10 @@ final class TelosStore {
             if $0.phaseRank != $1.phaseRank { return $0.phaseRank < $1.phaseRank }
             return $0.updatedAt > $1.updatedAt
         }
+    }
+
+    var orderedSpaces: [TelosSpaceSummary] {
+        spacesById.values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     var orderedSchedules: [TelosSchedule] {
@@ -259,7 +386,10 @@ final class TelosStore {
     var companionMood: CompanionMood {
         if let run = activeRunningRun {
             let hasReplyText = messagesById.values.contains {
-                $0.runId == run.id && $0.role == "assistant" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                $0.runId == run.id
+                    && $0.role == "assistant"
+                    && $0.intermediate != true
+                    && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             return hasReplyText ? .talking : .thinking
         }
@@ -352,7 +482,8 @@ final class TelosStore {
                 resources: Array(self.resourcesById.values),
                 runs: Array(self.runsById.values),
                 approvals: Array(self.approvalsById.values),
-                schedules: Array(self.schedulesById.values)
+                schedules: Array(self.schedulesById.values),
+                spaces: Array(self.spacesById.values)
             )
             let snap = CachedSnapshot(
                 state: wire,
@@ -512,7 +643,8 @@ final class TelosStore {
             resources: Array(resourcesById.values),
             runs: Array(runsById.values),
             approvals: Array(approvalsById.values),
-            schedules: Array(schedulesById.values)
+            schedules: Array(schedulesById.values),
+            spaces: Array(spacesById.values)
         )
         standalone.absorbHostWireState(currentWire, activeSessionId: activeSessionId, transitionToStandalone: true)
         if let p = persona {
@@ -635,6 +767,7 @@ final class TelosStore {
         await pushStandaloneDeltaIfNeeded()
         await refreshSettings()
         await syncPortableCredentialsFromHost()
+        await syncAllSpaceBundlesFromHost()
         if let api, let snap: PersonaSnapshot = try? await api.request(path: "/api/persona", timeout: 6) {
             persona = snap
             StandalonePersonaDisk.absorbHostPersona(snap, preservingDirty: standalone.dirtyPersonaTargets)
@@ -791,6 +924,9 @@ final class TelosStore {
         runsById = Dictionary(uniqueKeysWithValues: wire.runs.map { ($0.id, $0) })
         approvalsById = Dictionary(uniqueKeysWithValues: wire.approvals.map { ($0.id, $0) })
         schedulesById = Dictionary(uniqueKeysWithValues: (wire.schedules ?? []).map { ($0.id, $0) })
+        if let wireSpaces = wire.spaces {
+            spacesById = Dictionary(uniqueKeysWithValues: wireSpaces.map { ($0.id, $0) })
+        }
 
         if let cur = activeSessionId, sessions.contains(where: { $0.id == cur }) {
             // keep current session
@@ -806,6 +942,7 @@ final class TelosStore {
             toolsById = standalone.toolsById
             tasksById = standalone.tasksById
             resourcesById = standalone.resourcesById
+            spacesById = standalone.spacesById
             Task { await self.pushStandaloneDeltaIfNeeded() }
         }
 
@@ -907,6 +1044,25 @@ final class TelosStore {
         case "schedule.removed":
             if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
                 schedulesById.removeValue(forKey: id)
+            }
+        case "space.upsert":
+            if let sp = try? dec.decode(TelosSpaceSummary.self, from: payloadData) {
+                spacesById[sp.id] = sp
+                standalone.spacesById[sp.id] = sp
+                refreshingSpaceIds.remove(sp.id)
+                scheduleDiskCacheSave()
+                Task { [weak self] in
+                    await self?.mirrorSingleSpaceBundleFromHost(id: sp.id)
+                }
+            }
+        case "space.removed":
+            if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
+                spacesById.removeValue(forKey: id)
+                standalone.spacesById.removeValue(forKey: id)
+                SpaceLocalStorage.deleteLocalSpace(id: id)
+                refreshingSpaceIds.remove(id)
+                spaceDataRevision &+= 1
+                scheduleDiskCacheSave()
             }
         case "persona.updated":
             if case .object(let obj) = ev.payload {
@@ -1266,7 +1422,7 @@ final class TelosStore {
         guard let api else { return }
         do {
             try await api.requestVoid(path: "/api/schedules/\(schedule.id)/run", method: "POST")
-            showToast(level: "info", text: "已触发定时任务：\(schedule.name)")
+            showToast(level: "info", text: "已在后台运行「\(schedule.name)」，完成后将汇报至主聊")
         } catch {
             handleAPIError(error)
         }
@@ -1726,6 +1882,280 @@ final class TelosStore {
         }
         await refreshPersona()
         showToast(level: "info", text: syncedCount > 0 ? "已同步 \(syncedCount) 项手机单机数据到主电脑" : "手机单机暂无新增资源或关系档案需合并")
+    }
+
+    // MARK: - AI-Generated Spaces (Mini-Apps)
+
+    func openSpace(_ id: String) {
+        selectedTab = .spaces
+        activeSpaceIdToOpen = id
+    }
+
+    func openChatFromSpace(space: TelosSpaceSummary, prompt: String, autoSend: Bool) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let main = mainSession {
+            activeSessionId = main.id
+        }
+        selectedTab = .chat
+        if autoSend {
+            Task {
+                _ = await sendMessage(text: trimmed, drafts: [])
+            }
+        } else {
+            draftInjectionText = trimmed
+        }
+    }
+
+    func syncAllSpaceBundlesFromHost() async {
+        guard isPaired, let api else { return }
+        if let bundles: [TelosSpaceBundle] = try? await api.request(path: "/api/spaces/bundles", timeout: 15) {
+            var hostIds = Set<String>()
+            for bundle in bundles {
+                hostIds.insert(bundle.space.id)
+                SpaceLocalStorage.saveMirroredBundle(bundle)
+                spacesById[bundle.space.id] = bundle.space
+                standalone.spacesById[bundle.space.id] = bundle.space
+            }
+            SpaceLocalStorage.pruneToHostIds(hostIds, preservingDirty: standalone.dirtySpaceIds)
+            spaceDataRevision &+= 1
+        }
+    }
+
+    func mirrorSingleSpaceBundleFromHost(id: String) async {
+        guard isPaired, let api else { return }
+        if let bundle: TelosSpaceBundle = try? await api.request(path: "/api/spaces/\(id)", timeout: 10) {
+            SpaceLocalStorage.saveMirroredBundle(bundle)
+            spacesById[bundle.space.id] = bundle.space
+            standalone.spacesById[bundle.space.id] = bundle.space
+            spaceDataRevision &+= 1
+        }
+    }
+
+    func loadSpaceBundle(id: String, preferNetwork: Bool = true) async -> TelosSpaceBundle? {
+        if preferNetwork, isPaired, let api {
+            if let remote: TelosSpaceBundle = try? await api.request(path: "/api/spaces/\(id)", timeout: 10) {
+                SpaceLocalStorage.saveMirroredBundle(remote)
+                spacesById[remote.space.id] = remote.space
+                standalone.spacesById[remote.space.id] = remote.space
+                return remote
+            }
+        }
+        return SpaceLocalStorage.readBundle(id: id)
+    }
+
+    func updateSpaceData(
+        id: String,
+        data: [String: JSONValue],
+        mode: String = "merge",
+        summary: String? = nil,
+        badge: String? = nil
+    ) async -> TelosSpaceBundle? {
+        if isPaired, let api {
+            do {
+                let updated: TelosSpaceBundle = try await api.request(
+                    path: "/api/spaces/\(id)/data",
+                    method: "PATCH",
+                    body: UpdateSpaceDataPayload(data: data, mode: mode, summary: summary, badge: badge)
+                )
+                SpaceLocalStorage.saveMirroredBundle(updated)
+                spacesById[updated.space.id] = updated.space
+                standalone.spacesById[updated.space.id] = updated.space
+                spaceDataRevision &+= 1
+                return updated
+            } catch {
+                // Fall back to local offline update & mark dirty for reconnect merge
+            }
+        }
+        if let updated = try? standalone.updateSpaceData(id: id, data: data, mode: mode, summary: summary, badge: badge) {
+            spacesById[updated.space.id] = updated.space
+            spaceDataRevision &+= 1
+            return updated
+        }
+        return nil
+    }
+
+    func triggerSpaceAction(
+        id: String,
+        action: String = "refresh",
+        payload: [String: JSONValue]? = nil
+    ) async -> (ok: Bool, message: String) {
+        refreshingSpaceIds.insert(id)
+        if isPaired, let api {
+            do {
+                let resp: SpaceActionResponse = try await api.request(
+                    path: "/api/spaces/\(id)/action",
+                    method: "POST",
+                    body: SpaceActionPayload(action: action, payload: payload),
+                    timeout: 15
+                )
+                let msg = resp.message ?? "正在后台刷新数据…"
+                showToast(level: "info", text: msg)
+                // Auto-clear spinner fallback after 30s if WS event missed
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(30))
+                    self?.refreshingSpaceIds.remove(id)
+                }
+                return (resp.ok, msg)
+            } catch {
+                refreshingSpaceIds.remove(id)
+                handleAPIError(error)
+                return (false, error.localizedDescription)
+            }
+        } else {
+            // Standalone mode: silent background worker refresh without polluting main chat bubbles or space cards
+            let spName = spacesById[id]?.name ?? id
+            let started = standalone.runSpaceActionInBackground(spaceId: id, action: action, payload: payload)
+            if started {
+                showToast(level: "info", text: "正在后台刷新「\(spName)」…")
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(18))
+                    self?.refreshingSpaceIds.remove(id)
+                }
+                return (true, "正在后台刷新「\(spName)」")
+            }
+            refreshingSpaceIds.remove(id)
+            return (false, "请先在「设置 → 模型接口」配置可用模型密钥")
+        }
+    }
+
+    func rollbackSpace(id: String, version: Int? = nil) async -> TelosSpaceBundle? {
+        if isPaired, let api {
+            do {
+                let restored: TelosSpaceBundle = try await api.request(
+                    path: "/api/spaces/\(id)/rollback",
+                    method: "POST",
+                    body: SpaceRollbackPayload(version: version)
+                )
+                SpaceLocalStorage.saveMirroredBundle(restored)
+                spacesById[restored.space.id] = restored.space
+                standalone.spacesById[restored.space.id] = restored.space
+                spaceDataRevision &+= 1
+                showToast(level: "info", text: "已回滚「\(restored.space.name)」至 v\(restored.space.version)")
+                return restored
+            } catch {
+                handleAPIError(error)
+                return nil
+            }
+        } else {
+            do {
+                let restored = try standalone.rollbackSpace(id: id, targetVersion: version)
+                spacesById[restored.space.id] = restored.space
+                spaceDataRevision &+= 1
+                showToast(level: "info", text: "已回滚「\(restored.space.name)」至 v\(restored.space.version)")
+                return restored
+            } catch {
+                showToast(level: "error", text: error.localizedDescription)
+                return nil
+            }
+        }
+    }
+
+    func deleteSpace(id: String) async {
+        let name = spacesById[id]?.name ?? "该空间"
+        if isPaired, let api {
+            do {
+                try await api.requestVoid(path: "/api/spaces/\(id)", method: "DELETE")
+                spacesById.removeValue(forKey: id)
+                standalone.spacesById.removeValue(forKey: id)
+                SpaceLocalStorage.deleteLocalSpace(id: id)
+                spaceDataRevision &+= 1
+                showToast(level: "info", text: "已删除空间：\(name)")
+            } catch {
+                handleAPIError(error)
+            }
+        } else {
+            standalone.deleteSpace(id: id)
+            spacesById.removeValue(forKey: id)
+            spaceDataRevision &+= 1
+            showToast(level: "info", text: "已删除空间：\(name)")
+        }
+    }
+
+    /// Returns a strictly secret-free context dictionary for `window.telos.queryContext(scope)`.
+    /// Never leaks plaintext API keys, vault secrets, envName, or secret-like fields.
+    func querySanitizedSpaceContext(scope: String) async -> [String: Any] {
+        let clean = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let includeAll = clean.isEmpty || clean == "all"
+        let secretKeyRegex = try? NSRegularExpression(
+            pattern: "(secret|token|password|passwd|apikey|api_key|private_key|credential)",
+            options: [.caseInsensitive]
+        )
+
+        var out: [String: Any] = [:]
+
+        if includeAll || clean == "resources" {
+            out["resources"] = orderedResources.map { r -> [String: Any] in
+                var item: [String: Any] = [
+                    "id": r.id,
+                    "kind": r.kind,
+                    "categoryLabel": r.kindLabel,
+                    "name": r.name,
+                    "description": r.description,
+                    "tags": r.tags,
+                    "online": r.online,
+                    "updatedAt": r.updatedAt,
+                ]
+                if let icon = r.icon { item["icon"] = icon }
+                if let fields = r.fields, r.kind != "api_key" {
+                    var safeFields: [String: String] = [:]
+                    for (k, v) in fields {
+                        let range = NSRange(location: 0, length: k.utf16.count)
+                        if secretKeyRegex?.firstMatch(in: k, range: range) != nil { continue }
+                        safeFields[k] = v
+                    }
+                    if !safeFields.isEmpty { item["fields"] = safeFields }
+                }
+                return item
+            }
+        }
+
+        if includeAll || clean == "tasks" {
+            out["tasks"] = orderedTasks.map { t -> [String: Any] in
+                [
+                    "id": t.id,
+                    "title": t.title,
+                    "objective": t.objective,
+                    "phase": t.phase,
+                    "updatedAt": t.updatedAt,
+                ]
+            }
+        }
+
+        if includeAll || clean == "schedules" {
+            out["schedules"] = orderedSchedules.map { sc -> [String: Any] in
+                var item: [String: Any] = [
+                    "id": sc.id,
+                    "name": sc.name,
+                    "cron": sc.cron,
+                    "enabled": sc.enabled,
+                    "lastStatus": sc.lastStatus,
+                ]
+                if let last = sc.lastRunAt { item["lastRunAt"] = last }
+                if let next = sc.nextRunAt { item["nextRunAt"] = next }
+                return item
+            }
+        }
+
+        if includeAll || clean == "spaces" {
+            out["spaces"] = orderedSpaces.map { sp -> [String: Any] in
+                var item: [String: Any] = [
+                    "id": sp.id,
+                    "name": sp.name,
+                    "description": sp.description,
+                    "icon": sp.icon,
+                    "version": sp.version,
+                    "updatedAt": sp.updatedAt,
+                    "dataUpdatedAt": sp.dataUpdatedAt,
+                ]
+                if let summary = sp.summary { item["summary"] = summary }
+                if let badge = sp.badge { item["badge"] = badge }
+                if let cron = sp.autoRefreshCron { item["autoRefreshCron"] = cron }
+                return item
+            }
+        }
+
+        return out
     }
 
     func performBrowserAction(_ payload: LiveBrowserActionPayload) async {

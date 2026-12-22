@@ -67,6 +67,10 @@ export interface Message {
   agent: RunAgent | null
   text: string
   attachments?: Attachment[]
+  scheduleId?: string | null
+  scheduleName?: string | null
+  /** 工具调用轮次中伴随产生的中间过渡文本（不在主聊/旁聊消息流刷屏展示，仅保留在运行详情时间线中） */
+  intermediate?: boolean
   createdAt: number
 }
 
@@ -118,8 +122,27 @@ export interface GenerativeUIScheduleSnapshot {
   nextRunAt: number | null
 }
 
+export interface GenerativeUISpaceSnapshot {
+  id: string
+  name: string
+  description?: string
+  icon?: string
+  accent?: string
+  summary?: string
+  badge?: string
+  version?: number
+  autoRefreshCron?: string | null
+  dataUpdatedAt?: number
+}
+
+export interface GenerativeUISideChatSnapshot {
+  id: string
+  title: string
+  preview?: string
+}
+
 export interface GenerativeUIPayload {
-  kind: 'resource_card' | 'task_card' | 'schedule_card' | 'custom_card'
+  kind: 'resource_card' | 'task_card' | 'schedule_card' | 'space_card' | 'side_chat_card' | 'custom_card'
   action?: 'proposed' | 'created' | 'updated' | 'deleted' | 'delegated'
   title?: string
   subtitle?: string
@@ -130,6 +153,8 @@ export interface GenerativeUIPayload {
   resource?: GenerativeUIResourceSnapshot
   tasks?: GenerativeUITaskSnapshot[]
   schedule?: GenerativeUIScheduleSnapshot
+  space?: GenerativeUISpaceSnapshot
+  sideChat?: GenerativeUISideChatSnapshot
   metrics?: GenerativeUIMetric[]
   items?: GenerativeUIItem[]
   actions?: GenerativeUIAction[]
@@ -222,6 +247,8 @@ export interface Run {
   agent: RunAgent
   parentRunId: string | null
   title: string
+  scheduleId?: string | null
+  scheduleName?: string | null
   status: RunStatus
   modelId?: string
   model?: string
@@ -266,6 +293,71 @@ export interface Schedule {
   runCount: number
   createdAt: number
   updatedAt: number
+}
+
+/* ── AI 动态生成的交互式个人空间（Mini-Apps） ──────────────── */
+
+export interface SpaceSnapshotMeta {
+  version: number
+  createdAt: number
+  note?: string
+}
+
+export interface SpaceSummary {
+  id: string
+  name: string
+  description: string
+  icon: string
+  accent?: string
+  summary?: string
+  badge?: string
+  autoRefreshCron?: string | null
+  autoRefreshPrompt?: string | null
+  scheduleId?: string | null
+  version: number
+  snapshotCount: number
+  createdAt: number
+  updatedAt: number
+  dataUpdatedAt: number
+}
+
+export interface SpaceBundle {
+  space: SpaceSummary
+  html: string
+  data: Record<string, unknown>
+  snapshots: SpaceSnapshotMeta[]
+}
+
+export interface SpaceContextPayload {
+  resources: Array<{
+    id: string
+    kind: ResourceKind
+    categoryLabel?: string
+    icon?: string
+    name: string
+    description: string
+    fields?: Record<string, string>
+    tags: string[]
+    online: boolean
+    updatedAt: number
+  }>
+  tasks: Array<{
+    id: string
+    title: string
+    objective: string
+    phase: TaskPhase
+    updatedAt: number
+  }>
+  schedules: Array<{
+    id: string
+    name: string
+    cron: string
+    enabled: boolean
+    lastRunAt: number | null
+    nextRunAt: number | null
+    lastStatus: Schedule['lastStatus']
+  }>
+  spaces: SpaceSummary[]
 }
 
 /* ── Muse 风格个人灵魂与长期记忆档案 ──────────────────────── */
@@ -325,6 +417,8 @@ export type EventType =
   | 'approval.resolved'
   | 'schedule.upsert'
   | 'schedule.removed'
+  | 'space.upsert'
+  | 'space.removed'
   | 'persona.updated'
   | 'notice'
   | 'state.snapshot'
@@ -360,6 +454,7 @@ export interface WireState {
   runs: Run[]
   approvals: Approval[]
   schedules: Schedule[]
+  spaces?: SpaceSummary[]
 }
 
 export interface DaemonMeta {
@@ -632,6 +727,30 @@ export interface ConnectedClientView {
 
 export type BrowserControlMode = 'agent' | 'user'
 
+export type BrowserInputKind = 'text' | 'email' | 'password' | 'tel' | 'number' | 'search' | 'url' | 'otp'
+
+export interface BrowserFocusedInput {
+  tag: string
+  inputType: BrowserInputKind
+  autocomplete?: string
+  label?: string
+  placeholder?: string
+  /** 当前框内文本（密码框仅返回掩码或空串，绝不回显明文密码） */
+  value?: string
+  domain?: string
+}
+
+export interface BrowserCookieInput {
+  name: string
+  value: string
+  domain: string
+  path: string
+  secure: boolean
+  httpOnly: boolean
+  sameSite?: 'Strict' | 'Lax' | 'None'
+  expires?: number
+}
+
 export interface LiveBrowserState {
   available: boolean
   active: boolean
@@ -644,6 +763,7 @@ export interface LiveBrowserState {
   updatedAt: number
   frameSeq: number
   lastAction?: string
+  focusedInput?: BrowserFocusedInput | null
   error?: string | null
 }
 
@@ -651,8 +771,11 @@ export type LiveBrowserActionBody =
   | { action: 'open'; url: string }
   | { action: 'click'; xRatio: number; yRatio: number }
   | { action: 'type'; text: string; submit?: boolean }
+  | { action: 'fill_active'; text: string; submit?: boolean }
+  | { action: 'blur_active' }
   | { action: 'key'; key: string }
   | { action: 'scroll'; deltaY: number }
+  | { action: 'sync_cookies'; url: string; cookies: BrowserCookieInput[]; autoHandback?: boolean }
   | { action: 'back' | 'forward' | 'reload' | 'takeover' | 'handback' | 'close' }
 
 /* ── 终端 -> 守护进程 ───────────────────────────────────── */
@@ -744,6 +867,37 @@ export interface PatchScheduleBody {
   budgetPreset?: BudgetPreset | null
 }
 
+export interface UpsertSpaceBody {
+  id?: string
+  name: string
+  description?: string
+  icon?: string
+  accent?: string
+  summary?: string
+  badge?: string
+  html?: string
+  data?: Record<string, unknown>
+  autoRefreshCron?: string | null
+  autoRefreshPrompt?: string | null
+  note?: string
+}
+
+export interface UpdateSpaceDataBody {
+  data: Record<string, unknown>
+  mode?: 'merge' | 'replace'
+  summary?: string
+  badge?: string
+}
+
+export interface SpaceActionBody {
+  action: string
+  payload?: Record<string, unknown>
+}
+
+export interface SpaceRollbackBody {
+  version?: number
+}
+
 export interface ApprovalBody {
   decision: 'approved' | 'denied'
 }
@@ -763,4 +917,5 @@ export interface HealthBody {
   tasks: number
   resources: number
   schedules: number
+  spaces?: number
 }

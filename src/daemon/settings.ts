@@ -430,6 +430,10 @@ export function resolveModelEndpoint(opts?: {
     if (exact) return exact
   }
 
+  const defaultEndpoint = config.defaultModelId
+    ? (enabled.find((m) => m.id === config.defaultModelId) ?? null)
+    : null
+
   if (opts?.tier) {
     const fallbackOrder: Record<ModelTier, ModelTier[]> = {
       fast: ['fast', 'balanced', 'strong'],
@@ -437,15 +441,15 @@ export function resolveModelEndpoint(opts?: {
       strong: ['strong', 'balanced', 'fast'],
     }
     for (const candidateTier of fallbackOrder[opts.tier]) {
+      if (defaultEndpoint && defaultEndpoint.tier === candidateTier) {
+        return defaultEndpoint
+      }
       const match = enabled.find((m) => m.tier === candidateTier)
       if (match) return match
     }
   }
 
-  if (config.defaultModelId) {
-    const def = enabled.find((m) => m.id === config.defaultModelId)
-    if (def) return def
-  }
+  if (defaultEndpoint) return defaultEndpoint
   return enabled[0] ?? null
 }
 

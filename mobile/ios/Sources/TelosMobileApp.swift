@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct TelosMobileApp: App {
@@ -27,6 +28,17 @@ struct TelosMobileApp: App {
 private struct RootContainerView: View {
     @Bindable var store: TelosStore
     @State private var interactiveMenuWidth: CGFloat?
+
+    /// Pre-resolves outline (hollow) SF Symbol template images so SwiftUI TabView
+    /// does not auto-substitute filled (`.fill`) variants in the bottom tab bar.
+    private static func outlineTabIcon(_ systemName: String) -> Image {
+        let config = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+        if let uiImage = UIImage(systemName: systemName, withConfiguration: config)?
+            .withRenderingMode(.alwaysTemplate) {
+            return Image(uiImage: uiImage)
+        }
+        return Image(systemName: systemName)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -73,26 +85,30 @@ private struct RootContainerView: View {
                         TabView(selection: $store.selectedTab) {
                             ChatTabView(store: store)
                                 .tabItem {
-                                    Image(systemName: "bubble.left")
+                                    Self.outlineTabIcon("bubble.left")
+                                        .environment(\.symbolVariants, .none)
                                 }
                                 .tag(MainTab.chat)
 
                             GoalsTabView(store: store)
                                 .tabItem {
-                                    Image(systemName: "checkmark.square")
+                                    Self.outlineTabIcon("checkmark.square")
+                                        .environment(\.symbolVariants, .none)
                                 }
                                 .badge(store.goalsBadgeCount)
                                 .tag(MainTab.goals)
 
-                            CapabilitiesTabView(store: store)
+                            SpacesTabView(store: store)
                                 .tabItem {
-                                    Image(systemName: "square.grid.2x2")
+                                    Self.outlineTabIcon("square.grid.2x2")
+                                        .environment(\.symbolVariants, .none)
                                 }
-                                .tag(MainTab.capabilities)
+                                .tag(MainTab.spaces)
 
                             SettingsTabView(store: store)
                                 .tabItem {
-                                    Image(systemName: "gearshape")
+                                    Self.outlineTabIcon("gearshape")
+                                        .environment(\.symbolVariants, .none)
                                 }
                                 .tag(MainTab.settings)
                         }

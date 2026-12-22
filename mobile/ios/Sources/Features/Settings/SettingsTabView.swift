@@ -4,8 +4,16 @@ import UIKit
 
 // MARK: - Unified 4-Row Settings Architecture (Zero Duplicate "Device/Computer" Menus)
 
+private enum SettingsDestination: Hashable {
+    case hostAndConnection
+    case models
+    case connectors
+    case guardrails
+}
+
 struct SettingsTabView: View {
     @Bindable var store: TelosStore
+    @State private var navPath = NavigationPath()
 
     private var currentConnectionSummary: String {
         if !store.isPaired {
@@ -28,9 +36,10 @@ struct SettingsTabView: View {
         }
         if let defId = s.defaultModelId,
            let matched = s.models.first(where: { $0.id == defId }) {
-            return matched.name
+            return matched.model.isEmpty ? matched.name : matched.model
         }
-        return s.models.first(where: \.enabled)?.name ?? s.models.first?.name ?? "未配置"
+        let first = s.models.first(where: \.enabled) ?? s.models.first
+        return first?.model.isEmpty == false ? first!.model : (first?.name ?? "未配置")
     }
 
     private var mcpSummary: String {
@@ -47,12 +56,10 @@ struct SettingsTabView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             List {
                 Section {
-                    NavigationLink {
-                        HostAndConnectionSubView(store: store)
-                    } label: {
+                    NavigationLink(value: SettingsDestination.hostAndConnection) {
                         HStack(spacing: 12) {
                             SettingsRowIcon(symbol: "desktopcomputer", color: .blue)
                             Text("主机与连接")
@@ -71,9 +78,7 @@ struct SettingsTabView: View {
                 }
 
                 Section {
-                    NavigationLink {
-                        ModelsSettingsSubView(store: store)
-                    } label: {
+                    NavigationLink(value: SettingsDestination.models) {
                         HStack(spacing: 12) {
                             SettingsRowIcon(symbol: "cpu", color: .indigo)
                             Text("模型接口")
@@ -86,9 +91,7 @@ struct SettingsTabView: View {
                         }
                     }
 
-                    NavigationLink {
-                        ConnectorsDirectorySubView(store: store)
-                    } label: {
+                    NavigationLink(value: SettingsDestination.connectors) {
                         HStack(spacing: 12) {
                             SettingsRowIcon(symbol: "powerplug.fill", color: .orange)
                             Text("连接器")
@@ -102,9 +105,7 @@ struct SettingsTabView: View {
                 }
 
                 Section {
-                    NavigationLink {
-                        GuardrailsSettingsSubView(store: store)
-                    } label: {
+                    NavigationLink(value: SettingsDestination.guardrails) {
                         HStack(spacing: 12) {
                             SettingsRowIcon(symbol: "lock.shield.fill", color: .green)
                             Text("预算与安全护栏")
@@ -131,6 +132,18 @@ struct SettingsTabView: View {
             .background { LiquidAmbientBackdrop() }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
+            .navigationDestination(for: SettingsDestination.self) { dest in
+                switch dest {
+                case .hostAndConnection:
+                    HostAndConnectionSubView(store: store)
+                case .models:
+                    ModelsSettingsSubView(store: store)
+                case .connectors:
+                    ConnectorsDirectorySubView(store: store)
+                case .guardrails:
+                    GuardrailsSettingsSubView(store: store)
+                }
+            }
             .refreshable {
                 await store.refreshSettings()
                 await store.refreshDevices()
@@ -139,6 +152,11 @@ struct SettingsTabView: View {
             .task {
                 await store.refreshSettings()
                 await store.refreshDevices()
+            }
+        }
+        .onChange(of: store.selectedTab) { _, nextTab in
+            if nextTab != .settings && !navPath.isEmpty {
+                navPath = NavigationPath()
             }
         }
     }
@@ -168,9 +186,27 @@ private struct HostAndConnectionSubView: View {
     @State private var showPairQRSheet: Bool = false
     @State private var manualAddress: String = ""
     @State private var connectError: String?
+    @State private var isChannelListExpanded: Bool = false
 
     private var orderedRoutes: [TelosRoute] {
         store.savedRoutes.sorted { ($0.tierRank, $0.priority) < ($1.tierRank, $1.priority) }
+    }
+
+    private func routeDisplayTitle(_ route: TelosRoute) -> String {
+        let host = URL(string: route.url)?.host?.lowercased() ?? ""
+        if route.isLoopback { return "本机直连" }
+        switch route.kind {
+        case "lan":
+            return host.hasSuffix(".local") ? "局域网 Bonjour (.local)" : "局域网直连 IP"
+        case "tailscale":
+            return host.hasSuffix(".ts.net") ? "Tailscale MagicDNS" : "Tailscale 直连 IP"
+        case "public":
+            return "公网隧道"
+        case "relay":
+            return "远程中继"
+        default:
+            return route.shortBadge
+        }
     }
 
     private var remoteConfigBadge: String {
@@ -266,63 +302,72 @@ private struct HostAndConnectionSubView: View {
                     }
                 }
             } else {
-                // 1. 当前主电脑与可用通道切换
+                // 1. 可折叠连接通道选择器（默认仅展示当前连接方式，点击展开切换）+ 服务端通道配置
                 Section {
-                    HStack(spacing: 12) {
-                        Circle()
-                            .fill(store.wsConnected ? Color.green : Color.orange)
-                            .frame(width: 10, height: 10)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(store.activeRoute?.shortBadge ?? "当前主电脑")
-                                .font(.subheadline.weight(.semibold))
-                            Text(store.activeOrigin)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isChannelListExpanded.toggle()
                         }
-                        Spacer()
-                        Button("自动优选") {
-                            Task { await store.reprobeAndSwitchIfBetter(forceReconnect: true) }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-
-                    if let ws = store.settings?.workspace, !ws.isEmpty {
-                        LabeledContent("主机工作区") {
-                            Text(ws)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                } header: {
-                    Text("当前连接的主电脑")
-                }
-
-                // 2. 具体通道列表（局域网 / Tailscale / 公网隧道 / 远程中继）+ 服务端通道配置
-                Section {
-                    ForEach(orderedRoutes) { route in
-                        Button {
-                            Task { await store.switchManually(to: route) }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(route.shortBadge)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text(route.url)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                if route.url == store.activeOrigin {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.green)
-                                }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("连接方式")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(store.wsConnected ? Color.green : Color.orange)
+                                    .frame(width: 7, height: 7)
+                                Text(store.activeRoute.map { routeDisplayTitle($0) } ?? (store.wsConnected ? "已连接" : "重连中…"))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
+                            Image(systemName: isChannelListExpanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isChannelListExpanded {
+                        ForEach(orderedRoutes) { route in
+                            Button {
+                                Task { await store.switchManually(to: route) }
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isChannelListExpanded = false
+                                }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(routeDisplayTitle(route))
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        Text(route.url)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer()
+                                    if route.url == store.activeOrigin {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                .padding(.leading, 8)
+                            }
+                        }
+
+                        Button {
+                            Task { await store.reprobeAndSwitchIfBetter(forceReconnect: true) }
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isChannelListExpanded = false
+                            }
+                        } label: {
+                            Label("自动优选最快通道", systemImage: "wand.and.stars")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.leading, 8)
                         }
                     }
 
@@ -338,7 +383,7 @@ private struct HostAndConnectionSubView: View {
                         }
                     }
                 } header: {
-                    Text("连接通道（局域网 → Tailscale → 公网隧道 → 远程中继）")
+                    Text("连接通道")
                 }
 
                 // 3. 当前登录在这台主电脑上的客户端（你的手机、电脑桌面端）
@@ -389,14 +434,8 @@ private struct HostAndConnectionSubView: View {
                     Text("向其他终端提供扫码配对，或左滑移除不再使用的手机客户端。")
                 }
 
-                // 4. 换一台主电脑、合并手机单机数据或退回纯手机模式
+                // 3. 换一台主电脑或退回纯手机模式
                 Section {
-                    Button {
-                        Task { await store.syncStandaloneDataToHost() }
-                    } label: {
-                        Label("将手机单机沉淀的资源与档案合并到这台电脑", systemImage: "arrow.triangle.merge")
-                    }
-
                     Button {
                         showScanner = true
                     } label: {
@@ -549,19 +588,54 @@ private struct ModelsSettingsSubView: View {
     var body: some View {
         List {
             if let s = store.settings, !s.models.isEmpty {
+                let enabledModels = s.models.filter(\.enabled)
+                let selectedDefaultId = s.defaultModelId ?? enabledModels.first?.id ?? s.models.first?.id ?? ""
+                let selectedDefaultModel = enabledModels.first(where: { $0.id == selectedDefaultId })
+                    ?? s.models.first(where: { $0.id == selectedDefaultId })
+
                 Section("主力默认模型") {
-                    Picker(
-                        "默认模型",
-                        selection: Binding(
-                            get: { s.defaultModelId ?? s.models.first?.id ?? "" },
-                            set: { nextId in
-                                Task { _ = await store.applySettingsPatch(SettingsPatch(defaultModelId: nextId)) }
-                            }
+                    NavigationLink {
+                        DefaultModelPickerView(
+                            models: enabledModels,
+                            selectedEndpointId: selectedDefaultId,
+                            selectedModelName: selectedDefaultModel?.model ?? "",
+                            store: store
                         )
-                    ) {
-                        ForEach(s.models.filter(\.enabled)) { m in
-                            Text("\(m.name) (\(m.model))").tag(m.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text("当前使用模型")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if let current = selectedDefaultModel {
+                                    Text(current.protocolType.uppercased())
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                                }
+                            }
+                            if let current = selectedDefaultModel {
+                                Text(current.model)
+                                    .font(.subheadline.monospaced().weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if current.name != current.model && !current.name.isEmpty {
+                                    Text(current.name)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            } else {
+                                Text("请选择默认模型")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        .padding(.vertical, 2)
                     }
                 }
 
@@ -570,23 +644,28 @@ private struct ModelsSettingsSubView: View {
                         Button {
                             editingModel = ModelEditorTarget(id: item.id, existing: item)
                         } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
                                         Text(item.name)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
                                         Text(item.protocolType.uppercased())
                                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2)
                                             .background(Color.secondary.opacity(0.15), in: Capsule())
+                                            .fixedSize()
                                     }
                                     Text(item.model)
                                         .font(.caption.monospaced())
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                 }
-                                Spacer()
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 if s.defaultModelId == item.id {
                                     Text("默认")
                                         .font(.caption2.weight(.semibold))
@@ -1538,6 +1617,271 @@ private struct GuardrailsSettingsSubView: View {
     }
 }
 
+// MARK: - Full-Width Model Selection Lists (Replaces Narrow Menu Popups)
+
+private struct DefaultModelPickerView: View {
+    let models: [ModelEndpointView]
+    let selectedEndpointId: String
+    let selectedModelName: String
+    @Bindable var store: TelosStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText: String = ""
+    @State private var isRefreshing: Bool = false
+
+    private struct SelectableModelChoice: Identifiable {
+        var id: String { "\(endpoint.id)::\(modelId)" }
+        let endpoint: ModelEndpointView
+        let modelId: String
+        let label: String
+    }
+
+    private var groupedChoices: [(endpoint: ModelEndpointView, choices: [SelectableModelChoice])] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return models.compactMap { ep in
+            var rawChoices: [SelectableModelChoice] = []
+            var seen = Set<String>()
+            if !ep.model.isEmpty {
+                seen.insert(ep.model)
+                rawChoices.append(SelectableModelChoice(endpoint: ep, modelId: ep.model, label: ep.model))
+            }
+            for opt in ep.availableModels where !seen.contains(opt.id) {
+                seen.insert(opt.id)
+                rawChoices.append(SelectableModelChoice(endpoint: ep, modelId: opt.id, label: opt.label))
+            }
+            let filtered = q.isEmpty
+                ? rawChoices
+                : rawChoices.filter {
+                    $0.modelId.lowercased().contains(q)
+                        || $0.label.lowercased().contains(q)
+                        || ep.name.lowercased().contains(q)
+                        || ep.protocolType.lowercased().contains(q)
+                }
+            return filtered.isEmpty ? nil : (ep, filtered)
+        }
+    }
+
+    var body: some View {
+        List {
+            ForEach(groupedChoices, id: \.endpoint.id) { group in
+                Section("\(group.endpoint.name) · \(group.endpoint.protocolType.uppercased())") {
+                    ForEach(group.choices) { choice in
+                        let isCurrent = choice.endpoint.id == selectedEndpointId && choice.modelId == selectedModelName
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task {
+                                await switchDefaultModel(endpoint: choice.endpoint, targetModelId: choice.modelId)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    if !choice.label.isEmpty && choice.label != choice.modelId {
+                                        Text(choice.label)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Text(choice.modelId)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    } else {
+                                        Text(choice.modelId)
+                                            .font(.footnote.monospaced().weight(isCurrent ? .semibold : .regular))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if isCurrent {
+                                    Image(systemName: "checkmark")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background { LiquidAmbientBackdrop() }
+        .searchable(text: $searchText, prompt: "搜索模型名称或 ID")
+        .navigationTitle("选择模型")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    Task { await refreshAllEndpointModels() }
+                } label: {
+                    if isRefreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(isRefreshing)
+                .accessibilityLabel("刷新可用模型列表")
+            }
+        }
+        .task {
+            if models.allSatisfy({ $0.availableModels.isEmpty }) {
+                await refreshAllEndpointModels()
+            }
+        }
+    }
+
+    private func switchDefaultModel(endpoint: ModelEndpointView, targetModelId: String) async {
+        guard let s = store.settings else {
+            dismiss()
+            return
+        }
+        let updatedInputs: [ModelEndpointInput] = s.models.map { item in
+            let isTarget = item.id == endpoint.id
+            let nextModel = isTarget ? targetModelId : item.model
+            let nextName = (isTarget && item.name == item.model) ? targetModelId : item.name
+            return ModelEndpointInput(
+                id: item.id,
+                name: nextName,
+                protocolType: item.protocolType,
+                baseUrl: item.baseUrl,
+                apiKey: nil,
+                model: nextModel,
+                tier: item.tier,
+                enabled: item.enabled,
+                availableModels: item.availableModels
+            )
+        }
+        let ok = await store.applySettingsPatch(
+            SettingsPatch(models: updatedInputs, defaultModelId: endpoint.id)
+        )
+        if ok {
+            store.showToast(level: "info", text: "已切换模型：\(targetModelId)")
+            dismiss()
+        }
+    }
+
+    private func refreshAllEndpointModels() async {
+        guard let s = store.settings, !s.models.isEmpty else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        var changed = false
+        var updatedInputs: [ModelEndpointInput] = []
+        for ep in s.models {
+            let res = await store.discoverModelOptions(
+                protocolType: ep.protocolType,
+                baseUrl: ep.baseUrl,
+                apiKey: nil,
+                endpointId: ep.id
+            )
+            let nextAvail = res.ok && !res.models.isEmpty ? res.models : ep.availableModels
+            if nextAvail != ep.availableModels { changed = true }
+            updatedInputs.append(
+                ModelEndpointInput(
+                    id: ep.id,
+                    name: ep.name,
+                    protocolType: ep.protocolType,
+                    baseUrl: ep.baseUrl,
+                    apiKey: nil,
+                    model: ep.model,
+                    tier: ep.tier,
+                    enabled: ep.enabled,
+                    availableModels: nextAvail
+                )
+            )
+        }
+        if changed {
+            _ = await store.applySettingsPatch(SettingsPatch(models: updatedInputs))
+        }
+    }
+}
+
+private struct DiscoveredModelPickerView: View {
+    let options: [DiscoveredModelOption]
+    @Binding var selectedModel: String
+    var onSelect: ((DiscoveredModelOption) -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText: String = ""
+
+    private var filteredOptions: [DiscoveredModelOption] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return options }
+        return options.filter {
+            $0.id.lowercased().contains(q)
+                || $0.label.lowercased().contains(q)
+                || ($0.provider?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    var body: some View {
+        List {
+            ForEach(filteredOptions) { opt in
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    selectedModel = opt.id
+                    onSelect?(opt)
+                    dismiss()
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            if !opt.label.isEmpty && opt.label != opt.id {
+                                Text(opt.label)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(opt.id)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            } else {
+                                Text(opt.id)
+                                    .font(.footnote.monospaced().weight(opt.id == selectedModel ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .truncationMode(.middle)
+                                if let provider = opt.provider, !provider.isEmpty {
+                                    Text(provider)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if opt.id == selectedModel {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(
+            text: $searchText,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "搜索模型名称"
+        )
+        .navigationTitle("选择模型 (\(options.count))")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 // MARK: - Model Endpoint Native Editor Sheet
 
 private struct ModelEndpointEditorSheet: View {
@@ -1545,6 +1889,7 @@ private struct ModelEndpointEditorSheet: View {
     let store: TelosStore
     @Environment(\.dismiss) private var dismiss
 
+    @State private var didHydrate: Bool = false
     @State private var name: String = ""
     @State private var protocolType: String = "openai"
     @State private var baseUrl: String = "https://api.openai.com/v1"
@@ -1553,6 +1898,7 @@ private struct ModelEndpointEditorSheet: View {
     @State private var tier: String = "balanced"
     @State private var enabled: Bool = true
     @State private var discovered: [DiscoveredModelOption] = []
+    @State private var discoverFailed: Bool = false
     @State private var busyAction: String?
     @State private var statusNote: String?
 
@@ -1578,28 +1924,82 @@ private struct ModelEndpointEditorSheet: View {
                 }
 
                 Section("模型选择与档位") {
-                    TextField("模型 ID（如 gpt-4o / claude-sonnet-4）", text: $model)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.footnote.monospaced())
+                    if !discovered.isEmpty {
+                        NavigationLink {
+                            DiscoveredModelPickerView(
+                                options: discovered,
+                                selectedModel: $model,
+                                onSelect: { chosen in
+                                    let prevModel = model
+                                    if name.trimmingCharacters(in: .whitespaces).isEmpty || name == prevModel {
+                                        name = chosen.id
+                                    }
+                                    model = chosen.id
+                                    // 编辑既有接口时，选中模型后立即自动切换并持久化生效，无需再手动点保存
+                                    if existing != nil {
+                                        Task {
+                                            await saveModel(dismissSheet: false, showSwitchToast: true)
+                                        }
+                                    }
+                                }
+                            )
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("当前选择模型")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text("\(discovered.count) 可选")
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                                    }
+                                    Text(model.isEmpty ? "点此选择模型" : model)
+                                        .font(.subheadline.monospaced().weight(.semibold))
+                                        .foregroundStyle(model.isEmpty ? .secondary : .primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } else if !model.isEmpty && !discoverFailed {
+                        HStack {
+                            Text("当前模型")
+                                .font(.subheadline)
+                            Spacer()
+                            Text(model)
+                                .font(.footnote.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
 
                     Button {
                         Task { await discoverModels() }
                     } label: {
                         HStack {
-                            Label("从网关自动拉取可用模型列表", systemImage: "arrow.triangle.2.circlepath")
+                            Label(
+                                discovered.isEmpty ? "拉取网关可用模型列表" : "刷新可用模型列表",
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
                             Spacer()
                             if busyAction == "discover" { ProgressView() }
                         }
                     }
-                    .disabled(busyAction != nil)
+                    .disabled(busyAction != nil || baseUrl.trimmingCharacters(in: .whitespaces).isEmpty)
 
-                    if !discovered.isEmpty {
-                        Picker("选择已发现模型 (\(discovered.count))", selection: $model) {
-                            ForEach(discovered) { opt in
-                                Text(opt.label).tag(opt.id)
-                            }
-                        }
+                    // 仅当网关不支持 /v1/models 拉取失败且无任何候选模型时，才展示备用填写框
+                    if discovered.isEmpty && discoverFailed {
+                        TextField("该网关未返回列表，请填写模型名称", text: $model)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.footnote.monospaced())
                     }
 
                     Picker("算力档位", selection: $tier) {
@@ -1634,16 +2034,18 @@ private struct ModelEndpointEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(existing == nil ? "取消" : "关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        Task { await saveModel() }
+                        Task { await saveModel(dismissSheet: true, showSwitchToast: false) }
                     }
                     .disabled(busyAction != nil || model.trimmingCharacters(in: .whitespaces).isEmpty || baseUrl.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             .onAppear {
+                guard !didHydrate else { return }
+                didHydrate = true
                 if let ex = existing {
                     name = ex.name
                     protocolType = ex.protocolType
@@ -1652,6 +2054,9 @@ private struct ModelEndpointEditorSheet: View {
                     tier = ex.tier
                     enabled = ex.enabled
                     discovered = ex.availableModels
+                    if ex.availableModels.isEmpty {
+                        Task { await discoverModels() }
+                    }
                 }
             }
         }
@@ -1666,13 +2071,15 @@ private struct ModelEndpointEditorSheet: View {
             apiKey: apiKey.isEmpty ? nil : apiKey,
             endpointId: existing?.id
         )
-        if res.ok {
+        if res.ok && !res.models.isEmpty {
+            discoverFailed = false
             discovered = res.models
             if model.isEmpty, let first = res.models.first {
                 model = first.id
             }
-            statusNote = "成功发现 \(res.models.count) 个可用模型（\(Int(res.latencyMs))ms）"
+            statusNote = "已同步 \(res.models.count) 个可用模型（\(Int(res.latencyMs))ms）"
         } else {
+            discoverFailed = true
             statusNote = res.error ?? "未发现可用模型"
         }
     }
@@ -1690,7 +2097,7 @@ private struct ModelEndpointEditorSheet: View {
         statusNote = res.ok ? "连通正常（\(Int(res.latencyMs))ms）：\(res.reply ?? "OK")" : "测试失败：\(res.error ?? "未知错误")"
     }
 
-    private func saveModel() async {
+    private func saveModel(dismissSheet: Bool = true, showSwitchToast: Bool = false) async {
         guard let s = store.settings else { return }
         busyAction = "save"
         var list = s.models.map {
@@ -1706,13 +2113,15 @@ private struct ModelEndpointEditorSheet: View {
                 availableModels: $0.availableModels
             )
         }
+        let cleanModel = model.trimmingCharacters(in: .whitespaces)
+        let cleanName = name.trimmingCharacters(in: .whitespaces)
         let item = ModelEndpointInput(
             id: existing?.id,
-            name: name.trimmingCharacters(in: .whitespaces).isEmpty ? model : name,
+            name: cleanName.isEmpty ? cleanModel : cleanName,
             protocolType: protocolType,
             baseUrl: baseUrl.trimmingCharacters(in: .whitespaces),
             apiKey: apiKey.isEmpty ? nil : apiKey,
-            model: model.trimmingCharacters(in: .whitespaces),
+            model: cleanModel,
             tier: tier,
             enabled: enabled,
             availableModels: discovered
@@ -1724,7 +2133,15 @@ private struct ModelEndpointEditorSheet: View {
         }
         let ok = await store.applySettingsPatch(SettingsPatch(models: list))
         busyAction = nil
-        if ok { dismiss() }
+        if ok {
+            if showSwitchToast {
+                statusNote = "已自动切换并保存模型：\(cleanModel)"
+                store.showToast(level: "info", text: "已切换模型：\(cleanModel)")
+            }
+            if dismissSheet {
+                dismiss()
+            }
+        }
     }
 }
 

@@ -12,12 +12,18 @@ import type {
   GenerativeUIPayload,
   Resource,
   ResourceKind,
+  RunAgent,
   Schedule,
+  Session,
+  SpaceBundle,
+  SpaceSummary,
   Task,
   TaskAllocation,
   TaskPhase,
+  UpdateSpaceDataBody,
+  UpsertSpaceBody,
 } from '../shared/protocol'
-import { browserAct, browserOpen, browserScreenshot } from './browser'
+import { browserAct, browserClose, browserOpen, browserScreenshot, type BrowserActAction } from './browser'
 import { callExternalTool, probeExternalServer } from './mcp-client'
 import type { ToolSchema } from './provider'
 import { maskResourceSecret } from './resource-secrets'
@@ -39,6 +45,8 @@ export interface ToolContext {
   sessionId: string
   runId: string
   workspace: string
+  agent?: RunAgent
+  isBackground?: boolean
   requestApproval(input: {
     tool: string
     title: string
@@ -133,6 +141,24 @@ export interface ToolContext {
     patch: { name?: string; prompt?: string; cron?: string; enabled?: boolean; budgetPreset?: BudgetPreset | null },
   ): Schedule
   deleteSchedule(id: string): void
+  listSpaces(): SpaceSummary[]
+  getSpaceBundle(id: string): SpaceBundle | null
+  upsertSpace(input: UpsertSpaceBody): SpaceBundle
+  updateSpaceData(id: string, body: UpdateSpaceDataBody): SpaceBundle
+  rollbackSpace(id: string, version?: number): SpaceBundle
+  deleteSpace(id: string): boolean
+  listSideChats(): Array<{
+    id: string
+    title: string
+    updatedAt: number
+    messageCount: number
+    lastPreview: string
+  }>
+  createSideChat(input: {
+    title: string
+    initialMessage?: string
+    promptToRun?: string
+  }): Session
 }
 
 export interface ToolDef extends ToolSchema {
@@ -417,7 +443,7 @@ export const coreExecutionTools: ToolDef[] = [
   {
     name: 'browser_open',
     description:
-      '用本机持久化真实浏览器打开并渲染网页（保留登录态、支持动态 JS/SPA），画面实时同步到用户界面的「实时浏览器」视窗，返回标题、正文与可交互元素。',
+      '用本机持久化真实浏览器打开并渲染网页（保留登录态、支持动态 JS/SPA），返回页面正文及带确定性 @eN 引用的无障碍可交互元素快照。',
     effect: 'read',
     parameters: schema({ url: { type: 'string', description: '完整 http/https 网页地址' } }, ['url']),
     async run(args) {
@@ -428,52 +454,74 @@ export const coreExecutionTools: ToolDef[] = [
   {
     name: 'browser_act',
     description:
-      '在已打开的实时浏览器页面中点击、输入、按键、滚动或重新读取页面（遇到登录墙或验证码时，提示用户点开「实时浏览器 → 接管操作」完成后交还）。',
+      '基于无障碍快照中的 @eN 引用（如 "@e1"）精准操控实时浏览器：支持 click（点击 @eN 或文字）、fill（清空并填入输入框，完美支持 React/Vue 表单）、select（选择下拉框）、key（按键）、scroll（滚动）、wait（等待文本或渲染）、snapshot/read（重新获取最新 @eN 快照）。遇到登录墙或二次验证时提示用户打开「实时浏览器」使用钥匙串登录或接管操作。',
     effect: 'write',
     parameters: schema(
       {
         action: {
           type: 'string',
-          enum: ['click_text', 'click_selector', 'click_xy', 'type', 'key', 'scroll', 'read'],
-          description: '操作类型：按可见文字点击 / 按 CSS 选择器点击 / 按比例坐标点击 / 输入文本 / 按键 / 滚动 / 读取最新页面',
+          enum: [
+            'snapshot',
+            'click',
+            'fill',
+            'select',
+            'wait',
+            'click_text',
+            'click_selector',
+            'click_xy',
+            'type',
+            'key',
+            'scroll',
+            'read',
+          ],
+          description:
+            '推荐优先用 click（配 ref="@eN"）和 fill（配 ref="@eN" + text）；页面变化后用 snapshot 刷新 @eN 引用',
         },
-        text: { type: 'string', description: 'click_text 的目标文字，或 type 要输入的文本' },
-        selector: { type: 'string', description: 'click_selector 的 CSS 选择器' },
+        ref: { type: 'string', description: '快照中的元素引用，如 "@e1" 或 "e1"（强烈推荐优先使用）' },
+        text: { type: 'string', description: 'fill/type 要填写的文本、select 的选项名、wait 等待出现的文字，或 click_text 的目标文字' },
+        selector: { type: 'string', description: '可选：备用 CSS 选择器（优先用 ref）' },
         xRatio: { type: 'number', description: 'click_xy 的横向比例坐标（0~1）' },
         yRatio: { type: 'number', description: 'click_xy 的纵向比例坐标（0~1）' },
         key: { type: 'string', description: 'key 操作的按键名，如 Enter、Tab、Escape、Backspace、ArrowDown' },
-        deltaY: { type: 'number', description: 'scroll 的纵向像素偏移，正数向下、负数向上，默认 420' },
-        submit: { type: 'boolean', description: 'type 输入后是否自动按回车提交' },
+        deltaY: { type: 'number', description: 'scroll 的纵向像素偏移，正数向下、负数向上，默认 480' },
+        waitMs: { type: 'number', description: 'wait 操作等待毫秒数（默认 1500，上限 6000）' },
+        submit: { type: 'boolean', description: 'fill/type 输入后是否自动按回车提交' },
       },
       ['action'],
     ),
     async run(args, ctx) {
-      const action = str(args.action, 'action') as
-        | 'click_selector'
-        | 'click_text'
-        | 'click_xy'
-        | 'type'
-        | 'key'
-        | 'scroll'
-        | 'read'
-      if (action !== 'read' && action !== 'scroll') {
+      const action = str(args.action, 'action') as BrowserActAction
+      const isReadOnly = action === 'read' || action === 'snapshot' || action === 'scroll' || action === 'wait'
+      if (!isReadOnly) {
         const ok = await ctx.requestApproval({
           tool: 'browser_act',
-          title: `浏览器操作：${action}`,
+          title: `浏览器操作：${action}${typeof args.ref === 'string' ? ` (${args.ref})` : ''}`,
           detail: JSON.stringify(args, null, 2),
         })
         if (!ok) throw new Error('用户拒绝浏览器交互操作')
       }
       const text = await browserAct({
         action,
+        ...(typeof args.ref === 'string' ? { ref: args.ref } : {}),
         ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
         ...(typeof args.text === 'string' ? { text: args.text } : {}),
         ...(typeof args.xRatio === 'number' ? { xRatio: args.xRatio } : {}),
         ...(typeof args.yRatio === 'number' ? { yRatio: args.yRatio } : {}),
         ...(typeof args.key === 'string' ? { key: args.key } : {}),
         ...(typeof args.deltaY === 'number' ? { deltaY: args.deltaY } : {}),
+        ...(typeof args.waitMs === 'number' ? { waitMs: args.waitMs } : {}),
         ...(typeof args.submit === 'boolean' ? { submit: args.submit } : {}),
       })
+      return { text }
+    },
+  },
+  {
+    name: 'browser_close',
+    description: '网页查阅或自动化操作完成后主动关闭内置无头浏览器，释放内存并节省流量。',
+    effect: 'read',
+    parameters: schema({}, []),
+    async run() {
+      const text = await browserClose()
       return { text }
     },
   },
@@ -1182,6 +1230,306 @@ export const mainOnlyTools: ToolDef[] = [
       if (!tasks.length) return { text: '当前没有登记的事务。' }
       const lines = tasks.map((t) => `- ${t.id} [${t.phase}] ${t.title}`)
       return { text: `${tasks.length} 条事务：\n${lines.join('\n')}` }
+    },
+  },
+  {
+    name: 'space_list',
+    description: '列出「空间」Tab 中已创建的全部交互式个人 Web 空间（包含 id、名称、摘要、版本、定时刷新规则与数据更新时间）。',
+    effect: 'read',
+    parameters: schema({}),
+    async run(_args, ctx) {
+      const list = ctx.listSpaces()
+      if (list.length === 0) {
+        return { text: '当前「空间」Tab 尚未创建任何交互式应用。可直接调用 space_upsert 为用户量身打造。' }
+      }
+      const lines = list.map((s) => {
+        const meta = [
+          `id=${s.id}`,
+          `v${s.version}`,
+          s.autoRefreshCron ? `cron=${s.autoRefreshCron}` : null,
+          s.summary ? `摘要: ${s.summary}` : null,
+        ]
+          .filter(Boolean)
+          .join(' | ')
+        return `- 「${s.name}」(${meta})：${s.description || '交互式个人空间'}`
+      })
+      return { text: `当前共有 ${list.length} 个空间：\n${lines.join('\n')}` }
+    },
+  },
+  {
+    name: 'space_read',
+    description: '读取指定空间的元信息、最新 data.json 数据与历史快照列表；需要修改页面 UI 时可传 includeHtml=true 读取 index.html。',
+    effect: 'read',
+    parameters: schema(
+      {
+        id: { type: 'string', description: '空间 ID（如 spc-resource-ledger）' },
+        includeHtml: { type: 'boolean', description: '是否一并返回当前 index.html 源码（默认 false，省 token）' },
+      },
+      ['id'],
+    ),
+    async run(args, ctx) {
+      const id = str(args.id, 'id').trim()
+      const bundle = ctx.getSpaceBundle(id)
+      if (!bundle) throw new Error(`未找到空间：${id}`)
+      const includeHtml = Boolean(args.includeHtml)
+      const parts = [
+        `空间「${bundle.space.name}」(${bundle.space.id}, v${bundle.space.version})`,
+        bundle.space.summary ? `摘要：${bundle.space.summary}` : '',
+        bundle.space.autoRefreshCron ? `自动刷新 Cron：${bundle.space.autoRefreshCron}` : '',
+        bundle.snapshots.length
+          ? `历史快照：${bundle.snapshots.map((s) => `v${s.version}${s.note ? `(${s.note})` : ''}`).join(', ')}`
+          : '历史快照：暂无',
+        `data.json：\n${JSON.stringify(bundle.data, null, 2)}`,
+      ].filter(Boolean)
+      if (includeHtml) {
+        parts.push(`index.html：\n${bundle.html}`)
+      }
+      return { text: parts.join('\n\n') }
+    },
+  },
+  {
+    name: 'space_upsert',
+    description:
+      '创建或更新一个交互式个人 Web 空间（直接呈现在 iOS「空间」Tab，并自动在聊天流生成「打开空间」卡片）。更新 HTML 时会自动保存旧版本快照以防改坏；若传入 autoRefreshCron 与 autoRefreshPrompt 会自动挂载后台静默定时刷新任务。注意：index.html 必须单文件内联 CSS/JS，严禁外链 CDN 脚本，使用 --telos-* 视觉变量并通过 window.telos Bridge 读写 data.json 与触发刷新。',
+    effect: 'write',
+    parameters: schema(
+      {
+        id: { type: 'string', description: '可选：空间 ID（更新已有空间时必填；新建时可传英文 slug 如 resource-ledger 或留空自动生成）' },
+        name: { type: 'string', description: '空间显示名称（如「个人资源台账」「订阅到期雷达」）' },
+        description: { type: 'string', description: '简短描述该空间用途' },
+        icon: { type: 'string', description: '可选：语义图标或 SF Symbol 名称（如 sparkles、server、chart、calendar、checklist、globe、bolt、shield、folder、creditcard）' },
+        accent: { type: 'string', enum: ['cyan', 'blue', 'indigo', 'purple', 'green', 'amber', 'rose'], description: '可选：空间主题色' },
+        summary: { type: 'string', description: '可选：显示在空间首页卡片上的实时摘要（如「共 45 项 · 2 项明日截止」）' },
+        badge: { type: 'string', description: '可选：右上角状态小标签（如「每日自动刷新」「2 项临近」）' },
+        html: { type: 'string', description: '完整自包含的单文件 index.html（新建必填，更新已有空间时若不改 UI 可省略）。禁止外链 CDN，推荐用 await window.telos.getData() 渲染数据并监听 telos:dataUpdated 事件。' },
+        data: { type: 'object', description: '可选：该空间的结构化初始/更新数据（持久化到 data.json，与 UI 解耦）' },
+        autoRefreshCron: { type: 'string', description: '可选：标准 5 位 Cron（如 "0 8 * * *" 每天早 8 点自动刷新）；传空字符串可取消自动刷新' },
+        autoRefreshPrompt: { type: 'string', description: '可选：触发自动刷新或用户点击「立即刷新」时助手执行的采集与更新说明' },
+        note: { type: 'string', description: '可选：本次修改备注（记入历史快照）' },
+      },
+      ['name'],
+    ),
+    async run(args, ctx) {
+      const idArg = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined
+      const existed = Boolean(idArg && ctx.getSpaceBundle(idArg))
+      const bundle = ctx.upsertSpace({
+        id: idArg,
+        name: str(args.name, 'name'),
+        ...(typeof args.description === 'string' ? { description: args.description } : {}),
+        ...(typeof args.icon === 'string' ? { icon: args.icon } : {}),
+        ...(typeof args.accent === 'string' ? { accent: args.accent } : {}),
+        ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+        ...(typeof args.badge === 'string' ? { badge: args.badge } : {}),
+        ...(typeof args.html === 'string' ? { html: args.html } : {}),
+        ...(args.data && typeof args.data === 'object' && !Array.isArray(args.data)
+          ? { data: args.data as Record<string, unknown> }
+          : {}),
+        ...(typeof args.autoRefreshCron === 'string' ? { autoRefreshCron: args.autoRefreshCron } : {}),
+        ...(typeof args.autoRefreshPrompt === 'string' ? { autoRefreshPrompt: args.autoRefreshPrompt } : {}),
+        ...(typeof args.note === 'string' ? { note: args.note } : {}),
+      })
+      const sp = bundle.space
+      const isForeground = !ctx.isBackground && (ctx.agent ?? 'dispatcher') === 'dispatcher'
+      return {
+        text: `${existed ? '已更新' : '已创建'}空间「${sp.name}」（id=${sp.id}, v${sp.version}${sp.autoRefreshCron ? `, 自动刷新: ${sp.autoRefreshCron}` : ''}）`,
+        ...(isForeground
+          ? {
+              ui: {
+                kind: 'space_card' as const,
+                action: existed ? ('updated' as const) : ('created' as const),
+                title: sp.name,
+                subtitle: sp.summary || sp.description,
+                badge: sp.badge || `v${sp.version}`,
+                icon: sp.icon,
+                accent: sp.accent,
+                space: {
+                  id: sp.id,
+                  name: sp.name,
+                  description: sp.description,
+                  icon: sp.icon,
+                  accent: sp.accent,
+                  summary: sp.summary,
+                  badge: sp.badge,
+                  version: sp.version,
+                  autoRefreshCron: sp.autoRefreshCron,
+                  dataUpdatedAt: sp.dataUpdatedAt,
+                },
+              },
+            }
+          : {}),
+      }
+    },
+  },
+  {
+    name: 'space_update_data',
+    description: '轻量更新指定空间的 data.json 数据与首页摘要（无需重写 index.html，也不会在主聊重复刷出空间小卡片），适合日常台账刷新、空间内按钮交互与定时自动刷新。',
+    effect: 'write',
+    parameters: schema(
+      {
+        id: { type: 'string', description: '空间 ID' },
+        data: { type: 'object', description: '要合并或替换到 data.json 的 JSON 对象' },
+        mode: { type: 'string', enum: ['merge', 'replace'], description: 'merge（默认，顶层合并）或 replace（整体替换）' },
+        summary: { type: 'string', description: '可选：同步更新空间首页卡片上的实时摘要文字' },
+        badge: { type: 'string', description: '可选：同步更新空间卡片状态徽章' },
+      },
+      ['id', 'data'],
+    ),
+    async run(args, ctx) {
+      const id = str(args.id, 'id').trim()
+      if (!args.data || typeof args.data !== 'object' || Array.isArray(args.data)) {
+        throw new Error('data 必须是 JSON 对象')
+      }
+      const mode = args.mode === 'replace' ? 'replace' : 'merge'
+      const bundle = ctx.updateSpaceData(id, {
+        data: args.data as Record<string, unknown>,
+        mode,
+        ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
+        ...(typeof args.badge === 'string' ? { badge: args.badge } : {}),
+      })
+      const sp = bundle.space
+      // 仅更新 data.json 与实时绑定的现有空间摘要，绝不重复向聊天流刷出新的 space_card
+      return {
+        text: `已刷新空间「${sp.name}」（${sp.id}）的 data.json${sp.summary ? `，当前摘要：${sp.summary}` : ''}`,
+      }
+    },
+  },
+  {
+    name: 'space_rollback',
+    description: '将指定空间的界面（index.html）回滚到之前的历史快照版本，防止迭代修改把页面改坏。',
+    effect: 'write',
+    parameters: schema(
+      {
+        id: { type: 'string', description: '空间 ID' },
+        version: { type: 'number', description: '可选：要恢复的目标版本号，留空则回滚到最近一次快照' },
+      },
+      ['id'],
+    ),
+    async run(args, ctx) {
+      const id = str(args.id, 'id').trim()
+      const version = typeof args.version === 'number' ? args.version : undefined
+      const bundle = ctx.rollbackSpace(id, version)
+      const sp = bundle.space
+      const isForeground = !ctx.isBackground && (ctx.agent ?? 'dispatcher') === 'dispatcher'
+      return {
+        text: `已将空间「${sp.name}」（${sp.id}）回滚恢复并发布为 v${sp.version}`,
+        ...(isForeground
+          ? {
+              ui: {
+                kind: 'space_card' as const,
+                action: 'updated' as const,
+                title: sp.name,
+                subtitle: sp.summary || sp.description,
+                badge: `已回滚至 v${sp.version}`,
+                icon: sp.icon,
+                accent: sp.accent,
+                space: {
+                  id: sp.id,
+                  name: sp.name,
+                  description: sp.description,
+                  icon: sp.icon,
+                  accent: sp.accent,
+                  summary: sp.summary,
+                  badge: sp.badge,
+                  version: sp.version,
+                  autoRefreshCron: sp.autoRefreshCron,
+                  dataUpdatedAt: sp.dataUpdatedAt,
+                },
+              },
+            }
+          : {}),
+      }
+    },
+  },
+  {
+    name: 'space_delete',
+    description: '删除一个不再需要的空间（同时自动清理它关联的自动刷新定时任务）。',
+    effect: 'write',
+    parameters: schema(
+      {
+        id: { type: 'string', description: '要删除的空间 ID' },
+      },
+      ['id'],
+    ),
+    async run(args, ctx) {
+      const id = str(args.id, 'id').trim()
+      const ok = ctx.deleteSpace(id)
+      if (!ok) throw new Error(`未找到空间：${id}`)
+      return { text: `已删除空间 ${id}` }
+    },
+  },
+  {
+    name: 'side_chat_list',
+    description: '列出当前已有的全部「旁聊」（平行分支对话，不含主聊），包含旁聊 ID、标题、消息数与最近摘要，避免重复创建同名旁聊。',
+    effect: 'read',
+    parameters: schema({}),
+    async run(_args, ctx) {
+      const list = ctx.listSideChats()
+      if (list.length === 0) {
+        return { text: '当前还没有任何旁聊，主聊是唯一活跃会话。可直接调用 side_chat_create 为用户创建新旁聊。' }
+      }
+      const lines = list.map(
+        (s) =>
+          `- 「${s.title}」(id=${s.id}, ${s.messageCount} 条消息)${s.lastPreview ? `：${s.lastPreview}` : ''}`,
+      )
+      return { text: `当前共有 ${list.length} 个旁聊：\n${lines.join('\n')}` }
+    },
+  },
+  {
+    name: 'side_chat_create',
+    description:
+      '为用户自主创建一个新的「旁聊」（平行独立分支会话，不会冲刷当前主聊上下文），并在当前对话流生成一张一键「进入旁聊」交互卡片。可传入 initialMessage 作为新旁聊的开场背景说明，或传入 promptToRun 让助手立即在该新旁聊中启动思考并给出首轮回复。',
+    effect: 'write',
+    parameters: schema(
+      {
+        title: {
+          type: 'string',
+          description: '旁聊标题（简明清晰，如「日本关西行程规划」「论文实验对比」「周末菜单灵感」）',
+        },
+        initialMessage: {
+          type: 'string',
+          description: '可选：写入新旁聊首条助手开场说明或上下文摘要（不需要立即跑长任务时使用）',
+        },
+        promptToRun: {
+          type: 'string',
+          description: '可选：创建旁聊后立即在该新旁聊中自动启动处理的任务指令（传入后助手会在新旁聊里直接生成首轮回复）',
+        },
+      },
+      ['title'],
+    ),
+    async run(args, ctx) {
+      const title = str(args.title, 'title').trim() || '新旁聊'
+      const initialMessage =
+        typeof args.initialMessage === 'string' && args.initialMessage.trim()
+          ? args.initialMessage.trim()
+          : undefined
+      const promptToRun =
+        typeof args.promptToRun === 'string' && args.promptToRun.trim()
+          ? args.promptToRun.trim()
+          : undefined
+      const side = ctx.createSideChat({ title, initialMessage, promptToRun })
+      const preview = initialMessage || (promptToRun ? `正在围绕「${title}」准备首轮内容…` : '独立上下文旁聊 · 点击即可进入深聊')
+      const isForeground = !ctx.isBackground && (ctx.agent ?? 'dispatcher') === 'dispatcher'
+      return {
+        text: `已创建旁聊「${side.title}」（id=${side.id}）${promptToRun ? '，并已在该旁聊中启动首轮回复' : ''}`,
+        ...(isForeground
+          ? {
+              ui: {
+                kind: 'side_chat_card' as const,
+                action: 'created' as const,
+                title: side.title,
+                subtitle: preview,
+                badge: promptToRun ? '已在旁聊展开' : '新旁聊',
+                icon: 'bubble.left.and.bubble.right.fill',
+                accent: 'indigo',
+                sideChat: {
+                  id: side.id,
+                  title: side.title,
+                  preview,
+                },
+              },
+            }
+          : {}),
+      }
     },
   },
   {
