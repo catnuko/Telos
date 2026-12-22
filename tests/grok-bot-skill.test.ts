@@ -47,15 +47,11 @@ test('寻找现成 bot 的任务会命中发现技能', () => {
   assert.equal(memory.skillFor('帮我找一个现成 bot 做每日新闻摘要')?.id, 'skl-grok-bot-discovery')
 })
 
-test('引擎初始化会把内置技能注册为资源', () => {
+test('引擎初始化保持统一资源池为空，不预塞内置固定资源', () => {
   const engine = new Engine()
   engine.init()
 
-  const resource = engine.state.resources['skl-grok-bot-discovery']
-  assert.ok(resource)
-  assert.equal(resource.kind, 'skill')
-  assert.equal(resource.profile, 'researcher')
-  assert.equal(resource.online, true)
+  assert.equal(Object.keys(engine.state.resources).length, 0)
 })
 
 test('主控提示会要求先读取 Grok Bot 发现技能', () => {

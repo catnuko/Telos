@@ -26,56 +26,135 @@ struct TelosMobileApp: App {
 
 private struct RootContainerView: View {
     @Bindable var store: TelosStore
+    @State private var interactiveMenuWidth: CGFloat?
 
     var body: some View {
-        ZStack(alignment: .top) {
-            if store.isPaired {
-                TabView(selection: $store.selectedTab) {
-                    ChatTabView(store: store)
-                        .tabItem {
-                            Label("对话", systemImage: "bubble.left.and.bubble.right.fill")
-                        }
-                        .tag(MainTab.chat)
+        GeometryReader { geo in
+            let menuWidth = min(332, max(276, round(geo.size.width * 0.80)))
+            let visibleMenu = interactiveMenuWidth ?? (store.showSessionDrawer ? menuWidth : 0)
+            let progress = menuWidth > 0 ? min(1, max(0, visibleMenu / menuWidth)) : 0
+            let cardRadius: CGFloat = 32 * progress
+            let isMenuVisibleOrDragging = store.showSessionDrawer || interactiveMenuWidth != nil
 
-                    GoalsTabView(store: store)
-                        .tabItem {
-                            Label("目标", systemImage: "checklist")
-                        }
-                        .badge(store.goalsBadgeCount)
-                        .tag(MainTab.goals)
+            ZStack(alignment: .topLeading) {
+                Color(.systemBackground)
+                    .ignoresSafeArea()
 
-                    CapabilitiesTabView(store: store)
-                        .tabItem {
-                            Label("能力", systemImage: "sparkles.rectangle.stack.fill")
-                        }
-                        .tag(MainTab.capabilities)
+                // Window-level gesture bridge (works seamlessly in both Standalone Mobile Mode and Connected Host Mode)
+                WindowParallelMenuPanBridge(
+                    isEnabled: (store.selectedTab == .chat || store.showSessionDrawer)
+                        && !store.showAssistantProfileSheet
+                        && !store.showLiveBrowserSheet
+                        && !store.authLocked,
+                    isOpen: $store.showSessionDrawer,
+                    interactiveWidth: $interactiveMenuWidth,
+                    menuWidth: menuWidth
+                )
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
 
-                    SettingsTabView(store: store)
-                        .tabItem {
-                            Label("设置", systemImage: "gearshape.fill")
+                // Single Rigid Side-by-Side Horizontal Strip:
+                // Left Parallel Menu and Right Main App Card are ALWAYS mounted together and move via ONE shared offset
+                HStack(spacing: 0) {
+                    ParallelWorkspaceMenuView(
+                        store: store,
+                        onReturnToMain: {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                                interactiveMenuWidth = nil
+                                store.showSessionDrawer = false
+                            }
                         }
-                        .tag(MainTab.settings)
+                    )
+                    .frame(width: menuWidth, height: geo.size.height)
+                    .allowsHitTesting(isMenuVisibleOrDragging)
+                    .accessibilityHidden(!isMenuVisibleOrDragging)
+
+                    ZStack {
+                        TabView(selection: $store.selectedTab) {
+                            ChatTabView(store: store)
+                                .tabItem {
+                                    Image(systemName: "bubble.left")
+                                }
+                                .tag(MainTab.chat)
+
+                            GoalsTabView(store: store)
+                                .tabItem {
+                                    Image(systemName: "checkmark.square")
+                                }
+                                .badge(store.goalsBadgeCount)
+                                .tag(MainTab.goals)
+
+                            CapabilitiesTabView(store: store)
+                                .tabItem {
+                                    Image(systemName: "square.grid.2x2")
+                                }
+                                .tag(MainTab.capabilities)
+
+                            SettingsTabView(store: store)
+                                .tabItem {
+                                    Image(systemName: "gearshape")
+                                }
+                                .tag(MainTab.settings)
+                        }
+
+                        if progress > 0.04 {
+                            Color.white.opacity(0.001)
+                                .ignoresSafeArea()
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                                        interactiveMenuWidth = nil
+                                        store.showSessionDrawer = false
+                                    }
+                                }
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                    .mask {
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                            .ignoresSafeArea()
+                    }
+                    .overlay {
+                        if progress > 0.01 {
+                            RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.20 * Double(progress)), lineWidth: 1.0)
+                                .ignoresSafeArea()
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .shadow(color: .black.opacity(0.22 * Double(progress)), radius: 18, x: -4, y: 0)
                 }
-            } else {
-                ConnectScreen(store: store)
-            }
+                .frame(width: menuWidth + geo.size.width, height: geo.size.height, alignment: .leading)
+                .offset(x: visibleMenu - menuWidth)
 
-            if let banner = store.toast {
-                ToastCapsuleOverlay(banner: banner)
-                    .padding(.top, 58)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(20)
             }
-        }
-        .animation(.spring(response: 0.3, dampingFraction: 0.84), value: store.toast)
-        .sheet(isPresented: $store.authLocked) {
-            PasscodeUnlockSheet(store: store)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .overlay(alignment: .top) {
+                if let banner = store.toast {
+                    ToastCapsuleOverlay(banner: banner) {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                            store.toast = nil
+                        }
+                    }
+                    .frame(width: geo.size.width)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(50)
+                }
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.84), value: store.toast)
+            .sheet(isPresented: $store.authLocked) {
+                PasscodeUnlockSheet(store: store)
+            }
         }
     }
 }
 
 private struct ToastCapsuleOverlay: View {
     let banner: ToastBanner
+    var onDismiss: () -> Void = {}
 
     private var iconName: String {
         switch banner.level {
@@ -94,17 +173,25 @@ private struct ToastCapsuleOverlay: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: iconName)
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(iconColor)
+                .padding(.top, 1)
+
             Text(banner.text)
                 .font(.footnote.weight(.medium))
-                .lineLimit(2)
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .lineLimit(5)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .telosGlassCapsule(tint: iconColor.opacity(0.14), interactive: false)
-        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
-        .padding(.horizontal, 20)
+        .padding(.vertical, 11)
+        .telosGlassCard(cornerRadius: 18, tint: iconColor.opacity(0.16), interactive: false)
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .padding(.horizontal, 16)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onDismiss)
     }
 }

@@ -58,10 +58,17 @@ final class TelosStore {
     var liveBrowser: LiveBrowserState?
     var showLiveBrowserSheet: Bool = false
     var showSessionDrawer: Bool = false
+    var showAssistantProfileSheet: Bool = false
+    var assistantProfileInitialTab: String = "activities"
+    var customAvatarImage: UIImage?
+    var companionCelebrating: Bool = false
+    var inspectingResourceFromChat: TelosResource?
+    var draftInjectionText: String?
     var toast: ToastBanner?
 
-    // MARK: - Private Runtime Handles
+    // MARK: - Standalone On-Device Engine & Private Runtime Handles
 
+    let standalone = LocalStandaloneEngine()
     private let defaults = UserDefaults.standard
     private let netWatchdog = NetworkWatchdog()
     private var wsSession: URLSession?
@@ -69,6 +76,7 @@ final class TelosStore {
     private var pingTimerTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var cacheSaveTask: Task<Void, Never>?
+    private var celebrateTask: Task<Void, Never>?
     private var wsGeneration: Int = 0
     private var retryAttempt: Int = 0
     private var isShuttingDownWS: Bool = false
@@ -78,14 +86,30 @@ final class TelosStore {
     private static let kSavedNodeId = "telos_node_id"
     private static let kAutoConnect = "telos_autoconnect"
     private static let kAssistantName = "telos_assistant_name_native"
+    private static let kAvatarUpdatedAt = "telos_avatar_updated_at"
 
     init() {
         if let envTab = ProcessInfo.processInfo.environment["TELOS_INITIAL_TAB"],
            let parsedTab = MainTab(rawValue: envTab) {
             selectedTab = parsedTab
         }
+        standalone.onStateChanged = { [weak self] in
+            guard let self, !self.isPaired else { return }
+            self.syncFromStandalone()
+        }
+        standalone.onToast = { [weak self] level, text in
+            self?.showToast(level: level, text: text)
+        }
+        standalone.onCelebrate = { [weak self] in
+            self?.celebrateCompanion(haptic: false)
+        }
+
         loadPersistedConnectionPrefs()
-        hydrateFromDiskCache()
+        if isPaired {
+            hydrateFromDiskCache()
+        } else {
+            syncFromStandalone()
+        }
 
         netWatchdog.onNetworkChanged = { [weak self] in
             Task { @MainActor [weak self] in
@@ -100,10 +124,30 @@ final class TelosStore {
         }
     }
 
+    func syncFromStandalone() {
+        let localName = StandalonePersonaDisk.getAssistantName()
+        if !localName.isEmpty {
+            assistantName = localName
+        }
+        sessions = standalone.sessions
+        messagesById = standalone.messagesById
+        toolsById = standalone.toolsById
+        tasksById = standalone.tasksById
+        resourcesById = standalone.resourcesById
+        runsById = standalone.runsById
+        approvalsById = standalone.approvalsById
+        schedulesById = standalone.schedulesById
+        activeSessionId = standalone.activeSessionId ?? standalone.sessions.first?.id
+        settings = standalone.buildSettingsState()
+        let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+        persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+        meta = standalone.buildMeta(assistantName: assistantName)
+    }
+
     // MARK: - Computed Projections
 
     var api: TelosAPIClient? {
-        guard !activeOrigin.isEmpty else { return nil }
+        guard isPaired, !activeOrigin.isEmpty else { return nil }
         return TelosAPIClient(origin: activeOrigin)
     }
 
@@ -143,6 +187,27 @@ final class TelosStore {
         guard let runId else { return [] }
         return toolsById.values
             .filter { $0.runId == runId }
+            .sorted { $0.seq < $1.seq }
+    }
+
+    /// Attach run tools only to the final assistant bubble of a run so multi-step runs never duplicate Generative UI cards.
+    func toolsForAssistantMessage(_ msg: TelosMessage, in sessionMessages: [TelosMessage]) -> [ToolCallRecord] {
+        guard msg.role == "assistant", let runId = msg.runId else { return [] }
+        let lastForRun = sessionMessages.last(where: { $0.role == "assistant" && $0.runId == runId })
+        guard lastForRun?.id == msg.id else { return [] }
+        return tools(forRunId: runId)
+    }
+
+    /// Tools belonging to active/completed runs in the current session that haven't emitted an assistant bubble yet.
+    var activeSessionUnattachedTools: [ToolCallRecord] {
+        guard let sid = activeSession?.id else { return [] }
+        let attachedRunIds = Set(
+            activeMessages
+                .filter { $0.role == "assistant" }
+                .compactMap(\.runId)
+        )
+        return toolsById.values
+            .filter { $0.sessionId == sid && !attachedRunIds.contains($0.runId) }
             .sorted { $0.seq < $1.seq }
     }
 
@@ -191,12 +256,42 @@ final class TelosStore {
         return pendingApprovals.count + runningOrBlocked
     }
 
+    var companionMood: CompanionMood {
+        if let run = activeRunningRun {
+            let hasReplyText = messagesById.values.contains {
+                $0.runId == run.id && $0.role == "assistant" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return hasReplyText ? .talking : .thinking
+        }
+        if companionCelebrating {
+            return .happy
+        }
+        if isPaired && !wsConnected {
+            return .sleeping
+        }
+        return .idle
+    }
+
+    func celebrateCompanion(haptic: Bool = true) {
+        if haptic {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        companionCelebrating = true
+        celebrateTask?.cancel()
+        celebrateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5.0))
+            guard let self, !Task.isCancelled else { return }
+            self.companionCelebrating = false
+        }
+    }
+
     // MARK: - Persistence & Instant Cache
 
     private func loadPersistedConnectionPrefs() {
         if let savedName = defaults.string(forKey: Self.kAssistantName), !savedName.isEmpty {
             assistantName = savedName
         }
+        loadCachedCustomAvatar()
         savedNodeId = defaults.string(forKey: Self.kSavedNodeId) ?? ""
         let rawOrigin = defaults.string(forKey: Self.kSavedOrigin) ?? ""
         if let routesText = defaults.string(forKey: Self.kSavedRoutes),
@@ -266,6 +361,9 @@ final class TelosStore {
                 savedAt: Date().timeIntervalSince1970 * 1000
             )
             TelosDiskCache.save(snap)
+            if self.isPaired {
+                self.standalone.absorbHostWireState(wire, activeSessionId: self.activeSessionId)
+            }
         }
     }
 
@@ -404,11 +502,33 @@ final class TelosStore {
     }
 
     func disconnectHost() {
+        // Snapshot up-to-the-millisecond host state into standalone storage BEFORE disconnecting so nothing disappears!
+        let currentWire = WireState(
+            seq: meta != nil ? 1 : 0,
+            sessions: sessions,
+            messages: Array(messagesById.values),
+            tools: Array(toolsById.values),
+            tasks: Array(tasksById.values),
+            resources: Array(resourcesById.values),
+            runs: Array(runsById.values),
+            approvals: Array(approvalsById.values),
+            schedules: Array(schedulesById.values)
+        )
+        standalone.absorbHostWireState(currentWire, activeSessionId: activeSessionId, transitionToStandalone: true)
+        if let p = persona {
+            StandalonePersonaDisk.absorbHostPersona(p, preservingDirty: standalone.dirtyPersonaTargets)
+        }
+        standalone.saveNow()
+
         stopWebSocket()
         isPaired = false
         wsConnected = false
         authLocked = false
+        liveBrowser = nil
+        connectedDevices = []
         defaults.set(false, forKey: Self.kAutoConnect)
+        syncFromStandalone()
+        showToast(level: "info", text: "已切回手机本机模式（聊天记录、记忆与模型网关已完整保留）")
     }
 
     // MARK: - Auth & Auxiliary Sync
@@ -474,9 +594,57 @@ final class TelosStore {
         }
     }
 
+    private var preferredHostLanIP: String? {
+        if let u = URL(string: activeOrigin), let h = u.host?.lowercased(),
+           h != "localhost", h != "::1", !h.hasPrefix("127."),
+           (activeRoute?.kind == "lan" || activeRoute?.kind == "tailscale") {
+            return h
+        }
+        for r in savedRoutes where (r.kind == "lan" || r.kind == "tailscale") && !r.isLoopback {
+            if let h = URL(string: r.url)?.host, !h.isEmpty {
+                return h
+            }
+        }
+        return nil
+    }
+
+    func syncPortableCredentialsFromHost() async {
+        guard let api else { return }
+        if let bundle: PortableCredentialsBundle = try? await api.request(path: "/api/mobile/portable-credentials", timeout: 8) {
+            standalone.absorbPortableCredentials(bundle, preferredLanHost: preferredHostLanIP)
+        }
+    }
+
+    func pushStandaloneDeltaIfNeeded() async {
+        guard isPaired, let api, let payload = standalone.buildPendingMergePayload() else { return }
+        if let resp: StandaloneDeltaMergeResponse = try? await api.request(
+            path: "/api/mobile/merge-standalone",
+            method: "POST",
+            body: payload,
+            timeout: 15
+        ), resp.ok {
+            standalone.clearDirtyStandaloneDelta()
+            if let nextWire = resp.state {
+                applyWireState(nextWire, meta: meta, persistToDisk: true)
+            }
+        }
+    }
+
     func syncSettingsAndAuxiliaryQuietly() async {
         await syncLatestRoutesQuietly()
+        await pushStandaloneDeltaIfNeeded()
         await refreshSettings()
+        await syncPortableCredentialsFromHost()
+        if let api, let snap: PersonaSnapshot = try? await api.request(path: "/api/persona", timeout: 6) {
+            persona = snap
+            StandalonePersonaDisk.absorbHostPersona(snap, preservingDirty: standalone.dirtyPersonaTargets)
+            let clean = snap.assistantName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                assistantName = clean
+                defaults.set(clean, forKey: Self.kAssistantName)
+            }
+            await syncCustomAvatarIfNeeded(serverTimestamp: snap.avatarUpdatedAt)
+        }
     }
 
     // MARK: - Realtime WebSocket Engine (/ws)
@@ -630,6 +798,17 @@ final class TelosStore {
             activeSessionId = mainSession?.id ?? sessions.first?.id
         }
 
+        // Mirror host WireState into standalone continuity storage & preserve any unmerged standalone messages until push completes
+        standalone.absorbHostWireState(wire, activeSessionId: activeSessionId)
+        if standalone.hasDirtyStandaloneDelta {
+            sessions = standalone.sessions
+            messagesById = standalone.messagesById
+            toolsById = standalone.toolsById
+            tasksById = standalone.tasksById
+            resourcesById = standalone.resourcesById
+            Task { await self.pushStandaloneDeltaIfNeeded() }
+        }
+
         if persistToDisk {
             scheduleDiskCacheSave()
         }
@@ -677,24 +856,40 @@ final class TelosStore {
         case "tool.started", "tool.finished":
             if let tool = try? dec.decode(ToolCallRecord.self, from: payloadData) {
                 toolsById[tool.callId] = tool
+                if ev.type == "tool.finished" {
+                    scheduleDiskCacheSave()
+                }
             }
         case "task.upsert":
             if let task = try? dec.decode(TelosTask.self, from: payloadData) {
                 tasksById[task.id] = task
                 scheduleDiskCacheSave()
             }
+        case "task.removed":
+            if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
+                tasksById.removeValue(forKey: id)
+                scheduleDiskCacheSave()
+            }
         case "resource.upsert":
             if let res = try? dec.decode(TelosResource.self, from: payloadData) {
                 resourcesById[res.id] = res
+                scheduleDiskCacheSave()
             }
         case "resource.removed":
             if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
                 resourcesById.removeValue(forKey: id)
+                scheduleDiskCacheSave()
             }
         case "run.started", "run.finished":
             if let run = try? dec.decode(TelosRun.self, from: payloadData) {
+                let wasRunning = runsById[run.id]?.status == "running"
                 runsById[run.id] = run
-                if ev.type == "run.finished" { scheduleDiskCacheSave() }
+                if ev.type == "run.finished" {
+                    if wasRunning && run.agent == "dispatcher" && run.status == "completed" {
+                        celebrateCompanion(haptic: false)
+                    }
+                    scheduleDiskCacheSave()
+                }
             }
         case "approval.requested":
             if let app = try? dec.decode(TelosApproval.self, from: payloadData) {
@@ -714,12 +909,23 @@ final class TelosStore {
                 schedulesById.removeValue(forKey: id)
             }
         case "persona.updated":
-            if case .object(let obj) = ev.payload,
-               case .string(let name) = obj["assistantName"] {
-                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty {
-                    assistantName = clean
-                    defaults.set(clean, forKey: Self.kAssistantName)
+            if case .object(let obj) = ev.payload {
+                if case .string(let name) = obj["assistantName"] {
+                    let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty {
+                        assistantName = clean
+                        defaults.set(clean, forKey: Self.kAssistantName)
+                    }
+                }
+                if let avatarField = obj["avatarUpdatedAt"] {
+                    switch avatarField {
+                    case .number(let ts):
+                        Task { await self.syncCustomAvatarIfNeeded(serverTimestamp: ts) }
+                    case .null:
+                        self.clearLocalCustomAvatar()
+                    default:
+                        break
+                    }
                 }
             }
         case "notice":
@@ -762,10 +968,22 @@ final class TelosStore {
         UISelectionFeedbackGenerator().selectionChanged()
         activeSessionId = id
         showSessionDrawer = false
-        scheduleDiskCacheSave()
+        if isPaired {
+            scheduleDiskCacheSave()
+        } else {
+            standalone.activeSessionId = id
+            standalone.scheduleSave()
+        }
     }
 
-    func createNewSession(title: String = "新对话") async {
+    func createNewSession(title: String = "新旁聊") async {
+        if !isPaired {
+            let created = standalone.createSession(title: title)
+            activeSessionId = created.id
+            showSessionDrawer = false
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
         guard let api else { return }
         struct Body: Encodable { let title: String }
         do {
@@ -786,6 +1004,10 @@ final class TelosStore {
     }
 
     func deleteSession(_ id: String) async {
+        if !isPaired {
+            standalone.deleteSession(id)
+            return
+        }
         guard let api else { return }
         do {
             try await api.requestVoid(path: "/api/sessions/\(id)", method: "DELETE")
@@ -799,10 +1021,16 @@ final class TelosStore {
     }
 
     func sendMessage(text: String, drafts: [PendingAttachmentDraft]) async -> Bool {
-        guard let api else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !drafts.isEmpty else { return false }
 
+        if !isPaired {
+            let sid = activeSession?.id ?? standalone.ensureMainSession().id
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return standalone.sendUserMessage(sessionId: sid, text: trimmed, drafts: drafts)
+        }
+
+        guard let api else { return false }
         // Ensure an active session exists
         if activeSession == nil {
             await createNewSession()
@@ -852,7 +1080,13 @@ final class TelosStore {
     }
 
     func cancelActiveRun() async {
-        guard let api, let run = activeRunningRun else { return }
+        guard let run = activeRunningRun else { return }
+        if !isPaired {
+            standalone.cancelRun(runId: run.id)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            return
+        }
+        guard let api else { return }
         do {
             try await api.requestVoid(path: "/api/runs/\(run.id)/cancel", method: "POST")
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -862,6 +1096,10 @@ final class TelosStore {
     }
 
     func resolveApproval(_ approval: TelosApproval, approved: Bool) async {
+        if !isPaired {
+            standalone.resolveApproval(id: approval.id, approved: approved)
+            return
+        }
         guard let api else { return }
         struct Body: Encodable { let decision: String }
         do {
@@ -881,20 +1119,52 @@ final class TelosStore {
 
     // MARK: - Tasks & Schedules
 
-    func createTask(title: String, objective: String) async -> Bool {
+    func createTask(title: String, objective: String, parentId: String? = nil) async -> Bool {
+        if !isPaired {
+            let sid = activeSession?.id ?? standalone.ensureMainSession().id
+            _ = standalone.createTask(sessionId: sid, title: title, objective: objective, parentId: parentId)
+            return true
+        }
         guard let api else { return false }
         struct Body: Encodable {
             let title: String
             let objective: String
             let sessionId: String?
+            let parentId: String?
         }
         do {
             let created: TelosTask = try await api.request(
                 path: "/api/tasks",
                 method: "POST",
-                body: Body(title: title, objective: objective, sessionId: activeSession?.id)
+                body: Body(title: title, objective: objective, sessionId: activeSession?.id, parentId: parentId)
             )
             tasksById[created.id] = created
+            scheduleDiskCacheSave()
+            return true
+        } catch {
+            handleAPIError(error)
+            return false
+        }
+    }
+
+    func patchTask(_ task: TelosTask, title: String? = nil, objective: String? = nil, phase: String? = nil) async -> Bool {
+        if !isPaired {
+            return standalone.patchTask(id: task.id, title: title, objective: objective, phase: phase) != nil
+        }
+        guard let api else { return false }
+        struct Body: Encodable {
+            let title: String?
+            let objective: String?
+            let phase: String?
+        }
+        do {
+            let updated: TelosTask = try await api.request(
+                path: "/api/tasks/\(task.id)",
+                method: "PATCH",
+                body: Body(title: title, objective: objective, phase: phase)
+            )
+            tasksById[updated.id] = updated
+            scheduleDiskCacheSave()
             return true
         } catch {
             handleAPIError(error)
@@ -903,21 +1173,48 @@ final class TelosStore {
     }
 
     func updateTaskPhase(_ task: TelosTask, phase: String) async {
+        _ = await patchTask(task, phase: phase)
+    }
+
+    func deleteTask(_ task: TelosTask) async {
+        if !isPaired {
+            standalone.deleteTask(id: task.id)
+            return
+        }
         guard let api else { return }
-        struct Body: Encodable { let phase: String }
         do {
-            let updated: TelosTask = try await api.request(
-                path: "/api/tasks/\(task.id)",
-                method: "PATCH",
-                body: Body(phase: phase)
-            )
-            tasksById[updated.id] = updated
+            try await api.requestVoid(path: "/api/tasks/\(task.id)", method: "DELETE")
+            for child in tasksById.values where child.parentId == task.id {
+                tasksById.removeValue(forKey: child.id)
+            }
+            tasksById.removeValue(forKey: task.id)
+            scheduleDiskCacheSave()
+        } catch let apiErr as TelosAPIError {
+            if case .serverError(let status, _) = apiErr, status == 404 {
+                _ = await patchTask(task, phase: "cancelled")
+                tasksById.removeValue(forKey: task.id)
+                scheduleDiskCacheSave()
+                return
+            }
+            handleAPIError(apiErr)
         } catch {
             handleAPIError(error)
         }
     }
 
+    func discussTask(_ task: TelosTask) {
+        if sessions.contains(where: { $0.id == task.sessionId }) {
+            activeSessionId = task.sessionId
+        }
+        draftInjectionText = "关于事务「\(task.title)」："
+        selectedTab = .chat
+    }
+
     func createSchedule(name: String, prompt: String, cron: String, budgetPreset: BudgetPreset?) async -> Bool {
+        if !isPaired {
+            _ = standalone.createSchedule(name: name, prompt: prompt, cron: cron, budgetPreset: budgetPreset)
+            return true
+        }
         guard let api else { return false }
         struct Body: Encodable {
             let name: String
@@ -941,6 +1238,10 @@ final class TelosStore {
     }
 
     func toggleSchedule(_ schedule: TelosSchedule, enabled: Bool) async {
+        if !isPaired {
+            standalone.toggleSchedule(id: schedule.id, enabled: enabled)
+            return
+        }
         guard let api else { return }
         struct Body: Encodable { let enabled: Bool }
         do {
@@ -956,6 +1257,12 @@ final class TelosStore {
     }
 
     func runScheduleNow(_ schedule: TelosSchedule) async {
+        if !isPaired {
+            let sid = activeSession?.id ?? standalone.ensureMainSession().id
+            _ = standalone.sendUserMessage(sessionId: sid, text: schedule.prompt, drafts: [])
+            showToast(level: "info", text: "已在手机本机触发任务：\(schedule.name)")
+            return
+        }
         guard let api else { return }
         do {
             try await api.requestVoid(path: "/api/schedules/\(schedule.id)/run", method: "POST")
@@ -966,6 +1273,10 @@ final class TelosStore {
     }
 
     func deleteSchedule(_ schedule: TelosSchedule) async {
+        if !isPaired {
+            standalone.deleteSchedule(id: schedule.id)
+            return
+        }
         guard let api else { return }
         do {
             try await api.requestVoid(path: "/api/schedules/\(schedule.id)", method: "DELETE")
@@ -978,36 +1289,191 @@ final class TelosStore {
     // MARK: - Resources & Persona
 
     func patchResource(_ resource: TelosResource, online: Bool? = nil, needsApproval: Bool? = nil) async {
-        guard let api else { return }
-        struct Body: Encodable {
-            let online: Bool?
-            let needsApproval: Bool?
+        _ = await updateResource(
+            resource,
+            payload: PatchResourcePayload(online: online, needsApproval: needsApproval)
+        )
+    }
+
+    func updateResource(_ resource: TelosResource, payload: PatchResourcePayload) async -> Bool {
+        if !isPaired {
+            return standalone.updateResource(id: resource.id, payload: payload) != nil
         }
+        guard let api else { return false }
         do {
             let updated: TelosResource = try await api.request(
                 path: "/api/resources/\(resource.id)",
                 method: "PATCH",
-                body: Body(online: online, needsApproval: needsApproval)
+                body: payload
             )
             resourcesById[updated.id] = updated
+            scheduleDiskCacheSave()
+            return true
+        } catch {
+            handleAPIError(error)
+            return false
+        }
+    }
+
+    func deleteResource(_ resource: TelosResource) async {
+        if !isPaired {
+            standalone.deleteResource(id: resource.id)
+            showToast(level: "info", text: "已删除资源：\(resource.name)")
+            return
+        }
+        guard let api else { return }
+        do {
+            try await api.requestVoid(path: "/api/resources/\(resource.id)", method: "DELETE")
+            resourcesById.removeValue(forKey: resource.id)
+            scheduleDiskCacheSave()
+            showToast(level: "info", text: "已删除资源：\(resource.name)")
         } catch {
             handleAPIError(error)
         }
     }
 
+    private static var localCustomAvatarURL: URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("TelosCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("custom_avatar.jpg")
+    }
+
+    private func loadCachedCustomAvatar() {
+        guard let url = Self.localCustomAvatarURL,
+              let data = try? Data(contentsOf: url),
+              let img = UIImage(data: data) else {
+            return
+        }
+        customAvatarImage = img
+    }
+
+    private func clearLocalCustomAvatar() {
+        customAvatarImage = nil
+        defaults.removeObject(forKey: Self.kAvatarUpdatedAt)
+        if let url = Self.localCustomAvatarURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func syncCustomAvatarIfNeeded(serverTimestamp: Double?) async {
+        guard let serverTimestamp else { return }
+        let localTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+        if customAvatarImage != nil && abs(serverTimestamp - localTs) < 1 {
+            return
+        }
+        guard let api else { return }
+        if let data = try? await api.fetchAuthorizedData(pathOrURL: "/api/persona/avatar", timeout: 12),
+           let img = UIImage(data: data) {
+            customAvatarImage = img
+            defaults.set(serverTimestamp, forKey: Self.kAvatarUpdatedAt)
+            if let url = Self.localCustomAvatarURL {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    func updateAssistantAvatar(_ pickedImage: UIImage) async {
+        let cropped = Self.squareCroppedJPEG(from: pickedImage, targetDimension: 512)
+        guard let jpegData = cropped.data, let preview = UIImage(data: jpegData) else {
+            showToast(level: "error", text: "无法处理所选图片")
+            return
+        }
+
+        // Update UI and local cache immediately
+        customAvatarImage = preview
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        defaults.set(nowMs, forKey: Self.kAvatarUpdatedAt)
+        if let url = Self.localCustomAvatarURL {
+            try? jpegData.write(to: url, options: .atomic)
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+
+        if !isPaired {
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: nowMs)
+            showToast(level: "info", text: "已更新助手形象")
+            return
+        }
+        guard let api else { return }
+        struct Body: Encodable { let dataBase64: String }
+        struct Resp: Decodable { let ok: Bool; let avatarUpdatedAt: Double? }
+        do {
+            let res: Resp = try await api.request(
+                path: "/api/persona/avatar",
+                method: "POST",
+                body: Body(dataBase64: jpegData.base64EncodedString()),
+                timeout: 30
+            )
+            if let ts = res.avatarUpdatedAt {
+                defaults.set(ts, forKey: Self.kAvatarUpdatedAt)
+            }
+            showToast(level: "info", text: "已更新助手形象")
+        } catch {
+            showToast(level: "info", text: "已更新本机助手形象")
+        }
+    }
+
+    private static func squareCroppedJPEG(from source: UIImage, targetDimension: CGFloat) -> (image: UIImage, data: Data?) {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let size = CGSize(width: targetDimension, height: targetDimension)
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let rendered = renderer.image { _ in
+            let srcW = max(1, source.size.width)
+            let srcH = max(1, source.size.height)
+            let scale = max(targetDimension / srcW, targetDimension / srcH)
+            let drawW = srcW * scale
+            let drawH = srcH * scale
+            let rect = CGRect(
+                x: (targetDimension - drawW) / 2,
+                y: (targetDimension - drawH) / 2,
+                width: drawW,
+                height: drawH
+            )
+            source.draw(in: rect)
+        }
+        return (rendered, rendered.jpegData(compressionQuality: 0.86))
+    }
+
     func refreshPersona() async {
+        if !isPaired {
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            let snap = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            persona = snap
+            if !snap.assistantName.isEmpty {
+                assistantName = snap.assistantName
+            }
+            return
+        }
         guard let api else { return }
         do {
-            persona = try await api.request(path: "/api/persona")
-            if let name = persona?.assistantName, !name.isEmpty {
-                assistantName = name
+            let snap: PersonaSnapshot = try await api.request(path: "/api/persona")
+            persona = snap
+            if !snap.assistantName.isEmpty {
+                assistantName = snap.assistantName
             }
+            await syncCustomAvatarIfNeeded(serverTimestamp: snap.avatarUpdatedAt)
         } catch {
             handleAPIError(error)
         }
     }
 
     func savePersonaTarget(target: String, content: String) async -> Bool {
+        if !isPaired {
+            guard let res = StandalonePersonaDisk.writeTarget(target, content: content, mode: "replace") else {
+                showToast(level: "error", text: "无法保存档案")
+                return false
+            }
+            standalone.markPersonaDirty(res.canonical)
+            assistantName = res.assistantName
+            defaults.set(res.assistantName, forKey: Self.kAssistantName)
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            showToast(level: "info", text: "已保存档案")
+            return true
+        }
         guard let api else { return false }
         struct Body: Encodable {
             let target: String
@@ -1021,6 +1487,7 @@ final class TelosStore {
                 body: Body(target: target, content: content, mode: "replace")
             )
             persona = snap
+            StandalonePersonaDisk.absorbHostPersona(snap, preservingDirty: standalone.dirtyPersonaTargets)
             showToast(level: "info", text: "已保存档案")
             return true
         } catch {
@@ -1030,6 +1497,16 @@ final class TelosStore {
     }
 
     func updateAssistantName(_ name: String) async -> Bool {
+        if !isPaired {
+            let nextName = StandalonePersonaDisk.setAssistantName(name)
+            standalone.markPersonaDirty("IDENTITY.md")
+            assistantName = nextName
+            defaults.set(nextName, forKey: Self.kAssistantName)
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            showToast(level: "info", text: "已更新助手昵称")
+            return true
+        }
         guard let api else { return false }
         struct Body: Encodable { let name: String }
         struct Resp: Decodable { let ok: Bool; let assistantName: String }
@@ -1046,6 +1523,12 @@ final class TelosStore {
     }
 
     func deleteRelationship(target: String) async {
+        if !isPaired {
+            _ = StandalonePersonaDisk.deleteRelationship(target)
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            return
+        }
         guard let api else { return }
         let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
         do {
@@ -1056,9 +1539,13 @@ final class TelosStore {
         }
     }
 
-    // MARK: - Settings, Models, Devices & Live Browser
+    // MARK: - Settings, Models, Connectors, Sync & Live Browser
 
     func refreshSettings() async {
+        if !isPaired {
+            settings = standalone.buildSettingsState()
+            return
+        }
         guard let api else { return }
         do {
             let s: SettingsState = try await api.request(path: "/api/settings")
@@ -1069,10 +1556,15 @@ final class TelosStore {
     }
 
     func applySettingsPatch(_ patch: SettingsPatch) async -> Bool {
+        if !isPaired {
+            standalone.applySettingsPatch(patch)
+            return true
+        }
         guard let api else { return false }
         do {
             let next: SettingsState = try await api.request(path: "/api/settings", method: "POST", body: patch)
             settings = next
+            await syncPortableCredentialsFromHost()
             if var m = meta {
                 m.budgetPreset = next.budgetPreset
                 m.approval = next.approval
@@ -1101,6 +1593,139 @@ final class TelosStore {
         } catch {
             handleAPIError(error)
         }
+    }
+
+    func discoverModelOptions(protocolType: String, baseUrl: String, apiKey: String?, endpointId: String?) async -> ModelDiscoverResult {
+        if !isPaired {
+            return await standalone.discoverModels(protocolType: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId)
+        }
+        guard let api else {
+            return ModelDiscoverResult(ok: false, latencyMs: 0, models: [], gatewayCount: 0, mcpCount: 0, warnings: nil, error: "未连接电脑端")
+        }
+        struct Body: Encodable {
+            let `protocol`: String
+            let baseUrl: String
+            let apiKey: String?
+            let endpointId: String?
+        }
+        do {
+            return try await api.request(
+                path: "/api/settings/models/discover",
+                method: "POST",
+                body: Body(protocol: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId)
+            )
+        } catch {
+            return ModelDiscoverResult(ok: false, latencyMs: 0, models: [], gatewayCount: 0, mcpCount: 0, warnings: nil, error: error.localizedDescription)
+        }
+    }
+
+    func testModelEndpoint(protocolType: String, baseUrl: String, apiKey: String?, endpointId: String?, model: String) async -> ModelTestResult {
+        if !isPaired {
+            return await standalone.testModel(protocolType: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId, model: model)
+        }
+        guard let api else {
+            return ModelTestResult(ok: false, latencyMs: 0, reply: nil, error: "未连接电脑端")
+        }
+        struct Body: Encodable {
+            let `protocol`: String
+            let baseUrl: String
+            let apiKey: String?
+            let endpointId: String?
+            let model: String
+        }
+        do {
+            return try await api.request(
+                path: "/api/settings/models/test",
+                method: "POST",
+                body: Body(protocol: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId, model: model)
+            )
+        } catch {
+            return ModelTestResult(ok: false, latencyMs: 0, reply: nil, error: error.localizedDescription)
+        }
+    }
+
+    func probeExternalConnector(serverId: String?, url: String, bearerToken: String?) async -> ExternalServerProbeResult {
+        if !isPaired {
+            return await standalone.probeExternalServer(serverId: serverId, url: url, bearerToken: bearerToken)
+        }
+        guard let api else {
+            return ExternalServerProbeResult(ok: false, latencyMs: 0, tools: [], error: "未连接电脑端")
+        }
+        struct Body: Encodable {
+            let serverId: String?
+            let url: String
+            let bearerToken: String?
+        }
+        do {
+            return try await api.request(
+                path: "/api/settings/external/probe",
+                method: "POST",
+                body: Body(serverId: serverId, url: url, bearerToken: bearerToken),
+                timeout: 20
+            )
+        } catch {
+            return ExternalServerProbeResult(ok: false, latencyMs: 0, tools: [], error: error.localizedDescription)
+        }
+    }
+
+    func syncStandaloneDataToHost() async {
+        await pushStandaloneDeltaIfNeeded()
+        guard isPaired, let api else { return }
+        struct CreateResBody: Encodable {
+            let kind: String
+            let categoryLabel: String?
+            let icon: String?
+            let fields: [String: String]?
+            let name: String
+            let description: String
+            let content: String?
+            let envName: String?
+            let secret: String?
+            let tags: [String]
+            let needsApproval: Bool
+        }
+        struct PersonaPutBody: Encodable {
+            let target: String
+            let content: String
+            let mode: String
+        }
+        var syncedCount = 0
+        let hostExistingNames = Set(resourcesById.values.map { "\($0.kind)|\($0.name)" })
+        for res in standalone.resourcesById.values where !res.id.hasPrefix("mcp-") {
+            if hostExistingNames.contains("\(res.kind)|\(res.name)") { continue }
+            let sec = StandaloneVault.load(scope: "res", id: res.id)
+            if let created: TelosResource = try? await api.request(
+                path: "/api/resources",
+                method: "POST",
+                body: CreateResBody(
+                    kind: res.kind,
+                    categoryLabel: res.categoryLabel,
+                    icon: res.icon,
+                    fields: res.fields,
+                    name: res.name,
+                    description: res.description,
+                    content: res.content,
+                    envName: res.envName,
+                    secret: sec,
+                    tags: res.tags,
+                    needsApproval: res.needsApproval
+                )
+            ) {
+                resourcesById[created.id] = created
+                syncedCount += 1
+            }
+        }
+        let localPersona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: nil)
+        for rel in localPersona.relationships {
+            let _: PersonaSnapshot? = try? await api.request(
+                path: "/api/persona",
+                method: "PUT",
+                body: PersonaPutBody(target: rel.target, content: rel.content, mode: "replace")
+            )
+            syncedCount += 1
+        }
+        await refreshPersona()
+        showToast(level: "info", text: syncedCount > 0 ? "已同步 \(syncedCount) 项手机单机数据到主电脑" : "手机单机暂无新增资源或关系档案需合并")
     }
 
     func performBrowserAction(_ payload: LiveBrowserActionPayload) async {

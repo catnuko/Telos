@@ -69,6 +69,7 @@ import {
   getModelEndpointById,
   hasReadyModel,
   listExternalServers,
+  listModelEndpoints,
   recordEndpointModels,
   recordExternalProbe,
   saveSettings,
@@ -417,6 +418,35 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     }
   })
 
+  app.get('/api/persona/avatar', async (_request, reply) => {
+    const buf = engine.getAssistantAvatar()
+    if (!buf) return reply.code(404).send({ error: '尚未设置自定义形象' })
+    reply.header('Content-Type', 'image/jpeg')
+    reply.header('Cache-Control', 'private, no-cache')
+    reply.header('Content-Security-Policy', "default-src 'none'; sandbox")
+    reply.header('X-Content-Type-Options', 'nosniff')
+    return reply.send(buf)
+  })
+
+  app.post('/api/persona/avatar', async (request, reply) => {
+    const body = (request.body ?? {}) as { dataBase64?: string }
+    if (typeof body.dataBase64 !== 'string' || !body.dataBase64.trim()) {
+      return reply.code(400).send({ error: 'dataBase64 必填' })
+    }
+    const cleaned = body.dataBase64.replace(/^data:[^;]+;base64,/i, '').trim()
+    const buf = Buffer.from(cleaned, 'base64')
+    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) {
+      return reply.code(400).send({ error: '头像图片无效或超过 5MB 上限' })
+    }
+    const avatarUpdatedAt = engine.setAssistantAvatar(buf)
+    return { ok: true, avatarUpdatedAt }
+  })
+
+  app.delete('/api/persona/avatar', async () => {
+    engine.clearAssistantAvatar()
+    return { ok: true, avatarUpdatedAt: null }
+  })
+
   app.delete('/api/persona', async (request, reply) => {
     const query = (request.query ?? {}) as { target?: string }
     const body = (request.body ?? {}) as { target?: string }
@@ -503,6 +533,12 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     } catch (err) {
       return reply.code(400).send({ error: errText(err) })
     }
+  })
+
+  app.delete('/api/tasks/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const ok = engine.deleteTask(id)
+    return reply.code(ok ? 200 : 404).send({ ok })
   })
 
   app.post('/api/resources', async (request, reply) => {
@@ -594,6 +630,27 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   /* ── 设置：模型资源池 / 外部 MCP 与设备 / 预算与审批 ────── */
 
   app.get('/api/settings', async () => settingsState())
+
+  /** 已配对认证的手机客户端拉取便携同步凭据（共享模型网关接口、连接器与资源密钥，使断开电脑后手机本机无缝延续） */
+  app.get('/api/mobile/portable-credentials', async () => ({
+    models: listModelEndpoints(),
+    defaultModelId: config.defaultModelId,
+    externalServers: listExternalServers(),
+    resourceSecrets: engine.exportResourceSecrets(),
+    budgetPreset: config.budgetPreset,
+    approval: config.approval,
+    maxSteps: config.maxSteps,
+  }))
+
+  /** 手机在纯本机模式下新增的对话、事务、动态资源与记忆档案在重连电脑时自动幂等合并 */
+  app.post('/api/mobile/merge-standalone', async (request, reply) => {
+    try {
+      const summary = engine.mergeStandaloneDelta((request.body ?? {}) as Parameters<typeof engine.mergeStandaloneDelta>[0])
+      return { ok: true, ...summary, state: toWireState(engine.state) }
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
 
   app.post('/api/settings', async (request, reply) => {
     const body = (request.body ?? {}) as SettingsPatch

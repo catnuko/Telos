@@ -18,7 +18,9 @@ export type BlockerCode = 'needs_human' | 'resource_offline' | 'budget_exhausted
  * 一切皆资源：模型（脑力）、执行者（工作流/画像）、工具（含浏览器/定时器）、技能、外部 MCP、设备
  * 都在同一张注册表里，由主控模型按任务目标与预算统一调度。
  */
-export type ResourceKind = 'model' | 'agent' | 'tool' | 'skill' | 'mcp' | 'device'
+export type BuiltinResourceKind = 'model' | 'api_key' | 'device' | 'skill' | 'mcp' | 'tool' | 'agent'
+/** 开放式动态资源类型：既支持内置推荐基类，也支持在对话中动态创建任意新类型（如 database / webhook / bookmark / dataset / prompt_template 等） */
+export type ResourceKind = BuiltinResourceKind | (string & {})
 
 export type CostTier = 'free' | 'low' | 'medium' | 'high'
 
@@ -68,6 +70,71 @@ export interface Message {
   createdAt: number
 }
 
+export interface GenerativeUIMetric {
+  label: string
+  value: string
+  trend?: string
+}
+
+export interface GenerativeUIItem {
+  label: string
+  value: string
+  hint?: string
+}
+
+export interface GenerativeUIAction {
+  label: string
+  prompt: string
+  style?: 'primary' | 'secondary' | 'destructive'
+}
+
+export interface GenerativeUIResourceSnapshot {
+  id?: string
+  kind: string
+  categoryLabel: string
+  icon?: string
+  name: string
+  description: string
+  fields?: Record<string, string>
+  envName?: string
+  hasSecret?: boolean
+  secretMask?: string
+  contentPreview?: string
+  online?: boolean
+}
+
+export interface GenerativeUITaskSnapshot {
+  id: string
+  title: string
+  objective: string
+  phase: TaskPhase
+}
+
+export interface GenerativeUIScheduleSnapshot {
+  id: string
+  name: string
+  cron: string
+  enabled: boolean
+  nextRunAt: number | null
+}
+
+export interface GenerativeUIPayload {
+  kind: 'resource_card' | 'task_card' | 'schedule_card' | 'custom_card'
+  action?: 'proposed' | 'created' | 'updated' | 'deleted' | 'delegated'
+  title?: string
+  subtitle?: string
+  badge?: string
+  icon?: string
+  accent?: string
+  body?: string
+  resource?: GenerativeUIResourceSnapshot
+  tasks?: GenerativeUITaskSnapshot[]
+  schedule?: GenerativeUIScheduleSnapshot
+  metrics?: GenerativeUIMetric[]
+  items?: GenerativeUIItem[]
+  actions?: GenerativeUIAction[]
+}
+
 export interface ToolCallRecord {
   callId: string
   seq: number
@@ -78,6 +145,7 @@ export interface ToolCallRecord {
   status: 'running' | 'ok' | 'error' | 'denied'
   result?: string
   error?: string
+  ui?: GenerativeUIPayload
   startedAt: number
   endedAt?: number
   durationMs?: number
@@ -122,8 +190,22 @@ export interface Task {
 export interface Resource {
   id: string
   kind: ResourceKind
+  /** 动态资源类型的中文显示名（如「数据库连接」「通知机器人」「单元模型」「API Key」） */
+  categoryLabel?: string
+  /** 可选：语义图标标识或 SF Symbol 名称 */
+  icon?: string
+  /** 可选：随动态资源类型自定义的结构化键值属性 */
+  fields?: Record<string, string>
   name: string
   description: string
+  /** 可选：详细配置、工作流处理方法（Markdown SOP）、模型参数或远程连接说明 */
+  content?: string
+  /** 可选：API Key 或带密钥资源注入终端环境时的环境变量名（如 DEEPSEEK_API_KEY） */
+  envName?: string
+  /** 是否已在加密保险箱中保存密钥（原文永不随协议广播） */
+  hasSecret?: boolean
+  /** 脱敏展示掩码（如 sk-••••9a2f） */
+  secretMask?: string
   tags: string[]
   profile: WorkerProfile | null
   costTier?: CostTier
@@ -162,6 +244,7 @@ export interface Approval {
   tool: string
   title: string
   detail: string
+  ui?: GenerativeUIPayload
   status: 'pending' | 'approved' | 'denied'
   createdAt: number
 }
@@ -217,6 +300,7 @@ export interface RelationshipEntry {
 
 export interface PersonaSnapshot {
   assistantName: string
+  avatarUpdatedAt?: number | null
   files: PersonaFileView[]
   relationships: RelationshipEntry[]
   systemPromptPath: string
@@ -232,6 +316,7 @@ export type EventType =
   | 'tool.started'
   | 'tool.finished'
   | 'task.upsert'
+  | 'task.removed'
   | 'resource.upsert'
   | 'resource.removed'
   | 'run.started'
@@ -600,8 +685,16 @@ export interface CreateTaskBody {
 }
 
 export interface PatchResourceBody {
+  kind?: ResourceKind
+  categoryLabel?: string
+  icon?: string
+  fields?: Record<string, string>
   name?: string
   description?: string
+  content?: string
+  envName?: string
+  /** 仅写入：非空更新加密密钥，空字符串清除已保存密钥 */
+  secret?: string
   tags?: string[]
   profile?: WorkerProfile | null
   costTier?: CostTier
@@ -621,8 +714,14 @@ export interface PatchTaskBody {
 
 export interface CreateResourceBody {
   kind: ResourceKind
+  categoryLabel?: string
+  icon?: string
+  fields?: Record<string, string>
   name: string
   description: string
+  content?: string
+  envName?: string
+  secret?: string
   tags?: string[]
   profile?: WorkerProfile | null
   costTier?: CostTier

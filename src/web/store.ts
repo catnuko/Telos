@@ -430,6 +430,13 @@ export const useStore = create<State>()((set, get) => ({
         set({ tasks: { ...s.tasks, [task.id]: task } })
         break
       }
+      case 'task.removed': {
+        const { id } = ev.payload as { id: string }
+        const next = { ...s.tasks }
+        delete next[id]
+        set({ tasks: next })
+        break
+      }
       case 'resource.upsert': {
         const resource = ev.payload as Resource
         set({ resources: { ...s.resources, [resource.id]: resource } })

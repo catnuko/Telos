@@ -87,6 +87,11 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       state.tasks[t.id] = t
       break
     }
+    case 'task.removed': {
+      const { id } = p as { id: string }
+      delete state.tasks[id]
+      break
+    }
     case 'resource.upsert': {
       const r = p as Resource
       state.resources[r.id] = r

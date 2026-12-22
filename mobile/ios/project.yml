@@ -10,6 +10,8 @@ targets:
     sources:
       - path: Sources
       - path: Assets.xcassets
+      - path: Resources/Mascot
+        buildPhase: resources
     info:
       path: Info.plist
       properties:

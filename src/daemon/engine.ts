@@ -1,13 +1,19 @@
 import { hydrateAttachmentsForModel } from './attachments'
 import { BUDGET_LIMITS, config } from './config'
-import { detectBrowser } from './browser'
 import { personaStore } from './persona'
 import { EventStore, newId } from './store'
 import { createProvider } from './provider'
-import { Memory, type Skill } from './memory'
+import { Memory } from './memory'
 import type { ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
+import {
+  deleteResourceSecret,
+  getResourceSecret,
+  maskResourceSecret,
+  sanitizeEnvVarName,
+  saveResourceSecret,
+} from './resource-secrets'
 import { computeNextRun, SchedulerLoop, validateCron } from './scheduler'
-import { listExternalServers, listModelEndpoints, tierToCost } from './settings'
+import { listExternalServers, saveSettings } from './settings' 
 import {
   coreExecutionTools,
   mainTools,
@@ -23,6 +29,7 @@ import type {
   BlockerCode,
   BudgetPreset,
   CostTier,
+  GenerativeUIPayload,
   HarnessEvent,
   Message,
   ModelTier,
@@ -33,18 +40,74 @@ import type {
   RunAgent,
   Schedule,
   Session,
+  CreateResourceBody,
   Task,
   TaskAllocation,
   TaskPhase,
   TaskUsage,
+  ToolCallRecord,
   WorkerProfile,
 } from '../shared/protocol'
 
 const TASK_PHASES: TaskPhase[] = ['pending', 'running', 'blocked', 'completed', 'cancelled']
 const BLOCKERS: BlockerCode[] = ['needs_human', 'resource_offline', 'budget_exhausted', 'error']
-const RESOURCE_KINDS: ResourceKind[] = ['model', 'agent', 'tool', 'skill', 'mcp', 'device']
+
+const DEFAULT_KIND_LABELS: Record<string, string> = {
+  model: '单元模型的资源',
+  api_key: 'API Key',
+  device: '远程电脑设备的资源',
+  skill: '技能以及工作流处理方法',
+  mcp: '连接器',
+  tool: '工具',
+  agent: '子代理配置',
+  database: '数据库连接',
+  webhook: '通知与机器人',
+  bookmark: '站点与账号入口',
+  dataset: '数据集与知识源',
+  prompt_template: '提示词与模板',
+  cloud_storage: '云存储资源',
+}
+
+function normalizeDynamicKind(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) throw new Error('资源类型 kind 不能为空')
+  const slug = trimmed
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9_\-\u4e00-\u9fa5]/g, '')
+    .slice(0, 48)
+  if (!slug) throw new Error(`非法资源类型：${raw}`)
+  return slug
+}
+
+function resolveCategoryLabel(kind: string, explicit?: string): string {
+  const clean = typeof explicit === 'string' ? explicit.trim() : ''
+  if (clean) return clean.slice(0, 36)
+  return DEFAULT_KIND_LABELS[kind] ?? kind
+}
+
+function sanitizeDynamicFields(raw?: Record<string, unknown> | null): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim().slice(0, 40)
+    if (!key || v === null || v === undefined) continue
+    const val = String(v).trim().slice(0, 500)
+    if (val) out[key] = val
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
 const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
-const LEGACY_VIRTUAL_AGENT_IDS = ['res-bash', 'res-worker', 'res-coder', 'res-researcher']
+const LEGACY_AUTO_RESOURCE_IDS = [
+  'res-bash',
+  'res-worker',
+  'res-coder',
+  'res-researcher',
+  'res-device-local',
+  'res-browser',
+  'res-scheduler',
+  'skl-grok-bot-discovery',
+]
 const ACTION_TOOL_NAMES = new Set([
   'bash',
   'fs_write',
@@ -168,10 +231,9 @@ export class Engine {
     }
   }
 
-  /** 设置变更后热替换 provider，并同步模型池、外部 MCP/设备与系统提示词快照。 */
+  /** 设置变更后热替换 provider，并同步已显式连接的外部连接器与系统提示词快照。 */
   reloadProvider(): void {
     this.provider = createProvider()
-    this.syncModelResources()
     this.syncExternalResources()
     this.refreshSystemPromptMirror()
   }
@@ -183,22 +245,30 @@ export class Engine {
   init(): void {
     personaStore.ensureSeeded(config.home)
     this.memory.load()
-    this.purgeLegacyVirtualAgents()
-    this.seedResources()
-    this.syncModelResources()
+    this.purgeLegacyAutoResources()
     this.syncExternalResources()
-    this.ensureSkillResources()
     this.reconcileCrashedRuns()
     this.reconcileSchedules()
     this.refreshSystemPromptMirror()
     this.store.compactIfNeeded()
   }
 
-  /** 清理早期版本遗留的虚拟执行者画像（res-coder / res-researcher 等），只保留真实物理设备与工具。 */
-  private purgeLegacyVirtualAgents(): void {
-    for (const id of LEGACY_VIRTUAL_AGENT_IDS) {
+  /**
+   * 保持资源池初始化为空：清理历史版本自动塞入的固定内置项与设置镜像项，
+   * 只保留用户/助手通过对话确认创建的统一资源及显式接入的外部连接器。
+   */
+  private purgeLegacyAutoResources(): void {
+    for (const id of LEGACY_AUTO_RESOURCE_IDS) {
       if (this.store.state.resources[id]) {
         this.store.append('resource.removed', { id })
+      }
+    }
+    for (const existing of Object.values(this.store.state.resources)) {
+      if (existing.id.startsWith('mdl-') && existing.meta?.userCreated !== true) {
+        this.store.append('resource.removed', { id: existing.id })
+      }
+      if (existing.id.startsWith('skl-') && existing.meta?.userCreated !== true) {
+        this.store.append('resource.removed', { id: existing.id })
       }
     }
   }
@@ -242,9 +312,42 @@ export class Engine {
       seq: this.store.state.seq,
       ts: Date.now(),
       type: 'persona.updated',
-      payload: { target: 'IDENTITY.md', assistantName: nextName },
+      payload: { target: 'IDENTITY.md', assistantName: nextName, avatarUpdatedAt: personaStore.getAvatarUpdatedAt(config.home) },
     })
     return nextName
+  }
+
+  getAssistantAvatar(): Buffer | null {
+    return personaStore.readAvatar(config.home)
+  }
+
+  setAssistantAvatar(buf: Buffer): number {
+    const ts = personaStore.writeAvatar(buf, config.home)
+    this.store.broadcast({
+      seq: this.store.state.seq,
+      ts: Date.now(),
+      type: 'persona.updated',
+      payload: {
+        target: 'avatar.jpg',
+        assistantName: personaStore.getAssistantName(config.home),
+        avatarUpdatedAt: ts,
+      },
+    })
+    return ts
+  }
+
+  clearAssistantAvatar(): void {
+    personaStore.clearAvatar(config.home)
+    this.store.broadcast({
+      seq: this.store.state.seq,
+      ts: Date.now(),
+      type: 'persona.updated',
+      payload: {
+        target: 'avatar.jpg',
+        assistantName: personaStore.getAssistantName(config.home),
+        avatarUpdatedAt: null,
+      },
+    })
   }
 
   deleteRelationship(target: string): boolean {
@@ -605,73 +708,400 @@ export class Engine {
     return next
   }
 
+  deleteTask(id: string): boolean {
+    const current = this.store.state.tasks[id]
+    if (!current) return false
+    for (const child of Object.values(this.store.state.tasks)) {
+      if (child.parentId === id) {
+        this.store.append('task.removed', { id: child.id }, child.sessionId)
+      }
+    }
+    this.store.append('task.removed', { id }, current.sessionId)
+    return true
+  }
+
   /* ── 能力与设备注册表 ─────────────────────────────────── */
 
   createResource(input: {
     kind: ResourceKind
+    categoryLabel?: string
+    icon?: string
+    fields?: Record<string, string>
     name: string
     description: string
+    content?: string
+    envName?: string
+    secret?: string
     tags?: string[]
     profile?: WorkerProfile | null
     costTier?: CostTier
     needsApproval?: boolean
   }): Resource {
-    if (!RESOURCE_KINDS.includes(input.kind)) throw new Error(`非法 kind：${input.kind}`)
+    const kind = normalizeDynamicKind(input.kind)
+    const categoryLabel = resolveCategoryLabel(kind, input.categoryLabel)
+    const icon = typeof input.icon === 'string' && input.icon.trim() ? input.icon.trim().slice(0, 48) : undefined
+    const fields = sanitizeDynamicFields(input.fields)
     const now = Date.now()
+    const id = newId('res')
     const profile =
       input.profile && PROFILES.includes(input.profile)
         ? input.profile
-        : input.kind === 'agent'
+        : kind === 'agent'
           ? 'bash'
           : null
+
+    const rawSecret = typeof input.secret === 'string' ? input.secret.trim() : ''
+    let hasSecret = false
+    let secretMask: string | undefined
+    if (rawSecret) {
+      secretMask = saveResourceSecret(id, rawSecret, config.home)
+      hasSecret = Boolean(secretMask)
+    }
+    const envName = sanitizeEnvVarName(
+      input.envName,
+      kind === 'api_key' || hasSecret ? input.name : '',
+    )
+    const content = typeof input.content === 'string' && input.content.trim() ? input.content.trim() : undefined
+
     const resource: Resource = {
-      id: newId('res'),
-      kind: input.kind,
+      id,
+      kind,
+      categoryLabel,
+      ...(icon ? { icon } : {}),
+      ...(fields ? { fields } : {}),
       name: input.name.trim(),
       description: input.description.trim(),
+      ...(content ? { content } : {}),
+      ...(envName ? { envName } : {}),
+      ...(hasSecret ? { hasSecret, secretMask } : {}),
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       profile,
-      costTier: input.costTier ?? 'low',
-      needsApproval: input.needsApproval ?? true,
+      costTier: input.costTier ?? (kind === 'skill' || kind === 'api_key' ? 'free' : 'low'),
+      meta: { userCreated: true },
+      needsApproval: input.needsApproval ?? (kind === 'device'),
       online: true,
       createdAt: now,
       updatedAt: now,
     }
     this.store.append('resource.upsert', resource)
+    this.refreshSystemPromptMirror()
     return resource
   }
 
   patchResource(
     id: string,
-    patch: Partial<Pick<Resource, 'name' | 'description' | 'tags' | 'online' | 'needsApproval' | 'profile' | 'costTier'>>,
+    patch: Partial<
+      Pick<
+        Resource,
+        | 'kind'
+        | 'categoryLabel'
+        | 'icon'
+        | 'fields'
+        | 'name'
+        | 'description'
+        | 'content'
+        | 'envName'
+        | 'tags'
+        | 'online'
+        | 'needsApproval'
+        | 'profile'
+        | 'costTier'
+      >
+    > & { secret?: string },
   ): Resource {
     const current = this.store.state.resources[id]
     if (!current) throw new Error(`资源不存在：${id}`)
-    const cleaned: typeof patch = { ...patch }
-    if (typeof cleaned.name === 'string') {
-      const name = cleaned.name.trim()
+    const next: Resource = { ...current, updatedAt: Date.now() }
+
+    if (typeof patch.kind === 'string' && patch.kind.trim()) {
+      next.kind = normalizeDynamicKind(patch.kind)
+      if (patch.categoryLabel === undefined && (!next.categoryLabel || DEFAULT_KIND_LABELS[current.kind] === next.categoryLabel)) {
+        next.categoryLabel = resolveCategoryLabel(next.kind)
+      }
+    }
+    if (typeof patch.categoryLabel === 'string') {
+      const cleanCat = patch.categoryLabel.trim()
+      next.categoryLabel = cleanCat ? cleanCat.slice(0, 36) : resolveCategoryLabel(next.kind)
+    }
+    if (typeof patch.icon === 'string') {
+      const cleanIcon = patch.icon.trim()
+      if (cleanIcon) next.icon = cleanIcon.slice(0, 48)
+      else delete next.icon
+    }
+    if (patch.fields !== undefined) {
+      const cleanFields = sanitizeDynamicFields(patch.fields)
+      if (cleanFields) next.fields = cleanFields
+      else delete next.fields
+    }
+    if (typeof patch.name === 'string') {
+      const name = patch.name.trim()
       if (!name) throw new Error('资源名称不能为空')
-      cleaned.name = name
+      next.name = name
     }
-    if (typeof cleaned.description === 'string') {
-      const desc = cleaned.description.trim()
+    if (typeof patch.description === 'string') {
+      const desc = patch.description.trim()
       if (!desc) throw new Error('资源描述不能为空')
-      cleaned.description = desc
+      next.description = desc
     }
-    if (Array.isArray(cleaned.tags)) {
-      cleaned.tags = cleaned.tags.map((t) => t.trim()).filter(Boolean)
+    if (typeof patch.content === 'string') {
+      const cleanContent = patch.content.trim()
+      if (cleanContent) next.content = cleanContent
+      else delete next.content
     }
-    if (cleaned.profile !== undefined && cleaned.profile !== null && !PROFILES.includes(cleaned.profile)) {
-      throw new Error(`非法 profile：${String(cleaned.profile)}`)
+    if (typeof patch.envName === 'string') {
+      const cleanEnv = sanitizeEnvVarName(patch.envName)
+      if (cleanEnv) next.envName = cleanEnv
+      else delete next.envName
     }
-    const next: Resource = { ...current, ...cleaned, updatedAt: Date.now() }
+    if (typeof patch.secret === 'string') {
+      const cleanSecret = patch.secret.trim()
+      if (cleanSecret) {
+        next.secretMask = saveResourceSecret(id, cleanSecret, config.home)
+        next.hasSecret = true
+        if (!next.envName) {
+          const derived = sanitizeEnvVarName(undefined, next.name)
+          if (derived) next.envName = derived
+        }
+      } else {
+        deleteResourceSecret(id, config.home)
+        delete next.hasSecret
+        delete next.secretMask
+      }
+    }
+    if (Array.isArray(patch.tags)) {
+      next.tags = patch.tags.map((t) => t.trim()).filter(Boolean)
+    }
+    if (typeof patch.online === 'boolean') next.online = patch.online
+    if (typeof patch.needsApproval === 'boolean') next.needsApproval = patch.needsApproval
+    if (patch.costTier !== undefined) next.costTier = patch.costTier
+    if (patch.profile !== undefined) {
+      if (patch.profile !== null && !PROFILES.includes(patch.profile)) {
+        throw new Error(`非法 profile：${String(patch.profile)}`)
+      }
+      next.profile = patch.profile
+    }
+
     this.store.append('resource.upsert', next)
+    this.refreshSystemPromptMirror()
     return next
   }
 
   deleteResource(id: string): void {
-    if (!this.store.state.resources[id]) throw new Error(`资源不存在：${id}`)
+    const existing = this.store.state.resources[id]
+    if (!existing) throw new Error(`资源不存在：${id}`)
+    if (existing.meta?.managedExternal === true) {
+      saveSettings({ externalServers: listExternalServers().filter((s) => s.id !== id) })
+    }
+    deleteResourceSecret(id, config.home)
     this.store.append('resource.removed', { id })
+    this.refreshSystemPromptMirror()
+  }
+
+  collectInjectedResourceEnv(): Record<string, string> {
+    const out: Record<string, string> = {}
+    for (const res of Object.values(this.store.state.resources)) {
+      if (!res.online || !res.hasSecret || !res.envName) continue
+      const val = getResourceSecret(res.id, config.home)
+      if (val) out[res.envName] = val
+    }
+    return out
+  }
+
+  exportResourceSecrets(): Record<string, string> {
+    const out: Record<string, string> = {}
+    for (const res of Object.values(this.store.state.resources)) {
+      if (!res.hasSecret) continue
+      const val = getResourceSecret(res.id, config.home)
+      if (val) out[res.id] = val
+    }
+    return out
+  }
+
+  mergeStandaloneDelta(delta: {
+    sessions?: Session[]
+    messages?: Message[]
+    tools?: ToolCallRecord[]
+    tasks?: Task[]
+    resources?: Array<CreateResourceBody & { id?: string; createdAt?: number; updatedAt?: number; online?: boolean }>
+    personaFiles?: Array<{ target: string; content: string }>
+  }): {
+    mergedSessions: number
+    mergedMessages: number
+    mergedTasks: number
+    mergedResources: number
+    mergedPersona: number
+  } {
+    let mergedSessions = 0
+    let mergedMessages = 0
+    let mergedTasks = 0
+    let mergedResources = 0
+    let mergedPersona = 0
+
+    for (const s of delta.sessions ?? []) {
+      if (!s?.id || !s.title) continue
+      const cur = this.store.state.sessions[s.id]
+      if (!cur || s.updatedAt > cur.updatedAt) {
+        this.store.append('session.upsert', {
+          id: s.id,
+          title: s.title,
+          createdAt: cur?.createdAt ?? s.createdAt ?? Date.now(),
+          updatedAt: Math.max(cur?.updatedAt ?? 0, s.updatedAt ?? Date.now()),
+        })
+        mergedSessions += 1
+      }
+    }
+
+    for (const t of (delta.tools ?? []).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
+      if (!t?.callId || !t.sessionId || this.store.state.tools[t.callId]) continue
+      const sanitizedArgs =
+        t.args && typeof t.args === 'object' && 'secret' in (t.args as Record<string, unknown>)
+          ? { ...(t.args as Record<string, unknown>), secret: '••••' }
+          : t.args
+      this.store.append(
+        'tool.finished',
+        {
+          ...t,
+          args: sanitizedArgs,
+          seq: this.store.state.seq + 1,
+        },
+        t.sessionId,
+      )
+    }
+
+    for (const m of (delta.messages ?? []).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))) {
+      if (!m?.id || !m.sessionId || this.store.state.messages[m.id]) continue
+      if (!this.store.state.sessions[m.sessionId]) {
+        const now = m.createdAt || Date.now()
+        this.store.append('session.upsert', {
+          id: m.sessionId,
+          title: m.text?.slice(0, 18) || '手机单机会话',
+          createdAt: now,
+          updatedAt: now,
+        })
+      }
+      this.store.append(
+        'message.upsert',
+        {
+          id: m.id,
+          seq: this.store.state.seq + 1,
+          sessionId: m.sessionId,
+          runId: m.runId ?? null,
+          role: m.role === 'user' ? 'user' : 'assistant',
+          agent: m.agent ?? (m.role === 'assistant' ? 'dispatcher' : null),
+          text: m.text ?? '',
+          ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+          createdAt: m.createdAt || Date.now(),
+        },
+        m.sessionId,
+      )
+      this.touchSession(m.sessionId)
+      mergedMessages += 1
+    }
+
+    for (const task of delta.tasks ?? []) {
+      if (!task?.id || !task.title) continue
+      const cur = this.store.state.tasks[task.id]
+      if (!cur || (task.updatedAt ?? 0) > cur.updatedAt) {
+        this.store.append(
+          'task.upsert',
+          {
+            id: task.id,
+            sessionId: task.sessionId || cur?.sessionId || Object.keys(this.store.state.sessions)[0] || 'ses-main',
+            parentId: task.parentId ?? cur?.parentId ?? null,
+            title: task.title,
+            objective: task.objective ?? cur?.objective ?? '',
+            phase: TASK_PHASES.includes(task.phase) ? task.phase : 'pending',
+            resourceId: task.resourceId ?? cur?.resourceId ?? null,
+            runId: task.runId ?? cur?.runId ?? null,
+            blockerCode: task.blockerCode ?? null,
+            blockerNote: task.blockerNote ?? null,
+            allocation: task.allocation ?? cur?.allocation ?? null,
+            usage: task.usage ?? cur?.usage,
+            createdAt: cur?.createdAt ?? task.createdAt ?? Date.now(),
+            updatedAt: task.updatedAt ?? Date.now(),
+            revision: (cur?.revision ?? 0) + 1,
+          },
+          task.sessionId,
+        )
+        mergedTasks += 1
+      }
+    }
+
+    for (const r of delta.resources ?? []) {
+      if (!r?.kind || !r?.name?.trim() || !r?.description?.trim()) continue
+      if (r.id && this.store.state.resources[r.id]) {
+        const cur = this.store.state.resources[r.id]!
+        if ((r.updatedAt ?? 0) > cur.updatedAt) {
+          this.patchResource(r.id, {
+            kind: r.kind,
+            categoryLabel: r.categoryLabel,
+            icon: r.icon,
+            fields: r.fields,
+            name: r.name,
+            description: r.description,
+            content: r.content,
+            envName: r.envName,
+            ...(typeof r.secret === 'string' && r.secret.trim() ? { secret: r.secret } : {}),
+            tags: r.tags,
+            online: r.online,
+            needsApproval: r.needsApproval,
+          })
+          mergedResources += 1
+        }
+        continue
+      }
+      const id = r.id && r.id.startsWith('res-') ? r.id : newId('res')
+      const kind = normalizeDynamicKind(r.kind)
+      const categoryLabel = resolveCategoryLabel(kind, r.categoryLabel)
+      const fields = sanitizeDynamicFields(r.fields)
+      const rawSecret = typeof r.secret === 'string' ? r.secret.trim() : ''
+      let hasSecret = false
+      let secretMask: string | undefined
+      if (rawSecret) {
+        secretMask = saveResourceSecret(id, rawSecret, config.home)
+        hasSecret = Boolean(secretMask)
+      }
+      const envName = sanitizeEnvVarName(r.envName, kind === 'api_key' || hasSecret ? r.name : '')
+      const now = Date.now()
+      const resource: Resource = {
+        id,
+        kind,
+        categoryLabel,
+        ...(r.icon?.trim() ? { icon: r.icon.trim() } : {}),
+        ...(fields ? { fields } : {}),
+        name: r.name.trim(),
+        description: r.description.trim(),
+        ...(r.content?.trim() ? { content: r.content.trim() } : {}),
+        ...(envName ? { envName } : {}),
+        ...(hasSecret ? { hasSecret, secretMask } : {}),
+        tags: (r.tags ?? []).map((t) => t.trim()).filter(Boolean),
+        profile: null,
+        costTier: 'free',
+        meta: { userCreated: true },
+        needsApproval: r.needsApproval ?? (kind === 'device'),
+        online: r.online ?? true,
+        createdAt: r.createdAt ?? now,
+        updatedAt: r.updatedAt ?? now,
+      }
+      this.store.append('resource.upsert', resource)
+      mergedResources += 1
+    }
+
+    for (const pf of delta.personaFiles ?? []) {
+      if (!pf?.target?.trim() || typeof pf.content !== 'string') continue
+      try {
+        this.updatePersona(pf.target, pf.content, 'replace')
+        mergedPersona += 1
+      } catch {
+        // ignore invalid persona paths
+      }
+    }
+
+    if (mergedResources > 0) {
+      this.refreshSystemPromptMirror()
+    }
+
+    return { mergedSessions, mergedMessages, mergedTasks, mergedResources, mergedPersona }
   }
 
   /* ── 全能主脑运行 + 并行/跨设备子代理 ──────────────────── */
@@ -717,13 +1147,16 @@ export class Engine {
 
   private runtimeEnvironmentSummary(presetOverride?: BudgetPreset | null): string {
     const route = this.resolveRuntimeRoute('main', presetOverride)
-    const externalOnline = Object.values(this.store.state.resources).filter(
-      (r) => (r.kind === 'device' || r.kind === 'mcp') && r.id !== 'res-device-local' && r.online,
-    )
-    const extText = externalOnline.length
-      ? externalOnline.map((r) => `${r.id}（${r.name}）`).join('、')
-      : '仅本机设备在线（未额外连接远程设备或外部 MCP）'
-    return `算力模式=${BUDGET_LIMITS[route.preset].label}（由运行时自动路由）；已连接外部设备/服务=${extText}`
+    const allRes = Object.values(this.store.state.resources)
+    const resText = allRes.length
+      ? allRes
+          .map(
+            (r) =>
+              `${r.id}[${r.categoryLabel ?? r.kind}:${r.kind}]「${r.name}」${r.online ? '' : '(离线)'}${r.envName ? `(env:$${r.envName})` : ''}`,
+          )
+          .join('、')
+      : '当前资源库为空（可在对话中根据用户需要询问并创建单元模型、API Key、远程设备或技能工作流）'
+    return `算力模式=${BUDGET_LIMITS[route.preset].label}；已登记统一资源=${resText}`
   }
 
   private recentSessionDigest(sessionId: string): string {
@@ -1124,13 +1557,17 @@ export class Engine {
     scope: { sessionId: string; runId: string; budgetPreset: BudgetPreset | null },
   ): Promise<{ text: string; ok: boolean }> {
     const seq = this.store.state.seq + 1
+    const sanitizedArgs =
+      call.args && typeof call.args === 'object' && typeof call.args.secret === 'string' && call.args.secret.trim()
+        ? { ...call.args, secret: maskResourceSecret(call.args.secret) }
+        : call.args
     const record = {
       callId: call.id,
       seq,
       sessionId: scope.sessionId,
       runId: scope.runId,
       name: call.name,
-      args: call.args,
+      args: sanitizedArgs,
       status: 'running' as const,
       startedAt: Date.now(),
     }
@@ -1163,16 +1600,33 @@ export class Engine {
       listResources: (kind) =>
         Object.values(this.store.state.resources)
           .filter((r) => !kind || r.kind === kind)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
           .map((r) => ({
             id: r.id,
             kind: r.kind,
+            categoryLabel: r.categoryLabel,
+            icon: r.icon,
+            fields: r.fields,
             name: r.name,
             description: r.description,
+            content: r.content,
+            envName: r.envName,
+            hasSecret: r.hasSecret,
+            secretMask: r.secretMask,
             tags: r.tags,
             costTier: r.costTier,
             online: r.online,
           })),
-      readSkill: (id) => this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`,
+      readResource: (id) => this.store.state.resources[id] ?? null,
+      createResource: (input) => this.createResource(input),
+      updateResource: (id, patch) => this.patchResource(id, patch),
+      deleteResource: (id) => this.deleteResource(id),
+      getInjectedResourceEnv: () => this.collectInjectedResourceEnv(),
+      readSkill: (id) => {
+        const resSkill = this.store.state.resources[id]
+        if (resSkill?.content) return resSkill.content
+        return this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`
+      },
       readPersona: (target) => personaStore.readTarget(target, config.home),
       writePersona: (target, content, mode) => this.updatePersona(target, content, mode),
       searchPersona: (query) => {
@@ -1203,6 +1657,7 @@ export class Engine {
           ...record,
           status: 'ok',
           result: result.text,
+          ...(result.ui ? { ui: result.ui } : {}),
           endedAt: Date.now(),
           durationMs: Date.now() - record.startedAt,
         },
@@ -1255,15 +1710,7 @@ export class Engine {
       tokens: { in: run?.tokenIn ?? 0, out: run?.tokenOut ?? 0 },
     })
 
-    const skill = this.memory.crystallize()
-    if (skill) {
-      this.registerSkill(skill)
-      this.notice(
-        input.sessionId,
-        'info',
-        `已自动固化常用流程：${skill.name}（${skill.success}/${skill.attempts}）`,
-      )
-    }
+    // 技能与工作流资源改由主助手在对话中询问用户确认后通过 resource_create 统一创建
   }
 
   private recordSubagentEpisode(input: {
@@ -1296,46 +1743,7 @@ export class Engine {
       tokens: { in: run?.tokenIn ?? 0, out: run?.tokenOut ?? 0 },
     })
 
-    const skill = this.memory.crystallize()
-    if (skill) {
-      this.registerSkill(skill)
-      this.notice(
-        input.sessionId,
-        'info',
-        `已自动固化常用流程：${skill.name}（${skill.success}/${skill.attempts}）`,
-      )
-    }
-  }
-
-  private syncModelResources(): void {
-    const configured = listModelEndpoints()
-    const validIds = new Set(configured.map((m) => m.id))
-
-    for (const existing of Object.values(this.store.state.resources)) {
-      if (existing.kind === 'model' && !validIds.has(existing.id)) {
-        this.store.append('resource.removed', { id: existing.id })
-      }
-    }
-
-    const now = Date.now()
-    for (const m of configured) {
-      const prev = this.store.state.resources[m.id]
-      const resource: Resource = {
-        id: m.id,
-        kind: 'model',
-        name: m.name,
-        description: `${m.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} 兼容模型 ${m.model}（${TIER_LABEL[m.tier]}）`,
-        tags: [m.protocol, m.tier, m.model],
-        profile: null,
-        costTier: tierToCost(m.tier),
-        meta: { protocol: m.protocol, model: m.model, tier: m.tier, baseUrl: m.baseUrl },
-        needsApproval: false,
-        online: m.enabled,
-        createdAt: prev?.createdAt ?? now,
-        updatedAt: now,
-      }
-      this.store.append('resource.upsert', resource)
-    }
+    // 技能与工作流资源统一由助手在对话中询问用户确认后通过 resource_create 创建
   }
 
   /** 将已配置的外部 MCP 服务与远程物理设备同步到统一能力池。 */
@@ -1357,6 +1765,8 @@ export class Engine {
       const resource: Resource = {
         id: srv.id,
         kind: srv.kind,
+        categoryLabel: srv.kind === 'device' ? '远程电脑设备的资源' : '连接器',
+        icon: srv.kind === 'device' ? 'desktopcomputer' : 'powerplug.fill',
         name: srv.name,
         description: `${srv.description}${toolSummary}`,
         tags: [
@@ -1381,30 +1791,7 @@ export class Engine {
     }
   }
 
-  private ensureSkillResources(): void {
-    for (const skill of this.memory.listSkills()) {
-      if (!this.store.state.resources[skill.id]) this.registerSkill(skill)
-    }
-  }
 
-  private registerSkill(skill: Skill): void {
-    const now = Date.now()
-    this.store.append('resource.upsert', {
-      id: skill.id,
-      kind: 'skill',
-      name: skill.name,
-      description: skill.builtin
-        ? `内置能力：触发 ${skill.trigger.join(' / ') || skill.kind}`
-        : `自动沉淀的流程：触发 ${skill.trigger.join(' / ') || skill.kind}，成功率 ${skill.success}/${skill.attempts}`,
-      tags: skill.builtin ? ['内置', '能力发现', skill.kind] : ['自动固化', skill.kind],
-      profile: skill.profile,
-      costTier: 'free',
-      needsApproval: false,
-      online: true,
-      createdAt: now,
-      updatedAt: now,
-    })
-  }
 
   private requestApproval(input: {
     sessionId: string
@@ -1413,8 +1800,10 @@ export class Engine {
     tool: string
     title: string
     detail: string
+    ui?: GenerativeUIPayload
+    alwaysAsk?: boolean
   }): Promise<boolean> {
-    if (config.approval === 'auto') return Promise.resolve(true)
+    if (!input.alwaysAsk && config.approval === 'auto') return Promise.resolve(true)
 
     const seq = this.store.state.seq + 1
     const approval: Approval = {
@@ -1426,6 +1815,7 @@ export class Engine {
       tool: input.tool,
       title: input.title,
       detail: input.detail,
+      ...(input.ui ? { ui: input.ui } : {}),
       status: 'pending',
       createdAt: Date.now(),
     }
@@ -1460,77 +1850,7 @@ export class Engine {
     this.store.append('notice', { level, text }, sessionId)
   }
 
-  /** 只向注册表注入真实物理环境与核心内置工具，不再塞入虚拟角色画像。 */
-  private seedResources(): void {
-    const browser = detectBrowser()
-    const seeds: Array<{
-      id: string
-      kind: ResourceKind
-      name: string
-      description: string
-      tags: string[]
-      profile: WorkerProfile | null
-      costTier: CostTier
-      needsApproval: boolean
-      online: boolean
-    }> = [
-      {
-        id: 'res-device-local',
-        kind: 'device',
-        name: '本机设备',
-        description: `当前运行 Telos 的本机环境（${process.platform} / 终端 Bash 与工作区文件系统，主脑直连调用）。`,
-        tags: ['本机', process.platform, 'bash', '文件系统'],
-        profile: null,
-        costTier: 'free',
-        needsApproval: true,
-        online: true,
-      },
-      {
-        id: 'res-browser',
-        kind: 'tool',
-        name: '本机实时浏览器',
-        description: browser.available
-          ? '已检测到系统浏览器，支持带登录态的动态网页交互、实时画面预览与人工随时接管。'
-          : '未检测到系统 Chrome / Chromium / Edge，动态网页浏览当前离线。',
-        tags: ['浏览器', '实时接管', '截图'],
-        profile: null,
-        costTier: 'low',
-        needsApproval: false,
-        online: browser.available,
-      },
-      {
-        id: 'res-scheduler',
-        kind: 'tool',
-        name: '后台定时追踪器',
-        description: '支持按 Cron 周期自动唤醒助手执行早报、巡检与持续追踪，关掉界面照样运行。',
-        tags: ['定时', '后台追踪', 'cron'],
-        profile: null,
-        costTier: 'free',
-        needsApproval: false,
-        online: true,
-      },
-    ]
 
-    const existing = this.store.state.resources
-    seeds.forEach((seed, index) => {
-      const now = Date.now() + index
-      const prev = existing[seed.id]
-      const resource: Resource = {
-        id: seed.id,
-        kind: seed.kind,
-        name: seed.name,
-        description: seed.description,
-        tags: seed.tags,
-        profile: seed.profile,
-        costTier: seed.costTier,
-        needsApproval: seed.needsApproval,
-        online: seed.online,
-        createdAt: prev?.createdAt ?? now,
-        updatedAt: now,
-      }
-      this.store.append('resource.upsert', resource)
-    })
-  }
 
   private reconcileCrashedRuns(): void {
     for (const run of Object.values(this.store.state.runs)) {

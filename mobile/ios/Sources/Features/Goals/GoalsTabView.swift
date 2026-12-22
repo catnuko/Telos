@@ -2,214 +2,334 @@ import SwiftUI
 
 struct GoalsTabView: View {
     @Bindable var store: TelosStore
-    @State private var mode: Mode = .tasks
-    @State private var showCreateTask: Bool = false
-    @State private var showCreateSchedule: Bool = false
+    @State private var renamingTask: TelosTask?
     @State private var selectedTask: TelosTask?
+    @State private var showCompleted: Bool = false
 
-    enum Mode: String, CaseIterable, Identifiable {
-        case tasks = "目标任务"
-        case schedules = "定时自动化"
-        var id: String { rawValue }
+    private var rootActiveTasks: [TelosTask] {
+        store.orderedTasks.filter { task in
+            let isRoot = task.parentId == nil || store.tasksById[task.parentId ?? ""] == nil
+            let isActive = task.phase != "completed" && task.phase != "cancelled"
+            return isRoot && isActive
+        }
+    }
+
+    private var completedOrArchivedTasks: [TelosTask] {
+        store.orderedTasks.filter { task in
+            let isRoot = task.parentId == nil || store.tasksById[task.parentId ?? ""] == nil
+            return isRoot && (task.phase == "completed" || task.phase == "cancelled")
+        }
+    }
+
+    private func childTasks(of parentId: String) -> [TelosTask] {
+        store.orderedTasks.filter { $0.parentId == parentId }
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("视图", selection: $mode) {
-                    ForEach(Mode.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-
-                List {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if !store.pendingApprovals.isEmpty {
-                        Section("待你审批 (\(store.pendingApprovals.count))") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 8, height: 8)
+                                Text("待你审批 (\(store.pendingApprovals.count))")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                            }
+                            .padding(.horizontal, 4)
+
                             ForEach(store.pendingApprovals) { approval in
                                 InlineApprovalCard(approval: approval, store: store)
-                                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                                    .listRowBackground(Color.clear)
                             }
                         }
                     }
 
-                    if mode == .tasks {
-                        tasksSection
-                    } else {
-                        schedulesSection
-                    }
-                }
-                .listStyle(.insetGrouped)
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("目标与调度")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        if mode == .tasks {
-                            showCreateTask = true
-                        } else {
-                            showCreateSchedule = true
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                }
-            }
-            .sheet(isPresented: $showCreateTask) {
-                CreateTaskSheet(store: store)
-            }
-            .sheet(isPresented: $showCreateSchedule) {
-                CreateScheduleSheet(store: store)
-            }
-            .sheet(item: $selectedTask) { task in
-                TaskDetailSheet(task: task, store: store)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var tasksSection: some View {
-        if store.orderedTasks.isEmpty {
-            Section {
-                ContentUnavailableView(
-                    "暂无执行中的目标",
-                    systemImage: "checklist",
-                    description: Text("在对话里直接吩咐复杂工作，或点击右上角 + 手动立项跟踪")
-                )
-                .padding(.vertical, 24)
-            }
-        } else {
-            Section("全部任务 (\(store.orderedTasks.count))") {
-                ForEach(store.orderedTasks) { task in
-                    Button {
-                        selectedTask = task
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                PhaseBadge(phase: task.phase, label: task.phaseLabel)
-                                Text(task.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
+                    // Active Tracked Affairs Section (Auto-generated by Assistant)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.green.opacity(0.24))
+                                    .frame(width: 18, height: 18)
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 7, height: 7)
                             }
+                            Text("追踪")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.green)
 
-                            Text(task.objective)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-
-                            if let note = task.blockerNote, !note.isEmpty {
-                                Label(note, systemImage: "exclamationmark.bubble.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                                    .lineLimit(2)
-                            }
-
-                            if let usage = task.usage {
-                                HStack(spacing: 12) {
-                                    Label("\(usage.steps) 步", systemImage: "shoeprints.fill")
-                                    Label("\((usage.tokenIn + usage.tokenOut) / 1000)k tokens", systemImage: "bolt.horizontal.fill")
-                                    Spacer()
-                                    Text(Date(timeIntervalSince1970: task.updatedAt / 1000).formatted(date: .omitted, time: .shortened))
-                                }
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .padding(.vertical, 3)
-                    }
-                    .swipeActions(edge: .trailing) {
-                        if task.phase != "completed" && task.phase != "cancelled" {
-                            Button {
-                                Task { await store.updateTaskPhase(task, phase: "completed") }
-                            } label: {
-                                Label("标记完成", systemImage: "checkmark.circle")
-                            }
-                            .tint(.green)
-
-                            Button(role: .destructive) {
-                                Task { await store.updateTaskPhase(task, phase: "cancelled") }
-                            } label: {
-                                Label("取消", systemImage: "xmark.circle")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var schedulesSection: some View {
-        if store.orderedSchedules.isEmpty {
-            Section {
-                ContentUnavailableView(
-                    "暂无定时追踪任务",
-                    systemImage: "clock.badge.checkmark",
-                    description: Text("即使锁屏离开，家里电脑也会按 Cron 定时唤醒助手巡检并汇报")
-                )
-                .padding(.vertical, 24)
-            }
-        } else {
-            Section("后台定时计划 (\(store.orderedSchedules.count))") {
-                ForEach(store.orderedSchedules) { item in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.name)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(item.cron)
-                                    .font(.caption.monospaced())
+                            if !rootActiveTasks.isEmpty {
+                                Text("\(rootActiveTasks.count)")
+                                    .font(.caption.monospaced().weight(.semibold))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Toggle(
-                                "",
-                                isOn: Binding(
-                                    get: { item.enabled },
-                                    set: { val in Task { await store.toggleSchedule(item, enabled: val) } }
-                                )
-                            )
-                            .labelsHidden()
                         }
+                        .padding(.horizontal, 4)
 
-                        Text(item.prompt)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-
-                        HStack {
-                            Text("已执行 \(item.runCount) 次 · 状态：\(item.lastStatus)")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                            Spacer()
-                            Button {
-                                Task { await store.runScheduleNow(item) }
-                            } label: {
-                                Label("立即运行", systemImage: "play.fill")
-                                    .font(.caption.weight(.medium))
+                        if rootActiveTasks.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: "checkmark.square")
+                                    .font(.system(size: 32, weight: .light))
+                                    .foregroundStyle(.secondary)
+                                Text("暂无追踪中的事务")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("在对话里直接交办需要持续推进的事项，助手会自动提炼并生成事务")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 24)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 34)
+                            .telosGlassCard(cornerRadius: 20)
+                        } else {
+                            VStack(spacing: 10) {
+                                ForEach(rootActiveTasks) { task in
+                                    AffairCardView(
+                                        task: task,
+                                        children: childTasks(of: task.id),
+                                        store: store,
+                                        onOpenDetail: { selectedTask = $0 },
+                                        onRename: { renamingTask = $0 }
+                                    )
+                                }
+                            }
                         }
                     }
-                    .padding(.vertical, 4)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            Task { await store.deleteSchedule(item) }
-                        } label: {
-                            Label("删除", systemImage: "trash")
+
+                    // Completed / Archived Affairs Section
+                    if !completedOrArchivedTasks.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                    showCompleted.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "circle.grid.3x2.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(showCompleted ? "收起已完成事务 (\(completedOrArchivedTasks.count))" : "显示已完成事务 (\(completedOrArchivedTasks.count))")
+                                        .font(.footnote.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Image(systemName: showCompleted ? "chevron.up" : "chevron.down")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showCompleted {
+                                VStack(spacing: 10) {
+                                    ForEach(completedOrArchivedTasks) { task in
+                                        AffairCardView(
+                                            task: task,
+                                            children: childTasks(of: task.id),
+                                            store: store,
+                                            onOpenDetail: { selectedTask = $0 },
+                                            onRename: { renamingTask = $0 }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .background { LiquidAmbientBackdrop() }
+            .navigationTitle("事务")
+            .navigationBarTitleDisplayMode(.large)
+            .sheet(item: $renamingTask) { target in
+                RenameAffairSheet(store: store, task: target)
+            }
+            .sheet(item: $selectedTask) { task in
+                AffairDetailSheet(task: task, store: store)
             }
         }
+    }
+}
+
+// MARK: - Single Affair Card + Sub-Affairs + Action Menu
+
+private struct AffairCardView: View {
+    let task: TelosTask
+    let children: [TelosTask]
+    let store: TelosStore
+    let onOpenDetail: (TelosTask) -> Void
+    let onRename: (TelosTask) -> Void
+
+    private var isDone: Bool {
+        task.phase == "completed" || task.phase == "cancelled"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    let nextPhase = isDone ? "pending" : "completed"
+                    Task { _ = await store.patchTask(task, phase: nextPhase) }
+                } label: {
+                    Image(systemName: isDone ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 21, weight: .regular))
+                        .foregroundStyle(isDone ? Color.green : Color.secondary)
+                        .padding(.top, 1)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onOpenDetail(task)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Text(task.title)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(isDone ? .secondary : .primary)
+                                .strikethrough(isDone, color: .secondary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2)
+
+                            if task.phase == "running" || task.phase == "blocked" {
+                                let badgeLabel = (!store.isPaired && task.phase == "running" && store.activeRunningRun == nil) ? "待连电脑继续" : task.phaseLabel
+                                PhaseBadge(phase: (!store.isPaired && task.phase == "running" && store.activeRunningRun == nil) ? "blocked" : task.phase, label: badgeLabel)
+                            }
+                        }
+
+                        if !task.objective.isEmpty {
+                            Text(task.objective)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(4)
+                        }
+
+                        if let note = task.blockerNote, !note.isEmpty {
+                            Label(note, systemImage: "exclamationmark.bubble.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                AffairEllipsisMenu(
+                    task: task,
+                    isDone: isDone,
+                    store: store,
+                    onRename: { onRename(task) }
+                )
+            }
+
+            if !children.isEmpty {
+                Divider()
+                    .padding(.leading, 33)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(children) { sub in
+                        let subDone = sub.phase == "completed" || sub.phase == "cancelled"
+                        HStack(alignment: .top, spacing: 10) {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                Task { _ = await store.patchTask(sub, phase: subDone ? "pending" : "completed") }
+                            } label: {
+                                Image(systemName: subDone ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(subDone ? Color.green : Color.secondary)
+                                    .padding(.top, 1)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                onOpenDetail(sub)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(sub.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(subDone ? .secondary : .primary)
+                                        .strikethrough(subDone, color: .secondary)
+                                        .lineLimit(1)
+                                    if !sub.objective.isEmpty {
+                                        Text(sub.objective)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+
+                            AffairEllipsisMenu(
+                                task: sub,
+                                isDone: subDone,
+                                store: store,
+                                onRename: { onRename(sub) }
+                            )
+                        }
+                    }
+                }
+                .padding(.leading, 33)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .telosGlassCard(cornerRadius: 18)
+    }
+}
+
+private struct AffairEllipsisMenu: View {
+    let task: TelosTask
+    let isDone: Bool
+    let store: TelosStore
+    let onRename: () -> Void
+
+    var body: some View {
+        Menu {
+            Button {
+                store.discussTask(task)
+            } label: {
+                Label("讨论", systemImage: "bubble.left")
+            }
+
+            Button {
+                Task { _ = await store.patchTask(task, phase: isDone ? "pending" : "completed") }
+            } label: {
+                Label(isDone ? "重新跟进" : "已完成", systemImage: "checkmark.square")
+            }
+
+            Button(action: onRename) {
+                Label("重命名", systemImage: "pencil")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                Task { await store.deleteTask(task) }
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .rotationEffect(.degrees(90))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("事务操作菜单")
     }
 }
 
@@ -232,42 +352,51 @@ private struct PhaseBadge: View {
             .font(.caption2.weight(.semibold))
             .foregroundStyle(tintColor)
             .padding(.horizontal, 7)
-            .padding(.vertical, 3)
+            .padding(.vertical, 2.5)
             .background(tintColor.opacity(0.14), in: Capsule())
     }
 }
 
-private struct TaskDetailSheet: View {
+// MARK: - Detail & Rename Sheets
+
+private struct AffairDetailSheet: View {
     let task: TelosTask
     @Bindable var store: TelosStore
     @Environment(\.dismiss) private var dismiss
 
+    private var latestTask: TelosTask {
+        store.tasksById[task.id] ?? task
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section("目标概览") {
-                    LabeledContent("状态", value: task.phaseLabel)
+                Section("事务概览") {
+                    LabeledContent("当前状态", value: latestTask.phaseLabel)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("标题")
+                        Text("事务名称")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(task.title)
+                        Text(latestTask.title)
                             .font(.body.weight(.semibold))
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("详细目标")
+                        Text("进展与说明")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(task.objective)
+                        Text(latestTask.objective)
                             .font(.subheadline)
                             .textSelection(.enabled)
                     }
                 }
 
-                if let alloc = task.allocation {
-                    Section("资源与预算分配") {
+                if let alloc = latestTask.allocation {
+                    Section("资源与算力消耗") {
                         LabeledContent("模型档位", value: alloc.modelTier)
-                        LabeledContent("最大步数", value: "\(alloc.maxSteps)")
+                        LabeledContent("步数上限", value: "\(alloc.maxSteps)")
+                        if let usage = latestTask.usage {
+                            LabeledContent("累计执行", value: "\(usage.steps) 步 · \((usage.tokenIn + usage.tokenOut) / 1000)k tokens")
+                        }
                         if let rationale = alloc.rationale, !rationale.isEmpty {
                             Text(rationale)
                                 .font(.caption)
@@ -278,26 +407,43 @@ private struct TaskDetailSheet: View {
 
                 Section {
                     Button {
-                        store.selectSession(task.sessionId)
-                        store.selectedTab = .chat
                         dismiss()
+                        store.discussTask(latestTask)
                     } label: {
-                        Label("跳转到所属对话查看详情", systemImage: "bubble.left.and.bubble.right.fill")
+                        Label("进入对话继续讨论", systemImage: "bubble.left.fill")
                     }
 
-                    if task.phase != "completed" {
+                    if latestTask.phase != "completed" {
                         Button {
                             Task {
-                                await store.updateTaskPhase(task, phase: "completed")
+                                _ = await store.patchTask(latestTask, phase: "completed")
                                 dismiss()
                             }
                         } label: {
-                            Label("标记为已完成", systemImage: "checkmark.circle")
+                            Label("标记为已完成", systemImage: "checkmark.square")
                         }
+                    } else {
+                        Button {
+                            Task {
+                                _ = await store.patchTask(latestTask, phase: "pending")
+                                dismiss()
+                            }
+                        } label: {
+                            Label("重新开启跟进", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+
+                    Button(role: .destructive) {
+                        Task {
+                            await store.deleteTask(latestTask)
+                            dismiss()
+                        }
+                    } label: {
+                        Label("删除该事务", systemImage: "trash")
                     }
                 }
             }
-            .navigationTitle("任务详情")
+            .navigationTitle("事务详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -308,8 +454,9 @@ private struct TaskDetailSheet: View {
     }
 }
 
-private struct CreateTaskSheet: View {
+private struct RenameAffairSheet: View {
     let store: TelosStore
+    let task: TelosTask
     @Environment(\.dismiss) private var dismiss
     @State private var title: String = ""
     @State private var objective: String = ""
@@ -318,82 +465,13 @@ private struct CreateTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("新建目标") {
-                    TextField("任务标题（如：整理本周代码提交周报）", text: $title)
-                    TextField("具体目标与验收标准…", text: $objective, axis: .vertical)
+                Section("编辑事务") {
+                    TextField("事务名称", text: $title)
+                    TextField("进展与说明", text: $objective, axis: .vertical)
                         .lineLimit(3...8)
                 }
             }
-            .navigationTitle("新建目标")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("创建") {
-                        Task {
-                            saving = true
-                            let ok = await store.createTask(title: title, objective: objective)
-                            saving = false
-                            if ok { dismiss() }
-                        }
-                    }
-                    .disabled(saving || title.trimmingCharacters(in: .whitespaces).isEmpty || objective.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-        }
-    }
-}
-
-private struct CreateScheduleSheet: View {
-    let store: TelosStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var name: String = ""
-    @State private var cron: String = "0 9 * * *"
-    @State private var prompt: String = ""
-    @State private var preset: BudgetPreset = .saver
-    @State private var saving: Bool = false
-
-    private let cronPresets: [(label: String, value: String)] = [
-        ("每 30 分钟", "*/30 * * * *"),
-        ("每小时整点", "0 * * * *"),
-        ("每天早上 9:00", "0 9 * * *"),
-        ("工作日早上 9:00", "0 9 * * 1-5"),
-    ]
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("计划信息") {
-                    TextField("名称（如：每日早报巡检）", text: $name)
-                    TextField("Cron 表达式（如 0 9 * * *）", text: $cron)
-                        .font(.subheadline.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(cronPresets, id: \.value) { item in
-                                Button(item.label) { cron = item.value }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                            }
-                        }
-                    }
-                }
-
-                Section("执行指令与预算") {
-                    TextField("到点后让助手执行的指令…", text: $prompt, axis: .vertical)
-                        .lineLimit(3...7)
-                    Picker("算力预算档位", selection: $preset) {
-                        ForEach(BudgetPreset.allCases) { p in
-                            Text(p.label).tag(p)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("新建定时任务")
+            .navigationTitle("重命名事务")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -403,13 +481,21 @@ private struct CreateScheduleSheet: View {
                     Button("保存") {
                         Task {
                             saving = true
-                            let ok = await store.createSchedule(name: name, prompt: prompt, cron: cron, budgetPreset: preset)
+                            let ok = await store.patchTask(
+                                task,
+                                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                                objective: objective.trimmingCharacters(in: .whitespacesAndNewlines)
+                            )
                             saving = false
                             if ok { dismiss() }
                         }
                     }
-                    .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty || prompt.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+            .onAppear {
+                title = task.title
+                objective = task.objective
             }
         }
     }

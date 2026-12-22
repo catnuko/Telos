@@ -10,10 +10,17 @@ struct ChatTabView: View {
     @State private var showPhotoPicker: Bool = false
     @State private var showCameraPicker: Bool = false
     @State private var showFileImporter: Bool = false
+    @State private var showRenameAlert: Bool = false
+    @State private var nicknameDraft: String = ""
     @State private var isSending: Bool = false
     @FocusState private var composerFocused: Bool
 
     private static let bottomAnchorID = "chat-bottom-anchor"
+
+    private var isSideSession: Bool {
+        guard let cur = store.activeSession, let main = store.mainSession else { return false }
+        return cur.id != main.id
+    }
 
     var body: some View {
         NavigationStack {
@@ -41,7 +48,7 @@ struct ChatTabView: View {
                         .padding(.vertical, 10)
                         .telosGlassCard(cornerRadius: 16, tint: .orange.opacity(0.22), interactive: true)
                         .padding(.horizontal, 12)
-                        .padding(.top, 6)
+                        .padding(.top, 4)
                     }
                     .buttonStyle(.plain)
                 }
@@ -50,21 +57,39 @@ struct ChatTabView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 14) {
-                            if store.activeMessages.isEmpty {
-                                EmptyChatHeroView(store: store) { quickPrompt in
+                            if isSideSession, let cur = store.activeSession {
+                                Text("旁聊 · \(cur.title)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .telosGlassCapsule()
+                                    .padding(.top, 2)
+                            }
+
+                            let currentMessages = store.activeMessages
+                            if currentMessages.isEmpty {
+                                EmptyChatHeroView { quickPrompt in
                                     draftText = quickPrompt
                                     composerFocused = true
                                 }
-                                .padding(.top, 44)
+                                .padding(.top, 28)
                             } else {
-                                ForEach(store.activeMessages) { msg in
+                                ForEach(currentMessages) { msg in
                                     MessageRowView(
                                         message: msg,
-                                        tools: msg.role == "assistant" ? store.tools(forRunId: msg.runId) : [],
+                                        tools: store.toolsForAssistantMessage(msg, in: currentMessages),
                                         store: store
                                     )
                                     .id(msg.id)
                                 }
+                            }
+
+                            // Generative UI cards from runs that haven't emitted text yet
+                            let pendingRunTools = store.activeSessionUnattachedTools
+                            if !pendingRunTools.isEmpty {
+                                GenerativeUICardsStackView(tools: pendingRunTools, store: store)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
 
                             // Active inline pending approvals for current session
@@ -83,7 +108,7 @@ struct ChatTabView: View {
                                 .id(Self.bottomAnchorID)
                         }
                         .padding(.horizontal, 14)
-                        .padding(.top, 12)
+                        .padding(.top, 8)
                         .padding(.bottom, 8)
                     }
                     .scrollDismissesKeyboard(.interactively)
@@ -104,6 +129,16 @@ struct ChatTabView: View {
                 }
             }
             .background { LiquidAmbientBackdrop() }
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                ChatFloatingTopBar(
+                    store: store,
+                    hasOtherActivity: store.pendingApprovals.contains { $0.sessionId != store.activeSession?.id }
+                        || store.runsById.values.contains {
+                            $0.sessionId != store.activeSession?.id && $0.agent == "dispatcher" && $0.status == "running"
+                        }
+                )
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 NativeComposerBar(
                     store: store,
@@ -117,55 +152,36 @@ struct ChatTabView: View {
                     onSend: { await handleSend() }
                 )
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        store.showSessionDrawer = true
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .font(.body.weight(.medium))
-                    }
-                    .accessibilityLabel("会话列表")
-                }
-
-                ToolbarItem(placement: .principal) {
-                    ChatPrincipalHeader(store: store)
-                }
-
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        store.showLiveBrowserSheet = true
-                    } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "safari")
-                                .font(.body.weight(.medium))
-                            if store.liveBrowser?.active == true {
-                                Circle()
-                                    .fill(store.liveBrowser?.controlMode == "user" ? Color.orange : Color.green)
-                                    .frame(width: 8, height: 8)
-                                    .offset(x: 3, y: -2)
-                            }
-                        }
-                    }
-                    .accessibilityLabel("实时浏览器")
-
-                    Button {
-                        Task { await store.createNewSession() }
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.body.weight(.medium))
-                    }
-                    .accessibilityLabel("新建对话")
+            .onChange(of: store.draftInjectionText) { _, injected in
+                guard let injected, !injected.isEmpty else { return }
+                draftText = injected
+                store.draftInjectionText = nil
+                composerFocused = true
+            }
+            .onAppear {
+                if let injected = store.draftInjectionText, !injected.isEmpty {
+                    draftText = injected
+                    store.draftInjectionText = nil
+                    composerFocused = true
                 }
             }
-            .sheet(isPresented: $store.showSessionDrawer) {
-                SessionDrawerSheet(store: store)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-            }
+
             .sheet(isPresented: $store.showLiveBrowserSheet) {
                 LiveBrowserSheet(store: store)
+            }
+            .sheet(item: $store.inspectingResourceFromChat) { res in
+                ResourceEditorSheet(store: store, resource: res)
+            }
+            .fullScreenCover(isPresented: $store.showAssistantProfileSheet) {
+                AssistantProfileSheet(store: store)
+            }
+            .alert("修改助手称呼", isPresented: $showRenameAlert) {
+                TextField("输入助手名字", text: $nicknameDraft)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let clean = nicknameDraft
+                    Task { _ = await store.updateAssistantName(clean) }
+                }
             }
             .photosPicker(
                 isPresented: $showPhotoPicker,
@@ -263,75 +279,77 @@ struct ChatTabView: View {
     }
 }
 
-// MARK: - Top Principal Header
+// MARK: - Muse-Style Floating Top Header (Left Side-Chat Drawer = | Center Avatar + Name Pill | Symmetric Right Spacer)
 
-private struct ChatPrincipalHeader: View {
+private struct ChatFloatingTopBar: View {
     @Bindable var store: TelosStore
+    let hasOtherActivity: Bool
 
     var body: some View {
-        Button {
-            Task { await store.reprobeAndSwitchIfBetter(forceReconnect: !store.wsConnected) }
-        } label: {
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    Image("MascotAvatar")
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 22, height: 22)
-                        .clipShape(Circle())
+        TelosGlassCluster(spacing: 12) {
+            HStack(alignment: .top) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        store.showSessionDrawer = true
+                    }
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 42, height: 42)
+                            .telosGlassCapsule(interactive: true)
 
-                    Text(store.activeSession?.title ?? store.assistantName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        if hasOtherActivity {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 8, height: 8)
+                                .offset(x: -2, y: 2)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开旁聊列表")
+                .padding(.top, 6)
 
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(store.wsConnected ? Color.green : Color.orange)
-                        .frame(width: 5.5, height: 5.5)
-                    Text(store.wsConnected ? (store.activeRoute?.shortBadge ?? "已连接") : "重连中…")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                Spacer()
+
+                CompanionCenterHeaderBadge(store: store)
+
+                Spacer()
+
+                // Invisible symmetric layout spacer (no top-right button)
+                Color.clear
+                    .frame(width: 42, height: 42)
+                    .allowsHitTesting(false)
+                    .padding(.top, 6)
             }
-            .frame(maxWidth: 180)
+            .padding(.horizontal, 14)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
         }
-        .buttonStyle(.plain)
     }
 }
 
-// MARK: - Empty Conversation Hero
+// MARK: - Empty Conversation Starter Prompts (No Duplicate Header Title/Avatar)
 
 private struct EmptyChatHeroView: View {
-    let store: TelosStore
     let onSelectPrompt: (String) -> Void
 
     private let suggestions = [
         "帮我看看当前项目最近改了哪些文件",
-        "检查电脑目前的任务与定时计划运行情况",
+        "帮我梳理接下来要推进的事项并持续跟进",
         "总结一下今天的工作进展并整理待办"
     ]
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image("MascotAvatar")
-                .resizable()
-                .scaledToFill()
-                .frame(width: 74, height: 74)
-                .clipShape(Circle())
-                .shadow(color: .blue.opacity(0.18), radius: 10, y: 4)
-
-            VStack(spacing: 6) {
-                Text(store.assistantName)
-                    .font(.title3.weight(.bold))
-                Text("直接发消息调度家里电脑的文件、终端、浏览器与模型资源")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-            }
+        VStack(spacing: 14) {
+            Text("直接发消息调度家里电脑的文件、终端、浏览器与模型资源")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
 
             VStack(spacing: 8) {
                 ForEach(suggestions, id: \.self) { item in
@@ -368,10 +386,14 @@ private struct MessageRowView: View {
 
     private var isUser: Bool { message.role == "user" }
 
+    private var nonPureUITools: [ToolCallRecord] {
+        tools.filter { $0.name != "render_ui_card" }
+    }
+
     var body: some View {
-        VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
-            if !isUser && !tools.isEmpty {
-                ToolCallsGroupView(tools: tools)
+        VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
+            if !isUser && !nonPureUITools.isEmpty {
+                ToolCallsGroupView(tools: nonPureUITools)
             }
 
             if let attachments = message.attachments, !attachments.isEmpty {
@@ -393,8 +415,12 @@ private struct MessageRowView: View {
                         .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .frame(maxWidth: 310, alignment: .trailing)
                 } else {
-                    RichAssistantBubble(text: message.text)
+                    RichAssistantBubble(text: message.text, store: store)
                 }
+            }
+
+            if !isUser && !tools.isEmpty {
+                GenerativeUICardsStackView(tools: tools, store: store)
             }
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
@@ -403,6 +429,7 @@ private struct MessageRowView: View {
 
 private struct RichAssistantBubble: View {
     let text: String
+    let store: TelosStore
 
     private struct Segment: Identifiable {
         let id = UUID()
@@ -446,7 +473,11 @@ private struct RichAssistantBubble: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(segments) { seg in
-                if seg.isCode {
+                if seg.isCode && seg.language.lowercased() == "telos-ui",
+                   let data = seg.content.data(using: .utf8),
+                   let spec = try? JSONDecoder().decode(GenerativeUIPayload.self, from: data) {
+                    InlineCustomGenUICard(payload: spec, store: store)
+                } else if seg.isCode {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
                             Text(seg.language.isEmpty ? "code" : seg.language)
@@ -720,7 +751,15 @@ private struct AuthenticatedAttachmentView: View {
                 }
                 .buttonStyle(.plain)
                 .task(id: attachment.id) {
-                    guard loadedImage == nil, let api = store.api else { return }
+                    guard loadedImage == nil else { return }
+                    if attachment.url.hasPrefix("file://"),
+                       let localURL = URL(string: attachment.url),
+                       let data = try? Data(contentsOf: localURL),
+                       let img = UIImage(data: data) {
+                        loadedImage = img
+                        return
+                    }
+                    guard let api = store.api else { return }
                     if let data = try? await api.fetchAuthorizedData(pathOrURL: attachment.url),
                        let img = UIImage(data: data) {
                         loadedImage = img
@@ -771,16 +810,32 @@ struct InlineApprovalCard: View {
     let store: TelosStore
     @State private var busy: Bool = false
 
+    private var isResourceProposal: Bool {
+        approval.tool == "resource_create" || approval.ui?.kind == "resource_card"
+    }
+
     var body: some View {
+        if isResourceProposal {
+            ResourceProposalApprovalCard(
+                approval: approval,
+                snapshot: approval.ui?.resource,
+                store: store
+            )
+        } else {
+            standardApprovalBody
+        }
+    }
+
+    private var standardApprovalBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "hand.raised.circle.fill")
+                Image(systemName: isResourceProposal ? "cube.box.fill" : "hand.raised.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(isResourceProposal ? .cyan : .orange)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(approval.title)
                         .font(.subheadline.weight(.semibold))
-                    Text("工具：\(approval.tool)")
+                    Text(isResourceProposal ? "统一资源沉淀确认" : "工具：\(approval.tool)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -791,7 +846,7 @@ struct InlineApprovalCard: View {
                 Text(approval.detail)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
-                    .lineLimit(6)
+                    .lineLimit(8)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -799,14 +854,14 @@ struct InlineApprovalCard: View {
 
             TelosGlassCluster(spacing: 10) {
                 HStack(spacing: 10) {
-                    Button(role: .destructive) {
+                    Button(role: isResourceProposal ? nil : .destructive) {
                         Task {
                             busy = true
                             await store.resolveApproval(approval, approved: false)
                             busy = false
                         }
                     } label: {
-                        Text("拒绝")
+                        Text(isResourceProposal ? "暂不创建" : "拒绝")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -820,7 +875,7 @@ struct InlineApprovalCard: View {
                             busy = false
                         }
                     } label: {
-                        Text("批准执行")
+                        Text(isResourceProposal ? "确认创建" : "批准执行")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -830,7 +885,7 @@ struct InlineApprovalCard: View {
             }
         }
         .padding(14)
-        .telosGlassCard(cornerRadius: 20, tint: .orange.opacity(0.14))
+        .telosGlassCard(cornerRadius: 20, tint: (isResourceProposal ? Color.cyan : Color.orange).opacity(0.14))
     }
 }
 
@@ -1002,7 +1057,7 @@ private struct SessionDrawerSheet: View {
         NavigationStack {
             List {
                 if let main = store.mainSession {
-                    Section("常驻主对话") {
+                    Section("主会话") {
                         sessionRow(main, isMain: true)
                     }
                 }
@@ -1053,7 +1108,7 @@ private struct SessionDrawerSheet: View {
                 Image(systemName: isMain ? "sparkles.rectangle.stack.fill" : "bubble.left.and.bubble.right")
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(session.title)
+                    Text(isMain ? store.assistantName : session.title)
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

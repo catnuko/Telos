@@ -1,4 +1,74 @@
 import Foundation
+import UIKit
+
+enum TelosIconResolver {
+    private static let semanticMap: [String: String] = [
+        "model": "cpu.fill",
+        "cpu": "cpu.fill",
+        "api_key": "key.fill",
+        "key": "key.fill",
+        "token": "key.fill",
+        "device": "desktopcomputer",
+        "desktop": "desktopcomputer",
+        "server": "server.rack",
+        "skill": "sparkles",
+        "sparkles": "sparkles",
+        "workflow": "point.3.connected.trianglepath.dotted",
+        "mcp": "powerplug.fill",
+        "plug": "powerplug.fill",
+        "database": "cylinder.split.1x2.fill",
+        "db": "cylinder.split.1x2.fill",
+        "webhook": "bell.badge.fill",
+        "bell": "bell.badge.fill",
+        "bookmark": "Safari" == "" ? "globe" : "globe",
+        "globe": "globe",
+        "web": "globe",
+        "link": "link",
+        "dataset": "tablecells.fill",
+        "chart": "chart.bar.xaxis",
+        "prompt_template": "doc.text.fill",
+        "doc": "doc.text.fill",
+        "folder": "folder.fill",
+        "cloud_storage": "icloud.fill",
+        "cloud": "icloud.fill",
+        "terminal": "terminal.fill",
+        "check": "checkmark.seal.fill",
+        "bolt": "bolt.fill",
+        "shield": "lock.shield.fill",
+        "tool": "wrench.and.screwdriver.fill",
+        "agent": "person.crop.rectangle.stack.fill",
+    ]
+
+    static func symbol(iconHint: String?, kind: String = "") -> String {
+        if let raw = iconHint?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let lower = raw.lowercased()
+            if let mapped = semanticMap[lower] { return mapped }
+            if UIImage(systemName: raw) != nil { return raw }
+            if UIImage(systemName: lower) != nil { return lower }
+        }
+        let k = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let mapped = semanticMap[k] { return mapped }
+        if k.contains("db") || k.contains("sql") || k.contains("mongo") || k.contains("redis") {
+            return "cylinder.split.1x2.fill"
+        }
+        if k.contains("key") || k.contains("token") || k.contains("secret") || k.contains("auth") {
+            return "key.fill"
+        }
+        if k.contains("hook") || k.contains("bot") || k.contains("notify") {
+            return "bell.badge.fill"
+        }
+        if k.contains("url") || k.contains("site") || k.contains("web") || k.contains("account") {
+            return "globe"
+        }
+        if k.contains("doc") || k.contains("prompt") || k.contains("template") {
+            return "doc.text.fill"
+        }
+        if k.contains("cloud") || k.contains("bucket") || k.contains("s3") {
+            return "icloud.fill"
+        }
+        return "cube.fill"
+    }
+}
 
 // MARK: - Generic JSON Value
 
@@ -150,6 +220,71 @@ struct TelosMessage: Codable, Equatable, Identifiable, Sendable {
     let createdAt: Double
 }
 
+struct GenerativeUIMetric: Codable, Equatable, Sendable {
+    var label: String
+    var value: String
+    var trend: String?
+}
+
+struct GenerativeUIItem: Codable, Equatable, Sendable {
+    var label: String
+    var value: String
+    var hint: String?
+}
+
+struct GenerativeUIAction: Codable, Equatable, Sendable {
+    var label: String
+    var prompt: String
+    var style: String? // "primary" | "secondary" | "destructive"
+}
+
+struct GenerativeUIResourceSnapshot: Codable, Equatable, Sendable {
+    var id: String?
+    var kind: String
+    var categoryLabel: String
+    var icon: String?
+    var name: String
+    var description: String
+    var fields: [String: String]?
+    var envName: String?
+    var hasSecret: Bool?
+    var secretMask: String?
+    var contentPreview: String?
+    var online: Bool?
+}
+
+struct GenerativeUITaskSnapshot: Codable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var objective: String
+    var phase: String
+}
+
+struct GenerativeUIScheduleSnapshot: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var cron: String
+    var enabled: Bool
+    var nextRunAt: Double?
+}
+
+struct GenerativeUIPayload: Codable, Equatable, Sendable {
+    var kind: String // "resource_card" | "task_card" | "schedule_card" | "custom_card"
+    var action: String?
+    var title: String?
+    var subtitle: String?
+    var badge: String?
+    var icon: String?
+    var accent: String?
+    var body: String?
+    var resource: GenerativeUIResourceSnapshot?
+    var tasks: [GenerativeUITaskSnapshot]?
+    var schedule: GenerativeUIScheduleSnapshot?
+    var metrics: [GenerativeUIMetric]?
+    var items: [GenerativeUIItem]?
+    var actions: [GenerativeUIAction]?
+}
+
 struct ToolCallRecord: Codable, Equatable, Identifiable, Sendable {
     var id: String { callId }
     let callId: String
@@ -161,6 +296,7 @@ struct ToolCallRecord: Codable, Equatable, Identifiable, Sendable {
     var status: String // "running" | "ok" | "error" | "denied"
     var result: String?
     var error: String?
+    var ui: GenerativeUIPayload?
     let startedAt: Double
     var endedAt: Double?
     var durationMs: Double?
@@ -224,9 +360,16 @@ struct TelosTask: Codable, Equatable, Identifiable, Sendable {
 
 struct TelosResource: Codable, Equatable, Identifiable, Sendable {
     let id: String
-    let kind: String // "model" | "agent" | "tool" | "skill" | "mcp" | "device"
+    var kind: String
+    var categoryLabel: String?
+    var icon: String?
+    var fields: [String: String]?
     var name: String
     var description: String
+    var content: String?
+    var envName: String?
+    var hasSecret: Bool?
+    var secretMask: String?
     var tags: [String]
     var profile: String?
     var costTier: String?
@@ -235,29 +378,66 @@ struct TelosResource: Codable, Equatable, Identifiable, Sendable {
     let createdAt: Double
     var updatedAt: Double
 
-    var kindLabel: String {
+    static func defaultCategoryLabel(for kind: String) -> String {
         switch kind {
-        case "model": return "模型大脑"
-        case "agent": return "执行画像"
-        case "tool": return "内置工具"
-        case "skill": return "技能扩展"
-        case "mcp": return "外部 MCP"
-        case "device": return "远程设备"
+        case "model": return "单元模型的资源"
+        case "api_key": return "API Key"
+        case "device": return "远程电脑设备的资源"
+        case "skill": return "技能以及工作流处理方法"
+        case "mcp": return "连接器"
+        case "tool": return "工具"
+        case "agent": return "子代理配置"
+        case "database": return "数据库连接"
+        case "webhook": return "通知与机器人"
+        case "bookmark": return "站点与账号入口"
+        case "dataset": return "数据集与知识源"
+        case "prompt_template": return "提示词与模板"
+        case "cloud_storage": return "云存储资源"
         default: return kind
         }
     }
 
-    var symbolName: String {
+    var kindLabel: String {
+        if let custom = categoryLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
+        return Self.defaultCategoryLabel(for: kind)
+    }
+
+    var shortKindLabel: String {
+        if let custom = categoryLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
         switch kind {
-        case "model": return "cpu.fill"
-        case "agent": return "person.crop.rectangle.stack.fill"
-        case "tool": return "wrench.and.screwdriver.fill"
-        case "skill": return "sparkles"
-        case "mcp": return "puzzlepiece.extension.fill"
-        case "device": return "desktopcomputer"
-        default: return "cube.fill"
+        case "model": return "单元模型"
+        case "api_key": return "API Key"
+        case "device": return "远程电脑设备"
+        case "skill": return "技能与工作流"
+        case "mcp": return "连接器"
+        case "tool": return "工具"
+        case "agent": return "子代理"
+        default: return Self.defaultCategoryLabel(for: kind)
         }
     }
+
+    var symbolName: String {
+        TelosIconResolver.symbol(iconHint: icon, kind: kind)
+    }
+}
+
+struct PatchResourcePayload: Encodable, Sendable {
+    var kind: String?
+    var categoryLabel: String?
+    var icon: String?
+    var fields: [String: String]?
+    var name: String?
+    var description: String?
+    var content: String?
+    var envName: String?
+    var secret: String?
+    var tags: [String]?
+    var online: Bool?
+    var needsApproval: Bool?
 }
 
 struct TelosRun: Codable, Equatable, Identifiable, Sendable {
@@ -286,6 +466,7 @@ struct TelosApproval: Codable, Equatable, Identifiable, Sendable {
     let tool: String
     let title: String
     let detail: String
+    var ui: GenerativeUIPayload?
     var status: String // "pending" | "approved" | "denied"
     let createdAt: Double
 }
@@ -356,6 +537,7 @@ struct RelationshipEntry: Codable, Equatable, Identifiable, Sendable {
 
 struct PersonaSnapshot: Codable, Equatable, Sendable {
     var assistantName: String
+    var avatarUpdatedAt: Double?
     var files: [PersonaFileView]
     var relationships: [RelationshipEntry]
     var systemPromptPath: String
@@ -702,4 +884,83 @@ struct ToastBanner: Identifiable, Equatable, Sendable {
     let id: String
     let level: String // "info" | "warn" | "error"
     let text: String
+}
+
+// MARK: - Bidirectional Mobile <-> Host Continuity Sync Payloads
+
+struct PortableModelEndpoint: Decodable, Sendable {
+    let id: String
+    let name: String
+    let protocolType: String
+    let baseUrl: String
+    let apiKey: String?
+    let model: String
+    let tier: String
+    let enabled: Bool
+    let availableModels: [DiscoveredModelOption]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, baseUrl, apiKey, model, tier, enabled, availableModels
+        case protocolType = "protocol"
+    }
+}
+
+struct PortableExternalServer: Decodable, Sendable {
+    let id: String
+    let kind: String
+    let name: String
+    let description: String
+    let url: String
+    let bearerToken: String?
+    let costTier: String?
+    let needsApproval: Bool
+    let enabled: Bool
+    let tools: [McpToolSummary]?
+}
+
+struct PortableCredentialsBundle: Decodable, Sendable {
+    let models: [PortableModelEndpoint]
+    let defaultModelId: String?
+    let externalServers: [PortableExternalServer]
+    let resourceSecrets: [String: String]?
+    let budgetPreset: BudgetPreset
+    let approval: String
+    let maxSteps: Int
+}
+
+struct StandaloneMergeResourceItem: Encodable, Sendable {
+    let id: String
+    let kind: String
+    let categoryLabel: String?
+    let icon: String?
+    let fields: [String: String]?
+    let name: String
+    let description: String
+    let content: String?
+    let envName: String?
+    let secret: String?
+    let tags: [String]
+    let needsApproval: Bool
+    let online: Bool
+    let createdAt: Double
+    let updatedAt: Double
+}
+
+struct StandaloneMergePersonaItem: Encodable, Sendable {
+    let target: String
+    let content: String
+}
+
+struct StandaloneDeltaMergePayload: Encodable, Sendable {
+    let sessions: [TelosSession]
+    let messages: [TelosMessage]
+    let tools: [ToolCallRecord]
+    let tasks: [TelosTask]
+    let resources: [StandaloneMergeResourceItem]
+    let personaFiles: [StandaloneMergePersonaItem]
+}
+
+struct StandaloneDeltaMergeResponse: Decodable, Sendable {
+    let ok: Bool
+    let state: WireState?
 }

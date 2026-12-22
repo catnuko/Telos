@@ -38,7 +38,9 @@ const COST_LABEL: Record<CostTier, string> = {
 const CAP_GROUPS: CapGroupKey[] = ['model', 'agent', 'tool', 'external', 'skill']
 
 function matchGroup(kind: ResourceKind, group: CapGroupKey): boolean {
-  if (group === 'external') return kind === 'mcp' || kind === 'device'
+  if (group === 'external') {
+    return kind !== 'model' && kind !== 'agent' && kind !== 'tool' && kind !== 'skill'
+  }
   return kind === group
 }
 

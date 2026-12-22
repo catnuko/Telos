@@ -9,6 +9,8 @@ import type {
   BlockerCode,
   BudgetPreset,
   CostTier,
+  GenerativeUIPayload,
+  Resource,
   ResourceKind,
   Schedule,
   Task,
@@ -18,10 +20,12 @@ import type {
 import { browserAct, browserOpen, browserScreenshot } from './browser'
 import { callExternalTool, probeExternalServer } from './mcp-client'
 import type { ToolSchema } from './provider'
+import { maskResourceSecret } from './resource-secrets'
 import { getExternalServerById, recordExternalProbe } from './settings'
 
 export interface ToolResult {
   text: string
+  ui?: GenerativeUIPayload
 }
 
 export interface SubagentTaskInput {
@@ -35,7 +39,13 @@ export interface ToolContext {
   sessionId: string
   runId: string
   workspace: string
-  requestApproval(input: { tool: string; title: string; detail: string }): Promise<boolean>
+  requestApproval(input: {
+    tool: string
+    title: string
+    detail: string
+    ui?: GenerativeUIPayload
+    alwaysAsk?: boolean
+  }): Promise<boolean>
   createTask(input: {
     title: string
     objective: string
@@ -55,12 +65,52 @@ export interface ToolContext {
   listResources(kind?: ResourceKind): Array<{
     id: string
     kind: ResourceKind
+    categoryLabel?: string
+    icon?: string
+    fields?: Record<string, string>
     name: string
     description: string
+    content?: string
+    envName?: string
+    hasSecret?: boolean
+    secretMask?: string
     tags: string[]
     costTier?: CostTier
     online: boolean
   }>
+  readResource(id: string): Resource | null
+  createResource(input: {
+    kind: ResourceKind
+    categoryLabel?: string
+    icon?: string
+    fields?: Record<string, string>
+    name: string
+    description: string
+    content?: string
+    envName?: string
+    secret?: string
+    tags?: string[]
+    needsApproval?: boolean
+  }): Resource
+  updateResource(
+    id: string,
+    patch: {
+      kind?: ResourceKind
+      categoryLabel?: string
+      icon?: string
+      fields?: Record<string, string>
+      name?: string
+      description?: string
+      content?: string
+      envName?: string
+      secret?: string
+      tags?: string[]
+      online?: boolean
+      needsApproval?: boolean
+    },
+  ): Resource
+  deleteResource(id: string): void
+  getInjectedResourceEnv(): Record<string, string>
   readSkill(id: string): string
   readPersona(target: string): string
   writePersona(
@@ -92,7 +142,39 @@ export interface ToolDef extends ToolSchema {
 
 const TASK_PHASES: TaskPhase[] = ['pending', 'running', 'blocked', 'completed', 'cancelled']
 const BLOCKERS: BlockerCode[] = ['needs_human', 'resource_offline', 'budget_exhausted', 'error']
-const RESOURCE_KINDS: ResourceKind[] = ['model', 'agent', 'tool', 'skill', 'mcp', 'device']
+const RESOURCE_KIND_LABELS: Record<string, string> = {
+  model: '单元模型的资源',
+  api_key: 'API Key',
+  device: '远程电脑设备的资源',
+  skill: '技能以及工作流处理方法',
+  mcp: '连接器',
+  tool: '工具',
+  agent: '子代理配置',
+  database: '数据库连接',
+  webhook: '通知与机器人',
+  bookmark: '站点与账号入口',
+  dataset: '数据集与知识源',
+  prompt_template: '提示词与模板',
+  cloud_storage: '云存储资源',
+}
+
+function labelForResource(kind: string, categoryLabel?: string): string {
+  const clean = typeof categoryLabel === 'string' ? categoryLabel.trim() : ''
+  if (clean) return clean
+  return RESOURCE_KIND_LABELS[kind] ?? kind
+}
+
+function extractDynamicFields(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim()
+    if (!key || v === null || v === undefined) continue
+    const val = String(v).trim()
+    if (val) out[key] = val
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
 const BUDGET_PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
 
 function schema(props: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
@@ -169,15 +251,21 @@ async function assertPublicFetchTarget(parsed: URL): Promise<void> {
   }
 }
 
-function runShell(command: string, cwd: string, timeoutMs: number): Promise<string> {
+function runShell(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+  extraEnv?: Record<string, string>,
+): Promise<string> {
   const isWin = process.platform === 'win32'
   const file = isWin ? 'powershell.exe' : '/bin/bash'
   const args = isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command]
+  const env = extraEnv && Object.keys(extraEnv).length > 0 ? { ...process.env, ...extraEnv } : process.env
   return new Promise((resolvePromise, reject) => {
     execFile(
       file,
       args,
-      { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env },
       (error, stdout, stderr) => {
         const out = `${stdout}${stderr}`.trim()
         if (error) {
@@ -203,7 +291,7 @@ async function execBashTool(args: Record<string, unknown>, ctx: ToolContext, too
     detail: `${command}\n\ncwd: ${cwd}`,
   })
   if (!ok) throw new Error('用户拒绝执行命令')
-  const out = await runShell(command, cwd, timeoutMs)
+  const out = await runShell(command, cwd, timeoutMs, ctx.getInjectedResourceEnv())
   return { text: out.slice(0, 12_000) }
 }
 
@@ -555,20 +643,290 @@ export const mainOnlyTools: ToolDef[] = [
   },
   {
     name: 'resource_list',
-    description: '查看当前已接入的物理设备（本机与远程电脑/服务器）、外部 MCP 服务、内置工具与沉淀技能的在线状态。',
+    description:
+      '查看统一资源库中当前已登记的全部动态资源（既含 model / api_key / device / skill 等常用类型，也含任意对话动态定义的新类型，如 database / webhook / bookmark / dataset 等）。',
     effect: 'read',
-    parameters: schema({ kind: { type: 'string', enum: RESOURCE_KINDS } }),
+    parameters: schema({
+      kind: { type: 'string', description: '可选：按资源类型标识筛选（如 model、api_key、device、skill、database 等）' },
+    }),
     async run(args, ctx) {
-      const resources = ctx.listResources(args.kind as ResourceKind | undefined)
-      if (!resources.length) return { text: '没有已注册的能力或设备。' }
+      const filterKind = typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim().toLowerCase() : undefined
+      const resources = ctx.listResources(filterKind)
+      if (!resources.length) {
+        return {
+          text: '当前资源库为空。在对话中识别到任何可复用资源（单元模型、API Key、远程电脑、技能工作流，或数据库、通知机器人、常用站点等任意新类型）时，可调用 resource_create 弹出卡片询问用户并创建。',
+        }
+      }
       return {
         text: resources
-          .map(
-            (r) =>
-              `- ${r.id} | ${r.kind} | ${r.name}${r.online ? '' : '（离线）'} | ${r.description}`,
-          )
+          .map((r) => {
+            const cat = labelForResource(r.kind, r.categoryLabel)
+            const envTag = r.envName ? ` | env:$${r.envName}` : ''
+            const secTag = r.hasSecret ? ` (${r.secretMask ?? '已加密存储'})` : ''
+            const fieldSummary =
+              r.fields && Object.keys(r.fields).length
+                ? ` | ${Object.entries(r.fields)
+                    .slice(0, 3)
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join(', ')}`
+                : ''
+            return `- ${r.id} | ${r.kind} (${cat}) | ${r.name}${r.online ? '' : '（已停用/离线）'}${envTag}${secTag}${fieldSummary} | ${r.description}`
+          })
           .join('\n'),
       }
+    },
+  },
+  {
+    name: 'resource_read',
+    description: '读取某条统一资源的完整配置、动态字段（fields）、规格说明或工作流正文（绝不返回明文密钥）。',
+    effect: 'read',
+    parameters: schema({ id: { type: 'string', description: '资源 ID，如 res-xxxx' } }, ['id']),
+    async run(args, ctx) {
+      const id = str(args.id, 'id')
+      const res = ctx.readResource(id)
+      if (!res) throw new Error(`未找到资源：${id}`)
+      const fieldLines =
+        res.fields && Object.keys(res.fields).length
+          ? ['动态字段:', ...Object.entries(res.fields).map(([k, v]) => `  - ${k}: ${v}`)].join('\n')
+          : ''
+      const lines = [
+        `ID: ${res.id}`,
+        `类型: ${res.kind}（${labelForResource(res.kind, res.categoryLabel)}）`,
+        `名称: ${res.name}`,
+        `状态: ${res.online ? '启用/在线' : '停用/离线'}`,
+        `简介: ${res.description}`,
+        fieldLines,
+        res.envName ? `注入环境变量: $${res.envName}（在 bash 工具中可直接读取）` : '',
+        res.hasSecret ? `加密凭据: ${res.secretMask ?? '已存入系统保险箱'}` : '',
+        res.tags.length ? `标签: ${res.tags.join(', ')}` : '',
+        res.content ? `\n--- 详细规格 / 工作流内容 ---\n${res.content}` : '',
+      ].filter(Boolean)
+      return { text: lines.join('\n') }
+    },
+  },
+  {
+    name: 'resource_create',
+    description:
+      '向用户询问并动态创建一条统一资源。支持开放式动态类型：既可使用常用基类（model 单元模型、api_key API Key、device 远程电脑设备、skill 技能与工作流），也可根据语境动态定义任意新类型（如 database 数据库连接、webhook 通知机器人、bookmark 常用站点、dataset 数据源、prompt_template 模板等），通过 categoryLabel 定义中文分类名、fields 定义专属结构化字段。调用后会在聊天流生成原生 Generative UI 资源确认卡，用户确认后原地变为可交互资源小卡片。',
+    effect: 'write',
+    parameters: schema(
+      {
+        kind: {
+          type: 'string',
+          description: '开放式资源类型英文标识（如 model、api_key、device、skill，或任意自定义新类型如 database、webhook、bookmark、dataset、cloud_storage 等）',
+        },
+        categoryLabel: {
+          type: 'string',
+          description: '该资源类型的中文分类显示名（如「单元模型的资源」「API Key」「远程电脑设备的资源」「技能以及工作流处理方法」「数据库连接」「通知机器人」等，资源页将按此动态分组）',
+        },
+        icon: {
+          type: 'string',
+          description: '可选：图标语义提示（如 cpu、key、desktop、sparkles、database、bell、globe、folder、doc、cloud、terminal、link）',
+        },
+        fields: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: '可选：随该资源类型动态定义的结构化键值属性对象，如 {"地址": "db.local:5432", "数据库": "prod"} 或 {"Base URL": "...", "Model": "..."}',
+        },
+        name: { type: 'string', description: '简洁清晰的资源名称' },
+        description: { type: 'string', description: '一句话说明该资源的用途与适用场景' },
+        content: {
+          type: 'string',
+          description: '可选：结构化详情或 Markdown 正文（如调用说明、SSH 配置、SQL/接口约定或分步工作流 SOP）',
+        },
+        envName: {
+          type: 'string',
+          description: '可选：注入终端命令的大写环境变量名（如 DEEPSEEK_API_KEY），便于脚本通过 $ENV_NAME 安全读取',
+        },
+        secret: {
+          type: 'string',
+          description: '可选：需加密保存的 API Key、密码或 Token（加密存入系统保险箱，绝不明文落盘或回显）',
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：简短标签列表',
+        },
+        needsApproval: {
+          type: 'boolean',
+          description: '可选：后续敏感操作是否需要审批',
+        },
+      },
+      ['kind', 'name', 'description'],
+    ),
+    async run(args, ctx) {
+      const rawKind = str(args.kind, 'kind').trim().toLowerCase().replace(/\s+/g, '_')
+      const categoryLabel = labelForResource(
+        rawKind,
+        typeof args.categoryLabel === 'string' ? args.categoryLabel : undefined,
+      )
+      const icon = typeof args.icon === 'string' && args.icon.trim() ? args.icon.trim() : undefined
+      const fields = extractDynamicFields(args.fields)
+      const name = str(args.name, 'name').trim()
+      const description = str(args.description, 'description').trim()
+      const content = typeof args.content === 'string' && args.content.trim() ? args.content.trim() : undefined
+      const envName = typeof args.envName === 'string' && args.envName.trim() ? args.envName.trim() : undefined
+      const secret = typeof args.secret === 'string' && args.secret.trim() ? args.secret.trim() : undefined
+      const masked = secret ? maskResourceSecret(secret) : undefined
+      const tags = Array.isArray(args.tags)
+        ? args.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : undefined
+
+      const fieldPreview =
+        fields && Object.keys(fields).length
+          ? Object.entries(fields)
+              .map(([k, v]) => `${k}：${v}`)
+              .join('\n')
+          : ''
+
+      const previewLines = [
+        `分类：${categoryLabel} (${rawKind})`,
+        `名称：${name}`,
+        `用途：${description}`,
+        fieldPreview,
+        envName ? `环境变量：$${envName}` : '',
+        masked ? `加密凭据：${masked}（确认后存入保险箱）` : '',
+        content ? `正文摘要：${content.slice(0, 220)}${content.length > 220 ? '…' : ''}` : '',
+      ].filter(Boolean)
+
+      const proposedSnapshot = {
+        kind: rawKind,
+        categoryLabel,
+        ...(icon ? { icon } : {}),
+        name,
+        description,
+        ...(fields ? { fields } : {}),
+        ...(envName ? { envName } : {}),
+        ...(masked ? { hasSecret: true, secretMask: masked } : {}),
+        ...(content ? { contentPreview: content.slice(0, 220) } : {}),
+        online: true,
+      }
+
+      const ok = await ctx.requestApproval({
+        tool: 'resource_create',
+        title: `是否创建「${categoryLabel}」资源：${name}？`,
+        detail: previewLines.join('\n'),
+        ui: {
+          kind: 'resource_card',
+          action: 'proposed',
+          resource: proposedSnapshot,
+        },
+        alwaysAsk: true,
+      })
+      if (!ok) throw new Error('用户拒绝创建该资源')
+
+      const created = ctx.createResource({
+        kind: rawKind,
+        categoryLabel,
+        ...(icon ? { icon } : {}),
+        ...(fields ? { fields } : {}),
+        name,
+        description,
+        ...(content ? { content } : {}),
+        ...(envName ? { envName } : {}),
+        ...(secret ? { secret } : {}),
+        ...(tags ? { tags } : {}),
+        ...(typeof args.needsApproval === 'boolean' ? { needsApproval: args.needsApproval } : {}),
+      })
+      return {
+        text: `已创建「${created.categoryLabel ?? categoryLabel}」资源 ${created.id}「${created.name}」${created.envName ? `（环境变量 $${created.envName} 已就绪）` : ''}`,
+        ui: {
+          kind: 'resource_card',
+          action: 'created',
+          resource: {
+            id: created.id,
+            kind: created.kind,
+            categoryLabel: created.categoryLabel ?? categoryLabel,
+            ...(created.icon ? { icon: created.icon } : {}),
+            name: created.name,
+            description: created.description,
+            ...(created.fields ? { fields: created.fields } : {}),
+            ...(created.envName ? { envName: created.envName } : {}),
+            ...(created.hasSecret ? { hasSecret: true, secretMask: created.secretMask } : {}),
+            ...(created.content ? { contentPreview: created.content.slice(0, 220) } : {}),
+            online: created.online,
+          },
+        },
+      }
+    },
+  },
+  {
+    name: 'resource_update',
+    description: '修改已登记资源的名称、描述、动态类型（kind / categoryLabel / icon）、动态字段（fields）、正文（content）、环境变量名、加密密钥或启用状态，并在聊天流附上最新资源卡片。',
+    effect: 'write',
+    parameters: schema(
+      {
+        id: { type: 'string', description: '要修改的资源 ID' },
+        kind: { type: 'string', description: '可选：新的动态资源类型标识' },
+        categoryLabel: { type: 'string', description: '可选：新的中文分类名称' },
+        icon: { type: 'string', description: '可选：新的图标语义提示' },
+        fields: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: '可选：更新后的动态键值属性（传空对象可清空）',
+        },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        content: { type: 'string', description: '更新后的规格详情或工作流 SOP；传空字符串可清空' },
+        envName: { type: 'string' },
+        secret: { type: 'string', description: '新的密钥值（加密存储）；传空字符串可清除已保存密钥' },
+        tags: { type: 'array', items: { type: 'string' } },
+        online: { type: 'boolean', description: '启用（true）或停用（false）该资源' },
+        needsApproval: { type: 'boolean' },
+      },
+      ['id'],
+    ),
+    async run(args, ctx) {
+      const id = str(args.id, 'id')
+      const hasFieldsArg = args.fields !== undefined && typeof args.fields === 'object' && !Array.isArray(args.fields)
+      const updated = ctx.updateResource(id, {
+        ...(typeof args.kind === 'string' && args.kind.trim() ? { kind: args.kind.trim() } : {}),
+        ...(typeof args.categoryLabel === 'string' ? { categoryLabel: args.categoryLabel } : {}),
+        ...(typeof args.icon === 'string' ? { icon: args.icon } : {}),
+        ...(hasFieldsArg ? { fields: (extractDynamicFields(args.fields) ?? {}) } : {}),
+        ...(typeof args.name === 'string' ? { name: args.name } : {}),
+        ...(typeof args.description === 'string' ? { description: args.description } : {}),
+        ...(typeof args.content === 'string' ? { content: args.content } : {}),
+        ...(typeof args.envName === 'string' ? { envName: args.envName } : {}),
+        ...(typeof args.secret === 'string' ? { secret: args.secret } : {}),
+        ...(Array.isArray(args.tags)
+          ? { tags: args.tags.filter((t): t is string => typeof t === 'string') }
+          : {}),
+        ...(typeof args.online === 'boolean' ? { online: args.online } : {}),
+        ...(typeof args.needsApproval === 'boolean' ? { needsApproval: args.needsApproval } : {}),
+      })
+      return {
+        text: `已更新资源 ${updated.id}「${updated.name}」（${updated.online ? '启用' : '停用'}）`,
+        ui: {
+          kind: 'resource_card',
+          action: 'updated',
+          resource: {
+            id: updated.id,
+            kind: updated.kind,
+            categoryLabel: labelForResource(updated.kind, updated.categoryLabel),
+            ...(updated.icon ? { icon: updated.icon } : {}),
+            name: updated.name,
+            description: updated.description,
+            ...(updated.fields ? { fields: updated.fields } : {}),
+            ...(updated.envName ? { envName: updated.envName } : {}),
+            ...(updated.hasSecret ? { hasSecret: true, secretMask: updated.secretMask } : {}),
+            ...(updated.content ? { contentPreview: updated.content.slice(0, 220) } : {}),
+            online: updated.online,
+          },
+        },
+      }
+    },
+  },
+  {
+    name: 'resource_delete',
+    description: '从统一资源库中删除一条指定资源（并同步清除其关联的加密密钥）。',
+    effect: 'write',
+    parameters: schema({ id: { type: 'string', description: '要删除的资源 ID' } }, ['id']),
+    async run(args, ctx) {
+      const id = str(args.id, 'id')
+      const existing = ctx.readResource(id)
+      ctx.deleteResource(id)
+      return { text: `已删除资源 ${id}${existing ? `「${existing.name}」` : ''}` }
     },
   },
   {
@@ -613,8 +971,29 @@ export const mainOnlyTools: ToolDef[] = [
             : {}),
         }
       })
+      const beforeIds = new Set(ctx.listTasks().map((t) => t.id))
       const summary = await ctx.spawnSubagents(parsed)
-      return { text: summary }
+      const createdTasks = ctx
+        .listTasks()
+        .filter((t) => !beforeIds.has(t.id))
+        .reverse()
+      return {
+        text: summary,
+        ...(createdTasks.length
+          ? {
+              ui: {
+                kind: 'task_card',
+                action: 'delegated',
+                tasks: createdTasks.map((t) => ({
+                  id: t.id,
+                  title: t.title,
+                  objective: t.objective,
+                  phase: t.phase,
+                })),
+              },
+            }
+          : {}),
+      }
     },
   },
   {
@@ -663,6 +1042,17 @@ export const mainOnlyTools: ToolDef[] = [
       })
       return {
         text: `已创建定时任务 ${sc.id}「${sc.name}」（cron: ${sc.cron}，下次执行：${sc.nextRunAt ? new Date(sc.nextRunAt).toLocaleString('zh-CN') : '—'}）`,
+        ui: {
+          kind: 'schedule_card',
+          action: 'created',
+          schedule: {
+            id: sc.id,
+            name: sc.name,
+            cron: sc.cron,
+            enabled: sc.enabled,
+            nextRunAt: sc.nextRunAt,
+          },
+        },
       }
     },
   },
@@ -691,7 +1081,20 @@ export const mainOnlyTools: ToolDef[] = [
           ? { budgetPreset: args.budgetPreset as BudgetPreset }
           : {}),
       })
-      return { text: `已更新定时任务 ${sc.id}「${sc.name}」（${sc.enabled ? '启用' : '暂停'}，cron: ${sc.cron}）` }
+      return {
+        text: `已更新定时任务 ${sc.id}「${sc.name}」（${sc.enabled ? '启用' : '暂停'}，cron: ${sc.cron}）`,
+        ui: {
+          kind: 'schedule_card',
+          action: 'updated',
+          schedule: {
+            id: sc.id,
+            name: sc.name,
+            cron: sc.cron,
+            enabled: sc.enabled,
+            nextRunAt: sc.nextRunAt,
+          },
+        },
+      }
     },
   },
   {
@@ -723,7 +1126,14 @@ export const mainOnlyTools: ToolDef[] = [
         objective: str(args.objective, 'objective'),
         parentId: args.parentId ? str(args.parentId, 'parentId') : null,
       })
-      return { text: `已登记待办目标 ${task.id}：${task.title}` }
+      return {
+        text: `已登记事务 ${task.id}：${task.title}`,
+        ui: {
+          kind: 'task_card',
+          action: 'created',
+          tasks: [{ id: task.id, title: task.title, objective: task.objective, phase: task.phase }],
+        },
+      }
     },
   },
   {
@@ -752,7 +1162,14 @@ export const mainOnlyTools: ToolDef[] = [
         blockerCode: args.blockerCode as BlockerCode | undefined,
         blockerNote: args.blockerNote as string | undefined,
       })
-      return { text: `已更新 ${task.id}：phase=${task.phase}` }
+      return {
+        text: `已更新事务 ${task.id}：phase=${task.phase}`,
+        ui: {
+          kind: 'task_card',
+          action: 'updated',
+          tasks: [{ id: task.id, title: task.title, objective: task.objective, phase: task.phase }],
+        },
+      }
     },
   },
   {
@@ -765,6 +1182,126 @@ export const mainOnlyTools: ToolDef[] = [
       if (!tasks.length) return { text: '当前没有登记的事务。' }
       const lines = tasks.map((t) => `- ${t.id} [${t.phase}] ${t.title}`)
       return { text: `${tasks.length} 条事务：\n${lines.join('\n')}` }
+    },
+  },
+  {
+    name: 'render_ui_card',
+    description:
+      '在聊天流中动态生成一张原生 SwiftUI 交互式 Generative UI 小卡片（免审批即时渲染）。适用于展示结构化概览指标（metrics）、参数对比清单（items）、状态面板，或给用户提供可一键点选回复的快捷操作按钮（actions）。注意：resource_create / task_create / schedule_create 已自带专属实体卡片，无需重复调用本工具。',
+    effect: 'read',
+    parameters: schema(
+      {
+        title: { type: 'string', description: '卡片主标题' },
+        subtitle: { type: 'string', description: '可选：简短副标题' },
+        badge: { type: 'string', description: '可选：右上角小徽章文字，如「方案对比」「系统体检」「待选择」' },
+        icon: {
+          type: 'string',
+          description: '可选：图标语义名（如 sparkles、cpu、chart、check、bolt、globe、folder、shield、bell）',
+        },
+        accent: {
+          type: 'string',
+          enum: ['cyan', 'blue', 'indigo', 'purple', 'green', 'amber', 'rose'],
+          description: '可选：毛玻璃卡片主题色调',
+        },
+        body: { type: 'string', description: '可选：卡片补充说明文字' },
+        metrics: {
+          type: 'array',
+          description: '可选：2~4 个核心指标色块',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              value: { type: 'string' },
+              trend: { type: 'string', description: '可选：变化趋势或小字备注' },
+            },
+            required: ['label', 'value'],
+            additionalProperties: false,
+          },
+        },
+        items: {
+          type: 'array',
+          description: '可选：结构化键值行或要点列表',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              value: { type: 'string' },
+              hint: { type: 'string' },
+            },
+            required: ['label', 'value'],
+            additionalProperties: false,
+          },
+        },
+        actions: {
+          type: 'array',
+          description: '可选：1~4 个可点击交互按钮，用户点击后会将 prompt 作为消息直接发回对话推进下一步',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string', description: '按钮显示文字，如「采用方案 A」「立即清理」' },
+              prompt: { type: 'string', description: '用户点击该按钮后发送给助手的明确指令' },
+              style: { type: 'string', enum: ['primary', 'secondary', 'destructive'] },
+            },
+            required: ['label', 'prompt'],
+            additionalProperties: false,
+          },
+        },
+      },
+      ['title'],
+    ),
+    async run(args) {
+      const title = str(args.title, 'title').trim()
+      const metrics = Array.isArray(args.metrics)
+        ? args.metrics
+            .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+            .slice(0, 4)
+            .map((m) => ({
+              label: String(m.label ?? '').trim(),
+              value: String(m.value ?? '').trim(),
+              ...(typeof m.trend === 'string' && m.trend.trim() ? { trend: m.trend.trim() } : {}),
+            }))
+            .filter((m) => m.label && m.value)
+        : undefined
+      const items = Array.isArray(args.items)
+        ? args.items
+            .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+            .slice(0, 10)
+            .map((it) => ({
+              label: String(it.label ?? '').trim(),
+              value: String(it.value ?? '').trim(),
+              ...(typeof it.hint === 'string' && it.hint.trim() ? { hint: it.hint.trim() } : {}),
+            }))
+            .filter((it) => it.label && it.value)
+        : undefined
+      const actions = Array.isArray(args.actions)
+        ? args.actions
+            .filter((ac): ac is Record<string, unknown> => Boolean(ac && typeof ac === 'object'))
+            .slice(0, 4)
+            .map((ac) => ({
+              label: String(ac.label ?? '').trim(),
+              prompt: String(ac.prompt ?? '').trim(),
+              ...(ac.style === 'primary' || ac.style === 'secondary' || ac.style === 'destructive'
+                ? { style: ac.style as 'primary' | 'secondary' | 'destructive' }
+                : {}),
+            }))
+            .filter((ac) => ac.label && ac.prompt)
+        : undefined
+
+      return {
+        text: `已在聊天流渲染动态交互卡片「${title}」`,
+        ui: {
+          kind: 'custom_card',
+          title,
+          ...(typeof args.subtitle === 'string' && args.subtitle.trim() ? { subtitle: args.subtitle.trim() } : {}),
+          ...(typeof args.badge === 'string' && args.badge.trim() ? { badge: args.badge.trim() } : {}),
+          ...(typeof args.icon === 'string' && args.icon.trim() ? { icon: args.icon.trim() } : {}),
+          ...(typeof args.accent === 'string' && args.accent.trim() ? { accent: args.accent.trim() } : {}),
+          ...(typeof args.body === 'string' && args.body.trim() ? { body: args.body.trim() } : {}),
+          ...(metrics?.length ? { metrics } : {}),
+          ...(items?.length ? { items } : {}),
+          ...(actions?.length ? { actions } : {}),
+        },
+      }
     },
   },
 ]

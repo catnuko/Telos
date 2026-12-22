@@ -482,10 +482,48 @@ export class PersonaStore {
     return outPath
   }
 
+  private avatarFilePath(homeOverride?: string): string {
+    return join(this.homeDir(homeOverride), 'avatar.jpg')
+  }
+
+  getAvatarUpdatedAt(homeOverride?: string): number | null {
+    const p = this.avatarFilePath(homeOverride)
+    if (!existsSync(p)) return null
+    try {
+      return Math.round(statSync(p).mtimeMs)
+    } catch {
+      return null
+    }
+  }
+
+  readAvatar(homeOverride?: string): Buffer | null {
+    const p = this.avatarFilePath(homeOverride)
+    if (!existsSync(p)) return null
+    try {
+      return readFileSync(p)
+    } catch {
+      return null
+    }
+  }
+
+  writeAvatar(buf: Buffer, homeOverride?: string): number {
+    const home = this.homeDir(homeOverride)
+    this.ensureSeeded(home)
+    const p = this.avatarFilePath(home)
+    writeFileSync(p, buf, { mode: 0o600 })
+    return this.getAvatarUpdatedAt(home) ?? Date.now()
+  }
+
+  clearAvatar(homeOverride?: string): void {
+    const p = this.avatarFilePath(homeOverride)
+    if (existsSync(p)) rmSync(p, { force: true })
+  }
+
   snapshot(homeOverride?: string, workspace = config.workspace): PersonaSnapshot {
     const home = this.homeDir(homeOverride)
     return {
       assistantName: this.getAssistantName(home),
+      avatarUpdatedAt: this.getAvatarUpdatedAt(home),
       files: this.listCoreFiles(home),
       relationships: this.listRelationships(home),
       systemPromptPath: join(workspace, 'system', 'system_prompt.md'),
