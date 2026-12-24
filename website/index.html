@@ -1,1131 +1,207 @@
-<!DOCTYPE html>
-<html lang="zh-CN" data-lang="zh" data-theme="light">
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#f6f9fc" />
-  <title>Telos — 开源、可自托管的全端个人 AI 助手 | Self-Hosted Dual-Mode Personal AI Agent</title>
-  <meta name="description" content="Telos：把目标交给它，把数据留在你自己手里。Apache 2.0 开源、~300 KB 轻量守护进程，支持 iPhone 纯原生 SwiftUI 免电脑独立运行与连电脑满血双向同步、开放式动态资源库、聊天流 Generative UI 与 CDP 实时浏览器接管。" />
-  <link rel="icon" type="image/png" href="data:image/png;base64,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" />
-  <link rel="stylesheet" href="styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Telos · 开源个人 AI 助手</title>
+  <meta name="description" content="Telos 是一款开源、可自托管的个人 AI 助手。在手机上制定计划、追踪事务、创建个人小应用，连接电脑后按时执行任务。">
+  <meta name="theme-color" content="#e5f1fe">
+  <link rel="canonical" href="https://catnuko.github.io/Telos/">
+  <link rel="icon" href="assets/icon-512.png">
+  <link rel="apple-touch-icon" href="assets/icon-512.png">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://catnuko.github.io/Telos/">
+  <meta property="og:title" content="Telos · 开源个人 AI 助手">
+  <meta property="og:description" content="从聊天里的一个想法，到按时跟进的计划。看看 Telos 在 iPhone 上如何工作。">
+  <meta property="og:image" content="https://catnuko.github.io/Telos/assets/telos-ios.jpg">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="840">
+  <meta property="og:image:alt" content="Telos on iPhone · Chat, Tasks and Spaces">
+  <meta name="twitter:card" content="summary_large_image">
+  <script>
+    try {
+      const root = document.documentElement
+      if (localStorage.getItem('telos-site-theme') === 'dark') root.dataset.theme = 'dark'
+      if (localStorage.getItem('telos-site-lang') === 'en') root.lang = 'en'
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
 </head>
-<body>
-
-  <!-- Sticky Frosted Navigation -->
-  <header class="site-header">
-    <div class="container nav-inner">
-      <a href="#top" class="brand">
-        <img src="assets/icon-512.png" alt="Telos Logo" class="brand-icon" />
-        <span>Telos</span>
-        <span class="brand-badge">Apache 2.0</span>
-      </a>
-
-      <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="#showcase">
-          <span data-i18n="zh">交互预览</span>
-          <span data-i18n="en">Live Preview</span>
-        </a>
-        <a href="#why">
-          <span data-i18n="zh">为什么是 Telos</span>
-          <span data-i18n="en">Why Telos</span>
-        </a>
-        <a href="#architecture">
-          <span data-i18n="zh">核心架构</span>
-          <span data-i18n="en">Architecture</span>
-        </a>
-        <a href="#sovereignty">
-          <span data-i18n="zh">记忆与安全</span>
-          <span data-i18n="en">Memory &amp; Vault</span>
-        </a>
-        <a href="#download">
-          <span data-i18n="zh">30 秒启动</span>
-          <span data-i18n="en">Quick Start</span>
-        </a>
-      </nav>
-
-      <div class="nav-actions">
-        <button type="button" id="langToggle" class="pill-toggle" aria-label="Switch Language">
-          <span data-i18n="zh">EN / 中文</span>
-          <span data-i18n="en">中文 / EN</span>
-        </button>
-        <button type="button" id="themeToggle" class="pill-toggle" aria-label="Toggle Theme">
-          <span id="themeIcon">☾</span>
-          <span class="theme-label-text" data-i18n="zh">晴空 / 深海</span>
-          <span class="theme-label-text" data-i18n="en">Light / Dark</span>
-        </button>
-        <a href="https://github.com/catnuko/Telos" target="_blank" rel="noopener noreferrer" class="btn-github-nav">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.1.79-.25.79-.56v-2.02c-3.2.7-3.88-1.38-3.88-1.38-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11.02 11.02 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.7 5.38-5.27 5.67.42.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
-          </svg>
-          <span>GitHub</span>
-        </a>
-      </div>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.6 14.2A9 9 0 0 1 9.8 3.4a9 9 0 1 0 10.8 10.8Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .7a11.5 11.5 0 0 0-3.64 22.4c.58.11.79-.25.79-.56v-2.15c-3.2.7-3.87-1.35-3.87-1.35-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.7 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.27-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.16 1.18a10.95 10.95 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05a4.45 4.45 0 0 1 1.19 3.09c0 4.42-2.68 5.38-5.24 5.67.41.36.78 1.06.78 2.14v3.15c0 .31.21.67.79.56A11.5 11.5 0 0 0 12 .7Z"/></symbol>
+    <symbol id="upRight" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v17m-7-7 7 7 7-7"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M10 7v6m-3-3h6"/></symbol>
+    <symbol id="phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 5h2m-2 14h2"/></symbol>
+    <symbol id="desktop" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="13" rx="2.5"/><path d="M12 17v3m-4 .5h8"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h5m5 0h8M3 17h9m5 0h4"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+    <symbol id="box" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 3l-4 18"/></symbol>
+  </svg>
+  <header class="wrap">
+    <a class="brand" href="#top"><img src="assets/icon-512.png" alt="" width="37" height="37">Telos</a>
+    <nav>
+      <a href="#showcase"><span lang="zh-CN">界面预览</span><span lang="en">Preview</span></a>
+      <a href="#why"><span lang="zh-CN">工作方式</span><span lang="en">How it works</span></a>
+      <a href="#download"><span lang="zh-CN">获取 Telos</span><span lang="en">Get Telos</span></a>
+    </nav>
+    <div class="tools">
+      <button id="langToggle" aria-label="Switch to English" data-label="切换为中文"><span lang="zh-CN">EN</span><span lang="en">中</span></button>
+      <button id="themeToggle" aria-label="切换深浅色" data-label="Toggle dark mode" aria-pressed="false"><svg class="ic i-moon" aria-hidden="true" viewBox="0 0 24 24"><use href="#moon"/></svg><svg class="ic i-sun" aria-hidden="true" viewBox="0 0 24 24"><use href="#sun"/></svg></button>
+      <a class="repo" aria-label="GitHub" href="https://github.com/catnuko/Telos"><svg class="ic i-github" aria-hidden="true" viewBox="0 0 24 24"><use href="#github"/></svg><span>GitHub</span></a>
     </div>
   </header>
-
-  <!-- Hero Section -->
-  <main id="top">
+  <main>
     <section class="hero">
-      <div class="container">
-        <div class="companion-stage">
-          <div id="heroCompanion" class="companion-halo" data-mood="idle" title="Click to interact with Telos Companion">
-            <div class="companion-core">
-              <img src="data:image/webp;base64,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" alt="Telos Ceramic Beluga Companion" />
-              <video id="heroCompanionVideo" muted loop playsinline preload="metadata"></video>
-            </div>
-          </div>
-          <div class="companion-name-pill" id="heroModeBadge" title="Connected to Host / Standalone Mode">
-            <span class="name-status-dot is-connected" id="heroConnDot" aria-hidden="true"></span>
-            <span data-i18n="zh">小海豚 · 双模在线</span>
-            <span data-i18n="en">Beluga · Dual-Mode Ready</span>
-          </div>
-
-          <div class="mood-bar" role="group" aria-label="Companion Moods">
-            <button type="button" class="mood-btn is-active" data-set-mood="idle">
-              <span data-i18n="zh">待命 Idle</span><span data-i18n="en">Idle</span>
-            </button>
-            <button type="button" class="mood-btn" data-set-mood="thinking">
-              <span data-i18n="zh">思考 Thinking</span><span data-i18n="en">Thinking</span>
-            </button>
-            <button type="button" class="mood-btn" data-set-mood="talking">
-              <span data-i18n="zh">回应 Talking</span><span data-i18n="en">Talking</span>
-            </button>
-            <button type="button" class="mood-btn" data-set-mood="happy">
-              <span data-i18n="zh">欢跃 Happy</span><span data-i18n="en">Happy</span>
-            </button>
-            <button type="button" class="mood-btn" data-set-mood="sleeping">
-              <span data-i18n="zh">小憩 Sleeping</span><span data-i18n="en">Sleeping</span>
-            </button>
-          </div>
-          <div class="mood-caption">
-            <span id="moodCapZh" data-i18n="zh">当前状态：平静待命 · 轻点小白鲸体验五态情绪，点击名字胶囊可预览「连主机绿点 / 手机独立灰点」切换</span>
-            <span id="moodCapEn" data-i18n="en">Status: Calm &amp; Ready · Click the beluga for 5 moods, or click the name pill to toggle Host (green) vs. Standalone (gray)</span>
+      <div class="sea"></div>
+      <div class="wrap opening">
+        <div class="intro">
+          <p class="kicker"><span lang="zh-CN">开源个人 AI 助手</span><span lang="en">Open-source personal AI</span></p>
+          <h1><span lang="zh-CN">你说的事，<br>它会接着做。</span><span lang="en">You ask.<br>Telos follows<br>through.</span></h1>
+          <p class="lead"><span lang="zh-CN">和 Telos 聊出一个计划，让它按时跟进。常用的清单，也能做成自己的小应用。</span><span lang="en">Tell Telos what’s on your mind. It can make a plan, check back on a schedule and turn a list into a little app of your own.</span></p>
+          <div class="actions">
+            <a class="button" href="#download"><span lang="zh-CN">获取 Telos</span><span lang="en">Get Telos</span><svg class="ic i-down" aria-hidden="true" viewBox="0 0 24 24"><use href="#down"/></svg></a>
+            <a class="tour" href="#showcase"><span lang="zh-CN">看看它怎么做</span><span lang="en">See it in action</span><svg class="ic i-right" aria-hidden="true" viewBox="0 0 24 24"><use href="#right"/></svg></a>
           </div>
         </div>
-
-        <div class="eyebrow">
-          <span data-i18n="zh">开源 · 100% 数据归己 · 手机免电脑独立运行 + 连电脑满血进化</span>
-          <span data-i18n="en">Open-Source · Sovereign Data · Standalone on iPhone + Supercharged with Your Computers</span>
-        </div>
-
-        <h1 class="hero-title">
-          <span data-i18n="zh">把目标交给它，<br /><span class="text-tint">把数据留在你自己手里。</span></span>
-          <span data-i18n="en">Hand Over the Goal.<br /><span class="text-tint">Keep Your Data Yours.</span></span>
-        </h1>
-
-        <p class="hero-sub">
-          <span data-i18n="zh">
-            源自希腊语 <em>τέλος</em>（目的与终点）。Telos 将纯原生 SwiftUI + Liquid Glass 双模手机端、<strong>~300 KB</strong> 本地守护进程、随对话感知沉淀的<strong>开放式动态资源库</strong>、<strong>聊天流 Generative UI 小卡片</strong>与 <strong>CDP 实时浏览器接管</strong>融为一体——手机开箱即跑，连上电脑瞬间满血，断开后记忆与网关无缝延续。
-          </span>
-          <span data-i18n="en">
-            From Greek <em>τέλος</em> — purpose and completion. Telos pairs a pure native SwiftUI + Liquid Glass dual-mode iPhone app with a <strong>~300 KB</strong> local daemon, an <strong>open dynamic resource pool</strong> that grows via chat, <strong>live Generative UI cards</strong>, and <strong>1-click CDP browser takeover</strong> — standalone on your phone, supercharged with your computers, seamlessly synced across both.
-          </span>
-        </p>
-
-        <div class="hero-ctas">
-          <a href="#download" class="btn-primary">
-            <span data-i18n="zh">30 秒快速启动</span>
-            <span data-i18n="en">Get Started in 30s</span>
-            <span aria-hidden="true">→</span>
-          </a>
-          <a href="https://github.com/catnuko/Telos" target="_blank" rel="noopener noreferrer" class="btn-secondary">
-            <span data-i18n="zh">浏览 GitHub 仓库</span>
-            <span data-i18n="en">Explore on GitHub</span>
-          </a>
-        </div>
-
-        <div class="metrics-strip">
-          <div class="metric-card">
-            <div class="metric-val">Dual-Mode</div>
-            <div class="metric-label">
-              <span data-i18n="zh">iPhone 纯原生 SwiftUI 免装电脑独立运行；扫码连主机秒解锁终端编译与双向无感同步</span>
-              <span data-i18n="en">Pure SwiftUI iPhone app runs standalone out of the box, and pairs with desktop for full continuity</span>
-            </div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">Dynamic Pool</div>
-            <div class="metric-label">
-              <span data-i18n="zh">开放式动态资源库初始干净为空，随对话确认沉淀模型、加密密钥、远程电脑与任意自定义类型</span>
-              <span data-i18n="en">Open resource pool starts empty and grows via chat across models, keys, PCs, SOPs &amp; custom types</span>
-            </div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">Gen-UI + CDP</div>
-            <div class="metric-label">
-              <span data-i18n="zh">聊天流原生渲染可开关/编辑的动态资源卡、事务卡与交互卡，支持 Chrome 实时视窗一键接管</span>
-              <span data-i18n="en">Live interactive resource, task &amp; custom cards inline in chat, plus 1-click Chrome CDP takeover</span>
-            </div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">~300 KB · Vault</div>
-            <div class="metric-label">
-              <span data-i18n="zh">事件溯源轻量守护进程 + Keychain / DPAPI AES-256-GCM 零明文密钥库 + 四级网络无感热切</span>
-              <span data-i18n="en">~300 KB event-sourced daemon + Keychain/DPAPI AES-256 vault + 4-tier LAN/Tailscale/Tunnel/Relay</span>
-            </div>
-          </div>
+        <div class="product">
+          <a href="assets/chat-light.webp" class="device" data-shot="chat" aria-label="放大查看主聊" data-label="Enlarge Chat screenshot">
+          <img src="assets/chat-light.webp" width="990" height="2152" alt="Telos iOS · 主聊 / Chat" fetchpriority="high">
+          <span class="zoom"><svg class="ic i-plus" aria-hidden="true" viewBox="0 0 24 24"><use href="#plus"/></svg></span>
+        </a>
         </div>
       </div>
     </section>
-
-    <!-- Interactive Product Simulator (#showcase) -->
-    <section id="showcase" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">
-            <span data-i18n="zh">对家人同样亲切，对工程师同样锋利</span>
-            <span data-i18n="en">Friendly Enough for Family. Sharp Enough for Engineers.</span>
-          </h2>
-          <p class="section-desc">
-            <span data-i18n="zh">告别拥挤冰冷的开发者控制台。点击下方会话或快捷体验标签，亲自试玩聊天流 Generative UI 动态资源卡、CDP 实时浏览器接管与多端无感同步：</span>
-            <span data-i18n="en">No cluttered developer cockpits. Click the sessions or quick chips below to test live Generative UI resource cards, CDP browser takeover, and dual-mode continuity:</span>
-          </p>
-        </div>
-
-        <div class="sim-toolbar">
-          <button type="button" class="sim-Chip is-active" data-sim-jump="side3">
-            <span data-i18n="zh">✨ 聊天流 Generative UI 动态资源卡</span><span data-i18n="en">✨ Live Gen-UI Dynamic Resource Card</span>
-          </button>
-          <button type="button" class="sim-Chip" data-quick-tab="tasks">
-            <span data-i18n="zh">1 · 事务与审批账本</span><span data-i18n="en">1 · Affairs &amp; Event Log</span>
-          </button>
-          <button type="button" class="sim-Chip" data-quick-tab="guard">
-            <span data-i18n="zh">2 · 三档算力与护栏</span><span data-i18n="en">2 · 3-Tier Guardrails</span>
-          </button>
-          <button type="button" class="sim-Chip" data-quick-tab="browser">
-            <span data-i18n="zh">3 · CDP 实时浏览器接管</span><span data-i18n="en">3 · Live CDP Browser Takeover</span>
-          </button>
-          <button type="button" class="sim-Chip" data-quick-tab="schedules">
-            <span data-i18n="zh">4 · 后台 Cron 定时</span><span data-i18n="en">4 · Cron Automations</span>
-          </button>
-          <button type="button" class="sim-Chip" data-quick-tab="identity">
-            <span data-i18n="zh">5 · 动态资源池与跨端同步</span><span data-i18n="en">5 · Dynamic Pool &amp; Continuity</span>
-          </button>
-        </div>
-
-        <div class="app-window">
-          <div class="window-titlebar">
-            <div class="traffic-lights" aria-hidden="true">
-              <span></span><span></span><span></span>
-            </div>
-            <div>
-              <span data-i18n="zh">Telos Workspace · 主电脑与 iPhone 双模双向同步已就绪 (WebSocket + Continuity)</span>
-              <span data-i18n="en">Telos Workspace · Desktop &amp; iPhone Dual-Mode Continuity Active (Live Stream)</span>
-            </div>
-            <div style="font-family:var(--font-mono)">seq #2296</div>
-          </div>
-
-          <div class="sim-grid">
-            <!-- Left Sidebar -->
-            <aside class="sim-sidebar">
-              <div class="sim-space-tabs">
-                <button type="button" class="sim-space-btn is-on" data-sim-space="chat">
-                  <span data-i18n="zh">对话</span><span data-i18n="en">Chat</span>
-                </button>
-                <button type="button" class="sim-space-btn" data-sim-space="goals">
-                  <span data-i18n="zh">事务</span><span data-i18n="en">Affairs</span>
-                </button>
-                <button type="button" class="sim-space-btn" data-sim-space="capabilities">
-                  <span data-i18n="zh">资源</span><span data-i18n="en">Pool</span>
-                </button>
-                <button type="button" class="sim-space-btn" data-sim-space="settings">
-                  <span data-i18n="zh">设置</span><span data-i18n="en">Prefs</span>
-                </button>
-              </div>
-
-              <div class="sim-session-group-label">
-                <span data-i18n="zh">主对话</span><span data-i18n="en">Primary</span>
-              </div>
-              <button type="button" class="sim-session-item" data-sim-session="main">
-                <img src="data:image/webp;base64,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" alt="" class="sim-mini-avatar" />
-                <div class="sim-session-meta">
-                  <div class="sim-session-title">
-                    <span data-i18n="zh">主聊 · 发票整理归档</span><span data-i18n="en">Main · Invoice Archive</span>
-                  </div>
-                  <div class="sim-session-sub">
-                    <span data-i18n="zh">跨端审批卡等待确认…</span><span data-i18n="en">Awaiting archive approval…</span>
-                  </div>
-                </div>
-              </button>
-
-              <div class="sim-session-group-label">
-                <span data-i18n="zh">并排独立旁聊 (Side Threads)</span><span data-i18n="en">Side Threads</span>
-              </div>
-              <button type="button" class="sim-session-item is-current" data-sim-session="side3">
-                <img src="data:image/webp;base64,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" alt="" class="sim-mini-avatar" />
-                <div class="sim-session-meta">
-                  <div class="sim-session-title">
-                    <span data-i18n="zh">✨ 对话沉淀动态资源</span><span data-i18n="en">✨ Dynamic Resource Card</span>
-                  </div>
-                  <div class="sim-session-sub">
-                    <span data-i18n="zh">Generative UI 待确认创建</span><span data-i18n="en">Gen-UI proposal ready</span>
-                  </div>
-                </div>
-              </button>
-
-              <button type="button" class="sim-session-item" data-sim-session="side1">
-                <img src="data:image/webp;base64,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" alt="" class="sim-mini-avatar" />
-                <div class="sim-session-meta">
-                  <div class="sim-session-title">
-                    <span data-i18n="zh">账单后台扫码巡检</span><span data-i18n="en">Billing Portal Check</span>
-                  </div>
-                  <div class="sim-session-sub">
-                    <span data-i18n="zh">CDP 实时浏览器运行中</span><span data-i18n="en">Live CDP Browser active</span>
-                  </div>
-                </div>
-              </button>
-
-              <button type="button" class="sim-session-item" data-sim-session="side2">
-                <img src="data:image/webp;base64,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" alt="" class="sim-mini-avatar" />
-                <div class="sim-session-meta">
-                  <div class="sim-session-title">
-                    <span data-i18n="zh">Mac × Linux 编译机巡检</span><span data-i18n="en">Mac × Linux Build Audit</span>
-                  </div>
-                  <div class="sim-session-sub">
-                    <span data-i18n="zh">spawn_subagents 已完成</span><span data-i18n="en">spawn_subagents completed</span>
-                  </div>
-                </div>
-              </button>
-
-              <div class="sim-sidebar-footer">
-                <span>⚙ <span data-i18n="zh">四级路由 · 双向同步</span><span data-i18n="en">4-Tier Route · Synced</span></span>
-                <span class="status-pill is-ok">LAN 8ms</span>
-              </div>
-            </aside>
-
-            <!-- Center Chat + Right 5-Tab AssistantSheet -->
-            <div class="sim-stage">
-              <div class="sim-chat-topbar">
-                <div style="font-size:13px;font-weight:600;color:var(--muted)">
-                  <span data-i18n="zh">全能主脑 + 生成式 UI</span>
-                  <span data-i18n="en">Omni Brain + Gen-UI</span>
-                </div>
-                <div class="muse-center-trigger">
-                  <img src="data:image/webp;base64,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" alt="小海豚" />
-                  <span class="name-status-dot is-connected" aria-hidden="true"></span>
-                  <span style="font-size:13.5px;font-weight:700">
-                    <span data-i18n="zh">小海豚</span>
-                    <span data-i18n="en">Beluga</span>
-                  </span>
-                </div>
-                <div style="font-size:12px;color:var(--meta)">⌘V / Drop Files</div>
-              </div>
-
-              <div class="sim-body-wrap">
-                <!-- Active Chat Stream -->
-                <div class="sim-chat-stream">
-                  <div id="simMsgUser" class="msg-bubble msg-user"></div>
-                  <div id="simMsgTrace" class="tool-trace-pill"></div>
-                  <div id="simMsgAgent" class="msg-bubble msg-agent"></div>
-
-                  <!-- Generative UI Dynamic Resource Proposal / Live Card -->
-                  <div id="simGenUiCard" class="genui-card-demo" style="display:none">
-                    <div class="genui-card-header">
-                      <div class="genui-badge-wrap">
-                        <span class="genui-icon">🔑</span>
-                        <div>
-                          <div style="font-weight:700;font-size:13.5px;color:var(--fg)">
-                            <span data-i18n="zh">建议沉淀新资源 · DeepSeek 推理密钥 &amp; 编译工作流</span>
-                            <span data-i18n="en">Proposed Dynamic Resource · DeepSeek Key &amp; Build SOP</span>
-                          </div>
-                          <div style="font-size:11.5px;color:var(--muted)">
-                            <span id="genUiStatusZh" data-i18n="zh">开放式动态类型：api_key + workflow_sop · AES-256-GCM 加密托管</span>
-                            <span id="genUiStatusEn" data-i18n="en">Dynamic kind: api_key + workflow_sop · Sealed via Keychain AES-256-GCM</span>
-                          </div>
-                        </div>
-                      </div>
-                      <span id="genUiPill" class="status-pill is-run">Proposal</span>
-                    </div>
-                    <div class="genui-kv-grid">
-                      <div class="genui-kv-row">
-                        <span>envName</span>
-                        <code>$DEEPSEEK_API_KEY (enc:v1:7a9f… · 零明文暴露注入)</code>
-                      </div>
-                      <div class="genui-kv-row">
-                        <span>targetHost</span>
-                        <code>Ubuntu-Build-Box (Linux · SSH / MCP 扩展资源)</code>
-                      </div>
-                    </div>
-                    <div id="genUiActions" class="approval-actions">
-                      <button type="button" id="confirmGenUiBtn" class="btn-xs-approve">
-                        <span data-i18n="zh">确认创建资源</span><span data-i18n="en">Confirm &amp; Save Resource</span>
-                      </button>
-                      <button type="button" class="btn-xs-ghost">
-                        <span data-i18n="zh">暂不创建</span><span data-i18n="en">Not Now</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- Sensitive Action Approval Card -->
-                  <div id="simApprovalCard" class="approval-card-demo" style="display:none">
-                    <div class="approval-head">
-                      <span>
-                        <span data-i18n="zh">需要你的确认 · 文件移动操作</span>
-                        <span data-i18n="en">Approval Requested · Move Original Files</span>
-                      </span>
-                      <span style="font-family:var(--font-mono);font-size:11px">macOS + iPhone Sync</span>
-                    </div>
-                    <div style="font-size:12.5px;color:var(--fg-2)">
-                      <code>mv ~/Downloads/inv_*.pdf ~/Documents/Archive/2026-W51/</code>
-                    </div>
-                    <div class="approval-actions">
-                      <button type="button" id="approveDemoBtn" class="btn-xs-approve">
-                        <span data-i18n="zh">批准并执行</span><span data-i18n="en">Approve &amp; Run</span>
-                      </button>
-                      <button type="button" class="btn-xs-ghost">
-                        <span data-i18n="zh">仅保留汇总表</span><span data-i18n="en">Keep CSV Only</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="sim-composer">
-                    <span>
-                      <span data-i18n="zh">交代目标、在对话中沉淀新资源，或粘贴截图…</span>
-                      <span data-i18n="en">Hand over a goal, grow dynamic resources via chat, or paste images…</span>
-                    </span>
-                    <span style="color:var(--accent);font-weight:700">↑</span>
-                  </div>
-                </div>
-
-                <!-- Fixed-Height 5-Tab Assistant Sheet -->
-                <div class="sim-assistant-sheet">
-                  <div class="sheet-hero-mini">
-                    <img src="data:image/webp;base64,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" alt="Companion" />
-                    <div>
-                      <div style="font-size:14.5px;font-weight:700">
-                        <span data-i18n="zh">助手主页 (5-Tab 恒定高度面板)</span>
-                        <span data-i18n="en">Assistant Hub (Fixed-Height 5-Tab)</span>
-                      </div>
-                      <div style="font-size:12px;color:var(--muted)">
-                        <span data-i18n="zh">轻点头像呼出 · 断连切回手机依然完整保留</span>
-                        <span data-i18n="en">Tap avatar anytime · Preserved offline on phone</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="sheet-5tabs" role="tablist">
-                    <button type="button" class="sheet-tab-btn" data-sheet-tab="tasks">
-                      <span data-i18n="zh">事务</span><span data-i18n="en">Affairs</span>
-                    </button>
-                    <button type="button" class="sheet-tab-btn" data-sheet-tab="guard">
-                      <span data-i18n="zh">护栏</span><span data-i18n="en">Guard</span>
-                    </button>
-                    <button type="button" class="sheet-tab-btn" data-sheet-tab="browser">
-                      <span data-i18n="zh">浏览器</span><span data-i18n="en">Browser</span>
-                    </button>
-                    <button type="button" class="sheet-tab-btn" data-sheet-tab="schedules">
-                      <span data-i18n="zh">定时</span><span data-i18n="en">Cron</span>
-                    </button>
-                    <button type="button" class="sheet-tab-btn is-active" data-sheet-tab="identity">
-                      <span data-i18n="zh">资源池</span><span data-i18n="en">Pool</span>
-                    </button>
-                  </div>
-
-                  <!-- Pane 1: Affairs & Ledger -->
-                  <div class="sheet-pane" data-sheet-pane="tasks">
-                    <div class="sheet-card">
-                      <div class="sheet-card-row">
-                        <strong><span data-i18n="zh">整理 W51 发票并归档</span><span data-i18n="en">W51 Invoice Summary</span></strong>
-                        <span class="status-pill is-run">rev #4 · Ask</span>
-                      </div>
-                      <div style="font-size:11.5px;color:var(--muted);margin-top:4px">
-                        <span data-i18n="zh">聊天内同步生成事务小卡片 · 等待归档确认</span>
-                        <span data-i18n="en">Live Affair card in chat · Awaiting confirmation</span>
-                      </div>
-                    </div>
-                    <div class="sheet-card">
-                      <div class="sheet-card-row">
-                        <strong><span data-i18n="zh">Mac × Linux 编译机并行巡检</span><span data-i18n="en">Mac × Linux Parallel Audit</span></strong>
-                        <span class="status-pill is-ok">Completed</span>
-                      </div>
-                      <div style="font-size:11.5px;color:var(--muted);margin-top:4px">
-                        <span data-i18n="zh">跨设备并行子代理 · 耗时 1.4s</span>
-                        <span data-i18n="en">Cross-device parallel subagents · 1.4s</span>
-                      </div>
-                    </div>
-                    <div class="sheet-card">
-                      <div class="sheet-card-row">
-                        <strong><span data-i18n="zh">双模连续性同步</span><span data-i18n="en">Bidirectional Continuity</span></strong>
-                        <span style="font-family:var(--font-mono);font-size:11px;color:var(--meta)">Synced</span>
-                      </div>
-                      <div style="font-size:11.5px;color:var(--muted);margin-top:4px">
-                        <span data-i18n="zh">断开电脑切回手机独立模式后，会话、网关与事务历史全部就地保留</span>
-                        <span data-i18n="en">Chats, gateways &amp; affairs stay intact when switching back to standalone phone</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Pane 2: Guardrails -->
-                  <div class="sheet-pane" data-sheet-pane="guard">
-                    <div class="sheet-card">
-                      <div style="font-weight:700;margin-bottom:8px">
-                        <span data-i18n="zh">确定性算力档位 (点击切换)</span>
-                        <span data-i18n="en">Deterministic Compute Tier</span>
-                      </div>
-                      <div class="tier-segmented">
-                        <button type="button" class="tier-btn" data-tier="saver">
-                          <span data-i18n="zh">省钱档</span><span data-i18n="en">Saver</span>
-                        </button>
-                        <button type="button" class="tier-btn is-active" data-tier="balanced">
-                          <span data-i18n="zh">均衡档</span><span data-i18n="en">Balanced</span>
-                        </button>
-                        <button type="button" class="tier-btn" data-tier="max">
-                          <span data-i18n="zh">全力档</span><span data-i18n="en">Max</span>
-                        </button>
-                      </div>
-                      <div style="font-size:11.5px;color:var(--muted);margin-top:8px">
-                        <span id="tierDescZh" data-i18n="zh">均衡档：主会话使用默认主力模型（16 步 / 160k），后台子任务自动降档省流</span>
-                        <span id="tierDescEn" data-i18n="en">Balanced: Main chat uses default model (16 steps / 160k); subagents route to Fast</span>
-                      </div>
-                    </div>
-                    <div class="sheet-card sheet-card-row">
-                      <div>
-                        <div style="font-weight:700">
-                          <span data-i18n="zh">创建资源与敏感变更前询问</span>
-                          <span data-i18n="en">Confirm Resource &amp; Local Edits</span>
-                        </div>
-                        <div style="font-size:11.5px;color:var(--muted)">
-                          <span data-i18n="zh">未经允许绝不擅自往资源库塞入预设或执行高危命令</span>
-                          <span data-i18n="en">Never stuffs unapproved items or runs risky mutations</span>
-                        </div>
-                      </div>
-                      <button type="button" class="switch-toggle is-on js-switch" aria-label="Toggle Approval"></button>
-                    </div>
-                  </div>
-
-                  <!-- Pane 3: Live CDP Browser -->
-                  <div class="sheet-pane" data-sheet-pane="browser">
-                    <div class="cdp-viewport">
-                      <div class="cdp-bar">
-                        <span>chrome://cdp-live-stream</span>
-                        <span id="cdpModeBadge" class="status-pill is-run">controlMode: agent</span>
-                      </div>
-                      <div class="cdp-screen">
-                        <div style="font-weight:700;color:var(--fg)">
-                          <span data-i18n="zh">实时浏览器工作区 (LiveWorkspace)</span>
-                          <span data-i18n="en">Live Browser Workspace (CDP)</span>
-                        </div>
-                        <div style="color:var(--fg-2)">
-                          <span id="cdpHintZh" data-i18n="zh">小海豚正在通过宿主电脑 Chrome CDP 自动操作网页，手机或桌面均可随时一键接管。</span>
-                          <span id="cdpHintEn" data-i18n="en">Telos is driving Chrome via CDP. Take over anytime from desktop or phone.</span>
-                        </div>
-                        <button type="button" id="cdpTakeoverBtn" class="btn-xs-approve" style="align-self:flex-start;margin-top:4px">
-                          <span id="cdpBtnZh" data-i18n="zh">接管操作 (Take Over)</span>
-                          <span id="cdpBtnEn" data-i18n="en">Take Over Browser</span>
-                        </button>
-                      </div>
-                    </div>
-                    <div class="sheet-card">
-                      <div class="sheet-card-row">
-                        <strong><span data-i18n="zh">复用系统 Chrome 登录态</span><span data-i18n="en">System Chrome Reuse</span></strong>
-                        <span style="font-family:var(--font-mono);font-size:11px;color:var(--ok)">30 FPS · 12ms</span>
-                      </div>
-                      <div style="font-size:11.5px;color:var(--muted);margin-top:4px">
-                        <span data-i18n="zh">遇到单点登录、滑块验证码或二次确认时，无缝在「人控」与「自控」间自由切换。</span>
-                        <span data-i18n="en">Switch seamlessly between human sign-in/2FA and autonomous CDP execution.</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Pane 4: Schedules -->
-                  <div class="sheet-pane" data-sheet-pane="schedules">
-                    <div class="sheet-card sheet-card-row">
-                      <div>
-                        <div style="font-weight:700">
-                          <span data-i18n="zh">工作日 08:30 晨间待办简报</span>
-                          <span data-i18n="en">08:30 Weekday Morning Brief</span>
-                        </div>
-                        <div style="font-family:var(--font-mono);font-size:11px;color:var(--meta)">30 8 * * 1-5 · Gen-UI Card</div>
-                      </div>
-                      <button type="button" class="switch-toggle is-on js-switch" aria-label="Toggle Cron 1"></button>
-                    </div>
-                    <div class="sheet-card sheet-card-row">
-                      <div>
-                        <div style="font-weight:700">
-                          <span data-i18n="zh">每晚 22:00 仓库编译与备份巡检</span>
-                          <span data-i18n="en">22:00 Nightly Build &amp; Backup</span>
-                        </div>
-                        <div style="font-family:var(--font-mono);font-size:11px;color:var(--meta)">0 22 * * * · Host Daemon</div>
-                      </div>
-                      <button type="button" class="switch-toggle is-on js-switch" aria-label="Toggle Cron 2"></button>
-                    </div>
-                  </div>
-
-                  <!-- Pane 5: Open Dynamic Resource Pool & Dual-Mode Devices -->
-                  <div class="sheet-pane is-active" data-sheet-pane="identity" id="simPoolPane">
-                    <div class="sheet-card sheet-card-row" id="poolDynamicItem" style="border-color:var(--accent-ring);background:var(--accent-soft)">
-                      <div>
-                        <strong><span id="poolDynTitleZh" data-i18n="zh">⏳ 待确认：DeepSeek 密钥 &amp; SOP</span><span id="poolDynTitleEn" data-i18n="en">⏳ Pending: DeepSeek Key &amp; SOP</span></strong>
-                        <div style="font-size:11.5px;color:var(--muted)">
-                          <span id="poolDynSubZh" data-i18n="zh">初始为空 · 点击左侧卡片「确认创建」沉淀入库</span>
-                          <span id="poolDynSubEn" data-i18n="en">Starts empty · Click Confirm on left card to save</span>
-                        </div>
-                      </div>
-                      <span id="poolDynBadge" class="status-pill is-run">Ask</span>
-                    </div>
-                    <div class="sheet-card sheet-card-row">
-                      <div>
-                        <strong>iPhone · SwiftUI Liquid Glass</strong>
-                        <div style="font-size:11.5px;color:var(--muted)">
-                          <span data-i18n="zh">本机独立引擎 + 局域网网关已同步</span>
-                          <span data-i18n="en">Standalone Engine + Gateway Synced</span>
-                        </div>
-                      </div>
-                      <span class="status-pill is-ok">Dual-Mode</span>
-                    </div>
-                    <div class="sheet-card sheet-card-row">
-                      <div>
-                        <strong>MacBook Pro + Ubuntu Build Box</strong>
-                        <div style="font-size:11.5px;color:var(--muted)">
-                          <span data-i18n="zh">主力宿主 + 远程电脑设备资源 (device)</span>
-                          <span data-i18n="en">Primary Host + Remote PC Resource</span>
-                        </div>
-                      </div>
-                      <span class="status-pill is-ok">Online</span>
-                    </div>
-                  </div>
-
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+    <section class="wrap tour-section" id="showcase">
+      <div class="tour-header">
+        <p class="kicker"><span lang="zh-CN">iOS 界面预览</span><span lang="en">Inside Telos for iOS</span></p>
+        <h2><span lang="zh-CN">从一句「去看日出吧」开始。</span><span lang="en">It starts with a sunrise.</span></h2>
       </div>
-    </section>
-
-    <!-- Why Telos Comparison (#why) -->
-    <section id="why" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">
-            <span data-i18n="zh">为什么选择 Telos？</span>
-            <span data-i18n="en">Why Choose Telos?</span>
-          </h2>
-          <p class="section-desc">
-            <span data-i18n="zh">兼具新一代个人伴侣（如 Meta Muse）的灵动交互与随手可用的移动端体验，同时守住开源审计、本机直连与零订阅绑定的底线。</span>
-            <span data-i18n="en">Combines the fluid companion UX of cloud agents with standalone mobile freedom, full local computer control, and 100% data sovereignty.</span>
-          </p>
-        </div>
-
-        <div class="compare-wrap">
-          <table class="compare-table">
-            <thead>
-              <tr>
-                <th><span data-i18n="zh">核心维度</span><span data-i18n="en">Dimension</span></th>
-                <th><span data-i18n="zh">闭源云端个人代理</span><span data-i18n="en">Closed Cloud Agents</span></th>
-                <th><span data-i18n="zh">传统本地 Agent / CLI</span><span data-i18n="en">Legacy Local CLIs</span></th>
-                <th class="col-telos">Telos (Apache 2.0)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="col-dim"><span data-i18n="zh">手机与电脑关系</span><span data-i18n="en">Phone &amp; Desktop</span></td>
-                <td class="col-muted"><span data-i18n="zh">纯云端运行，无法触达你的本地电脑</span><span data-i18n="en">Cloud-only; cut off from your computers</span></td>
-                <td class="col-muted"><span data-i18n="zh">必须先折腾电脑服务端，断连即变空白</span><span data-i18n="en">Requires desktop server first; blank offline</span></td>
-                <td class="col-telos"><strong><span data-i18n="zh">iPhone 免电脑独立运行 + 连电脑满血进化 + 断连双向无感同步</span><span data-i18n="en">Standalone iPhone SwiftUI + Supercharged PC pairing + Seamless sync</span></strong></td>
-              </tr>
-              <tr>
-                <td class="col-dim"><span data-i18n="zh">开放式动态资源库</span><span data-i18n="en">Dynamic Resources</span></td>
-                <td class="col-muted"><span data-i18n="zh">仅限官方固定连接器，无法自定义</span><span data-i18n="en">Fixed vendor connectors only</span></td>
-                <td class="col-muted"><span data-i18n="zh">预塞僵死列表或手改繁琐 JSON 配置</span><span data-i18n="en">Hardcoded presets or manual JSON edits</span></td>
-                <td class="col-telos"><strong><span data-i18n="zh">初始干净为空，随对话确认沉淀模型、密钥、远程电脑、SOP 与任意自定义类型</span><span data-i18n="en">Starts empty; grows via chat across models, keys, PCs, SOPs &amp; custom types</span></strong></td>
-              </tr>
-              <tr>
-                <td class="col-dim"><span data-i18n="zh">聊天流交互体验</span><span data-i18n="en">In-Chat Generative UI</span></td>
-                <td class="col-muted"><span data-i18n="zh">封闭黑盒卡片，无法扩展自有资源</span><span data-i18n="en">Closed proprietary cards</span></td>
-                <td class="col-muted"><span data-i18n="zh">纯文本日志刷屏，缺乏直观状态操控</span><span data-i18n="en">Wall-of-text terminal logs</span></td>
-                <td class="col-telos"><strong><span data-i18n="zh">原生 Generative UI 小卡片：聊天内直接确认、开关、编辑资源与追踪事务/定时</span><span data-i18n="en">Native Generative UI cards: confirm, toggle &amp; edit resources/tasks right in chat</span></strong></td>
-              </tr>
-              <tr>
-                <td class="col-dim"><span data-i18n="zh">本机编译与浏览器</span><span data-i18n="en">Local &amp; Browser</span></td>
-                <td class="col-muted"><span data-i18n="zh">无法编译本地工程或访问家庭内网</span><span data-i18n="en">Cannot build local repos or reach LAN</span></td>
-                <td class="col-muted"><span data-i18n="zh">遇到扫码登录/验证码难以可视化接管</span><span data-i18n="en">Stuck on visual SSO logins &amp; 2FA</span></td>
-                <td class="col-telos"><strong><span data-i18n="zh">全能主脑直连极简 Bash + 跨设备并行子代理 + CDP 实时浏览器一键接管</span><span data-i18n="en">Direct local Bash + Cross-device subagents + 1-click CDP browser takeover</span></strong></td>
-              </tr>
-              <tr>
-                <td class="col-dim"><span data-i18n="zh">数据主权与密钥安全</span><span data-i18n="en">Data &amp; Vault Security</span></td>
-                <td class="col-muted"><span data-i18n="zh">记忆与密钥托管在第三方服务器</span><span data-i18n="en">Memories &amp; keys held on vendor servers</span></td>
-                <td class="col-muted"><span data-i18n="zh">常见明文 .env 落盘，易泄露进上下文</span><span data-i18n="en">Plaintext .env files exposed to prompts</span></td>
-                <td class="col-telos"><strong><span data-i18n="zh">100% 纯文本 Markdown 记忆 + Keychain/DPAPI AES-256 加密与 $ENV 零明文注入</span><span data-i18n="en">Local Markdown memory + Keychain/DPAPI AES-256 vault &amp; zero-plaintext $ENV injection</span></strong></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- Core Architecture & Capabilities (#architecture) -->
-    <section id="architecture" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">
-            <span data-i18n="zh">极简内核，随对话自由生长</span>
-            <span data-i18n="en">Minimalist Harness. Organically Extensible.</span>
-          </h2>
-          <p class="section-desc">
-            <span data-i18n="zh">不引入笨重黑盒编排框架。手机本机引擎与桌面 ~300 KB 守护进程共享同一套开放协议、生成式卡片与安全边界。</span>
-            <span data-i18n="en">Zero bloated frameworks. Both the standalone iOS engine and ~300 KB desktop daemon share one clean protocol, Gen-UI spec, and security boundary.</span>
-          </p>
-        </div>
-
-        <div class="bento-grid">
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/></svg>
+      <div class="story">
+        <div class="steps">
+          <details name="story" data-page="chat">
+            <summary><span class="index">01</span><span lang="zh-CN">把想法聊成计划</span><span lang="en">Make a plan in chat</span><svg class="ic i-right" aria-hidden="true" viewBox="0 0 24 24"><use href="#right"/></svg></summary>
+            <div class="answer">
+              <p><span lang="zh-CN">“周六想去海边看日出。”</span><span lang="en">“Let’s catch the sunrise on Saturday.”</span></p>
+              <p><span lang="zh-CN">几点出门，走哪条路，到灯塔还剩多久？小海豚把行程排成一张卡片，时间一目了然。</span><span lang="en">Telos lays out the walk to the lighthouse on a single card. See when to leave and how much time you’ll have before sunrise.</span></p>
+              <a href="assets/chat-light.webp" data-shot="chat"><span lang="zh-CN">放大查看主聊</span><span lang="en">View Chat</span><svg class="ic i-plus" aria-hidden="true" viewBox="0 0 24 24"><use href="#plus"/></svg></a>
             </div>
-            <h3 class="bento-title">
-              <span data-i18n="zh">双模原生 iOS：免电脑独立跑 + 连电脑满血同步</span>
-              <span data-i18n="en">Dual-Mode Native SwiftUI iOS &amp; Continuity</span>
-            </h3>
-            <p class="bento-text">
-              <span data-i18n="zh">100% 纯 SwiftUI + Liquid Glass 打造。出门在外无需电脑服务端即可独立流式对话、沉淀记忆与动态资源；回到局域网或通过远程通道连上电脑后自动同步模型网关（智能适配局域网 IP）、合并增量对话，并解锁电脑终端编译与实时浏览器。</span>
-              <span data-i18n="en">100% pure SwiftUI + Liquid Glass. Run standalone on iPhone anywhere with on-device streaming, memory, and MCP; pair with your computer to unlock terminal builds &amp; CDP browser while bidirectionally syncing gateways, chats, and resources.</span>
-            </p>
-            <div class="bento-tags">
-              <span class="code-tag">LocalStandaloneEngine</span>
-              <span class="code-tag">Liquid Glass</span>
-              <span class="code-tag">Gateway &amp; Chat Continuity</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M3 12h18"/><rect x="4" y="4" width="16" height="16" rx="4"/></svg>
-            </div>
-            <h3 class="bento-title">
-              <span data-i18n="zh">开放式动态资源库：初始为空，随对话沉淀</span>
-              <span data-i18n="en">Open Dynamic Resource Pool</span>
-            </h3>
-            <p class="bento-text">
-              <span data-i18n="zh">拒绝僵化固定的预置列表。资源库初始化完全干净为空；当对话中出现单元模型、API Key、远程 Linux/macOS/Windows 电脑、工作流技能 SOP 或任何自定义类型（数据库、Webhook、提示词模板等）时，助手主动询问并在你确认后统一抽象纳管。</span>
-              <span data-i18n="en">Starts completely clean with zero pre-stuffed clutter. As you chat, Telos proposes and saves unified resources — unit models, encrypted API keys, remote Linux/macOS/Windows machines, workflow SOPs, or any custom category you invent.</span>
-            </p>
-            <div class="bento-tags">
-              <span class="code-tag">model · api_key</span>
-              <span class="code-tag">device · skill</span>
-              <span class="code-tag">custom kind + fields</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10h6M7 14h10"/></svg>
-            </div>
-            <h3 class="bento-title">
-              <span data-i18n="zh">聊天流原生 Generative UI 交互小卡片</span>
-              <span data-i18n="en">Native In-Chat Generative UI Cards</span>
-            </h3>
-            <p class="bento-text">
-              <span data-i18n="zh">在桌面与手机聊天消息流中原生渲染与实时状态双向绑定的交互小卡片：一键确认或拒绝动态资源提议、就地开关/编辑已建资源、勾选完成事务、启停或立即运行定时任务，以及渲染带快捷动作按钮的通用动态卡片。</span>
-              <span data-i18n="en">Renders live-bound interactive cards right inside the message stream: approve resource proposals into persistent toggleable/editable cards, complete affairs in one tap, trigger Cron jobs, or emit custom interactive metric &amp; action cards.</span>
-            </p>
-            <div class="bento-tags">
-              <span class="code-tag">propose_resource</span>
-              <span class="code-tag">render_ui_card</span>
-              <span class="code-tag">Live Two-Way Binding</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-            </div>
-            <h3 class="bento-title">
-              <span data-i18n="zh">全能主脑直连 + 多电脑并行子代理</span>
-              <span data-i18n="en">Omni Main Agent &amp; Multi-Computer Subagents</span>
-            </h3>
-            <p class="bento-text">
-              <span data-i18n="zh">主智能体原生直持极简 Bash、文件读写、CDP 实时浏览器与 MCP 工具，零多跳上下文折损；同时可将多台 Linux / macOS / Windows 电脑注册为设备资源，通过 <code>spawn_subagents</code> 并发调度跨机器编译与巡检。</span>
-              <span data-i18n="en">The main agent directly wields local Bash, file I/O, live CDP browser, and MCP tools for maximum KV-cache coherence — while treating extra Linux, macOS, and Windows machines as device resources via <code>spawn_subagents</code>.</span>
-            </p>
-            <div class="bento-tags">
-              <span class="code-tag">bash · browser_act</span>
-              <span class="code-tag">spawn_subagents</span>
-              <span class="code-tag">targetDeviceId</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
-            </div>
-            <h3 class="bento-title">
-              <span data-i18n="zh">代码级确定性三档算力护栏</span>
-              <span data-i18n="en">Deterministic 3-Tier Compute Guardrails</span>
-            </h3>
-            <p class="bento-text">
-              <span data-i18n="zh">拒绝让大模型盲猜预算。引擎按「省钱档 / 均衡档 / 全力档」精准控制模型梯队与最大步数/Token 上限，支持一键探测 OpenAI、Anthropic、Ollama 网关及内置常用连接器扩展。</span>
-              <span data-i18n="en">Code-level routing maps Saver (8 steps/60k), Balanced (16 steps/160k), and Max (28 steps/400k) across auto-discovered OpenAI, Anthropic, and Ollama gateways plus curated MCP connector presets.</span>
-            </p>
-            <div class="bento-tags">
-              <span class="code-tag">saver · 60k</span>
-              <span class="code-tag">balanced · 160k</span>
-              <span class="code-tag">max · 400k</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-            </div>
-            <h3 class="bento-title">
-              <span data-i18n="zh">四级多通道漫游与事件溯源真状态</span>
-              <span data-i18n="en">4-Tier Smart Roaming &amp; Event-Sourced Truth</span>
-            </h3>
-            <p class="bento-text">
-              <span data-i18n="zh">扫码一次自动记忆全部可达路由，按「局域网直连 → Tailscale → 公网 HTTPS 隧道 → Telos Relay 中继」无感故障切换；单一 NDJSON 事件流驱动全端实时重放与断线增量合并。</span>
-              <span data-i18n="en">One QR scan remembers every route and fails over seamlessly across LAN → Tailscale → Public HTTPS Tunnel → Telos Relay, backed by an append-only NDJSON event log.</span>
-            </p>
-            <div class="bento-tags">
-              <span class="code-tag">LAN → Tailscale</span>
-              <span class="code-tag">HTTPS → Telos Relay</span>
-              <span class="code-tag">NDJSON Ledger</span>
-            </div>
-          </article>
-        </div>
-
-        <!-- Layered Architecture Visual -->
-        <div class="arch-diagram-card">
-          <div class="arch-layers">
-            <div class="arch-layer">
-              <div class="arch-layer-name">
-                <span data-i18n="zh">全端双模交互层 (Surfaces)</span>
-                <span data-i18n="en">Dual-Mode Client Surfaces</span>
-              </div>
-              <div class="arch-nodes">
-                <span class="arch-node">iOS Pure SwiftUI (Standalone + Continuity)</span>
-                <span class="arch-node">macOS / Windows Electron</span>
-                <span class="arch-node">iPhone Full-Screen PWA (QR Pair)</span>
-                <span class="arch-node">Android &amp; Telos CLI</span>
-              </div>
-            </div>
-
-            <div class="arch-layer is-core">
-              <div class="arch-layer-name">
-                <span data-i18n="zh">核心守护进程与漫游层 (~300 KB)</span>
-                <span data-i18n="en">Daemon &amp; 4-Tier Roaming (~300 KB)</span>
-              </div>
-              <div class="arch-nodes">
-                <span class="arch-node">LAN → Tailscale → HTTPS → Telos Relay</span>
-                <span class="arch-node">Omni Main Agent + 3-Tier Router</span>
-                <span class="arch-node">In-Chat Generative UI Protocol</span>
-                <span class="arch-node">~/.telos/ Memory &amp; Keychain Vault</span>
-                <span class="arch-node">Cron + Bidirectional Mobile Sync</span>
-              </div>
-            </div>
-
-            <div class="arch-layer">
-              <div class="arch-layer-name">
-                <span data-i18n="zh">开放式动态资源库 (Empty-Init Pool)</span>
-                <span data-i18n="en">Open Dynamic Resource Pool</span>
-              </div>
-              <div class="arch-nodes">
-                <span class="arch-node">Unit Models (OpenAI / Claude / Ollama)</span>
-                <span class="arch-node">Encrypted API Keys ($ENV_NAME Inject)</span>
-                <span class="arch-node">Single Bash &amp; Live Chrome CDP</span>
-                <span class="arch-node">Workflow Skills &amp; SOPs</span>
-                <span class="arch-node">Remote Computers (Linux / macOS / Win)</span>
-                <span class="arch-node">Custom Kinds &amp; Preset MCPs</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Memory & Vault Sovereignty (#sovereignty) -->
-    <section id="sovereignty" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">
-            <span data-i18n="zh">透明可读的记忆，零明文暴露的密钥保险箱</span>
-            <span data-i18n="en">Human-Readable Memory. Zero-Plaintext Secret Vault.</span>
-          </h2>
-          <p class="section-desc">
-            <span data-i18n="zh">你的个人习惯与长期记忆以纯文本 Markdown 存于本机 <code>~/.telos/</code>，而对话沉淀的每一个 API Key 均经系统钥匙串加密并按环境变量静默注入。</span>
-            <span data-i18n="en">Your persona and memories live as plain Markdown in <code>~/.telos/</code>, while every API key saved via chat is sealed in OS Keychain and injected silently as <code>$ENV_NAME</code>.</span>
-          </p>
-        </div>
-
-        <div class="sov-grid">
-          <div class="explorer-card">
-            <div class="explorer-tabs" role="tablist">
-              <button type="button" class="file-tab is-active" data-mem-file="SOUL.md">SOUL.md</button>
-              <button type="button" class="file-tab" data-mem-file="USER.md">USER.md</button>
-              <button type="button" class="file-tab" data-mem-file="MEMORY.md">MEMORY.md</button>
-              <button type="button" class="file-tab" data-mem-file="settings.json">Vault &amp; Dynamic Keys</button>
-            </div>
-            <pre id="explorerOutput" class="explorer-body"></pre>
-          </div>
-
-          <div class="security-stack">
-            <div class="sec-item">
-              <h3>
-                <span data-i18n="zh">1 · 零明文凭证库与 $ENV 静默注入</span>
-                <span data-i18n="en">1 · Keychain Vault &amp; Silent $ENV Injection</span>
-              </h3>
-              <p>
-                <span data-i18n="zh">模型网关密钥、MCP 令牌与动态沉淀的 API Key 全部以 AES-256-GCM 密文存储（macOS / iOS Keychain 与 Windows DPAPI 托管）；执行脚本时自动注入 <code>$ENV_NAME</code>，明文永不进入大模型上下文。</span>
-                <span data-i18n="en">Gateway keys, MCP tokens, and chat-created API keys are sealed with AES-256-GCM via macOS/iOS Keychain or Windows DPAPI, and injected into subprocesses as <code>$ENV_NAME</code> without ever exposing plaintext to LLM prompts.</span>
-              </p>
-            </div>
-
-            <div class="sec-item">
-              <h3>
-                <span data-i18n="zh">2 · 隐私分舱与提示词注入隔离</span>
-                <span data-i18n="en">2 · Privacy Partitioning &amp; Injection Defense</span>
-              </h3>
-              <p>
-                <span data-i18n="zh">人物与群组记忆独立建档（<code>people/</code> 与 <code>groups/</code>），绝不在无关会话泄露私人背景；外部网页与文档内容严格作为纯数据沙箱隔离。</span>
-                <span data-i18n="en">People and group memories stay isolated with auto-indexed catalogs, while untrusted web pages and documents are strictly isolated against prompt injection.</span>
-              </p>
-            </div>
-
-            <div class="sec-item">
-              <h3>
-                <span data-i18n="zh">3 · 一次性多通道智能扫码与无感延续</span>
-                <span data-i18n="en">3 · Single-Use Multi-Route QR &amp; Safe Sync</span>
-              </h3>
-              <p>
-                <span data-i18n="zh">5 分钟单次有效的智能配对码同时编码局域网、Tailscale、公网隧道与中继地址，安全完成移动端会话鉴权与网关密钥同步，不在 URL 暴露长期口令。</span>
-                <span data-i18n="en">Single-use 5-minute pairing QR bundles LAN, Tailscale, HTTPS tunnel, and Relay routes while issuing safe credentials without exposing long-lived secrets in URLs.</span>
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Cross-Platform Quick Start (#download) -->
-    <section id="download" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">
-            <span data-i18n="zh">30 秒启动你的专属 Telos</span>
-            <span data-i18n="en">Launch Your Telos in 30 Seconds</span>
-          </h2>
-          <p class="section-desc">
-            <span data-i18n="zh">既可直接在 iPhone 上免电脑独立开跑，也可部署在主力 Mac / Windows 或 24×7 NAS 上全端联动。</span>
-            <span data-i18n="en">Start standalone right on your iPhone, run natively on macOS &amp; Windows, or self-host 24/7 with Docker.</span>
-          </p>
-        </div>
-
-        <div class="deploy-card">
-          <div class="deploy-tabs" role="tablist">
-            <button type="button" class="deploy-tab is-active" data-deploy-tab="desktop">
-              <span data-i18n="zh">macOS &amp; Windows 桌面端</span>
-              <span data-i18n="en">macOS &amp; Windows</span>
-            </button>
-            <button type="button" class="deploy-tab" data-deploy-tab="mobile">
-              <span data-i18n="zh">iPhone 原生双模 / 免签 PWA</span>
-              <span data-i18n="en">Dual-Mode iOS &amp; PWA</span>
-            </button>
-            <button type="button" class="deploy-tab" data-deploy-tab="docker">
-              <span data-i18n="zh">Docker 一键自托管</span>
-              <span data-i18n="en">Docker (NAS / VPS)</span>
-            </button>
-            <button type="button" class="deploy-tab" data-deploy-tab="cli">
-              <span data-i18n="zh">CLI 终端直连</span>
-              <span data-i18n="en">CLI Terminal</span>
-            </button>
-          </div>
-
-          <!-- Desktop -->
-          <div class="deploy-pane is-active" data-deploy-pane="desktop">
-            <div>
-              <h3 style="margin:0 0 10px;font-size:21px">
-                <span data-i18n="zh">本地运行或一键打包原生安装包</span>
-                <span data-i18n="en">Run Locally or Build Native Desktop Installers</span>
-              </h3>
-              <p style="margin:0 0 16px;color:var(--fg-2);font-size:14.5px">
-                <span data-i18n="zh">基于 Node.js ≥ 22 与 pnpm。支持开发热重载直接体验，或一键生成内置陶瓷小白鲸图标的 macOS <code>.dmg</code> 与 Windows <code>.exe</code> 安装程序。</span>
-                <span data-i18n="en">Powered by Node.js ≥ 22 and pnpm. Start instantly in dev mode or package native macOS <code>.dmg</code> and Windows <code>.exe</code> installers with the ceramic beluga icon.</span>
-              </p>
-              <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <span class="code-tag">macOS Apple Silicon &amp; Intel</span>
-                <span class="code-tag">Windows 10 / 11</span>
-                <span class="code-tag">Live CDP + Cron Daemon</span>
-              </div>
-            </div>
-            <div class="cmd-box">
-              <button type="button" class="copy-btn" data-copy-target="cmdDesktop">Copy</button>
-              <pre id="cmdDesktop" style="margin:0">git clone https://github.com/catnuko/Telos.git
-cd Telos &amp;&amp; pnpm install
-
-# 启动本地守护进程 (:8787) 与桌面界面
-pnpm dev:desktop
-
-# 或打包原生安装包 (.dmg / .exe)
-pnpm package:mac
-pnpm package:win</pre>
-            </div>
-          </div>
-
-          <!-- Mobile -->
-          <div class="deploy-pane" data-deploy-pane="mobile">
-            <div>
-              <h3 style="margin:0 0 10px;font-size:21px">
-                <span data-i18n="zh">纯原生 SwiftUI 双模客户端 &amp; 免证书全屏 PWA</span>
-                <span data-i18n="en">Pure SwiftUI Dual-Mode App &amp; Zero-Cert PWA</span>
-              </h3>
-              <ol style="margin:0 0 14px;padding-left:20px;color:var(--fg-2);font-size:14.5px;line-height:1.75">
-                <li>
-                  <span data-i18n="zh"><strong>纯原生 SwiftUI + Liquid Glass iOS 客户端</strong>：运行 <code>./mobile/ios/install-device.sh</code> 即可无线编译上机——<strong>无需安装电脑服务端即可独立运行</strong>，也可随时扫码连电脑自动同步局域网网关、历史对话与动态资源；</span>
-                  <span data-i18n="en"><strong>Pure SwiftUI + Liquid Glass iOS App</strong>: Run <code>./mobile/ios/install-device.sh</code> — works <strong>standalone on iPhone with no PC server</strong>, or scan QR anytime to unlock desktop terminal/browser with full gateway &amp; chat sync;</span>
-                </li>
-                <li>
-                  <span data-i18n="zh"><strong>免开发者证书全屏 PWA</strong>：在电脑端 <strong>设置 → 移动端</strong> 生成 5 分钟配对码，用 iPhone 相机扫码后点 Safari <strong>「分享 → 添加到主屏幕」</strong> 即可零掉签全屏使用。</span>
-                  <span data-i18n="en"><strong>Zero-Cert Full-Screen PWA</strong>: Generate a 5-minute pairing QR in desktop <strong>Settings → Mobile</strong>, scan with iPhone Camera, and tap <strong>Share → Add to Home Screen</strong>.</span>
-                </li>
-              </ol>
-            </div>
-            <div class="qr-demo-box">
-              <svg width="132" height="132" viewBox="0 0 120 120" fill="none" aria-label="QR Pairing Illustration" style="border-radius:14px;background:#fff;padding:10px;box-shadow:var(--shadow-sm)">
-                <rect x="10" y="10" width="30" height="30" rx="4" stroke="#121a24" stroke-width="6"/>
-                <rect x="19" y="19" width="12" height="12" rx="2" fill="#0071e3"/>
-                <rect x="80" y="10" width="30" height="30" rx="4" stroke="#121a24" stroke-width="6"/>
-                <rect x="89" y="19" width="12" height="12" rx="2" fill="#0071e3"/>
-                <rect x="10" y="80" width="30" height="30" rx="4" stroke="#121a24" stroke-width="6"/>
-                <rect x="19" y="89" width="12" height="12" rx="2" fill="#0071e3"/>
-                <rect x="50" y="14" width="8" height="8" fill="#121a24"/>
-                <rect x="62" y="22" width="8" height="16" fill="#121a24"/>
-                <rect x="48" y="48" width="24" height="24" rx="6" fill="#0071e3"/>
-                <circle cx="60" cy="60" r="6" fill="#ffffff"/>
-                <rect x="14" y="52" width="22" height="8" fill="#121a24"/>
-                <rect x="82" y="52" width="24" height="8" fill="#121a24"/>
-                <rect x="52" y="82" width="10" height="24" fill="#121a24"/>
-                <rect x="70" y="82" width="16" height="10" fill="#121a24"/>
-                <rect x="92" y="92" width="16" height="16" rx="3" fill="#0071e3"/>
-              </svg>
-              <div style="margin-top:10px;font-size:12.5px;font-weight:600;color:var(--fg)">
-                <span data-i18n="zh">独立运行 + 四级智能扫码协同</span>
-                <span data-i18n="en">Standalone + 4-Tier Smart Pairing</span>
-              </div>
-              <div style="font-size:11.5px;color:var(--muted)">LAN · Tailscale · HTTPS · Relay</div>
-            </div>
-          </div>
-
-          <!-- Docker -->
-          <div class="deploy-pane" data-deploy-pane="docker">
-            <div>
-              <h3 style="margin:0 0 10px;font-size:21px">
-                <span data-i18n="zh">在 NAS 或私有云 VPS 上 7×24 小时常驻</span>
-                <span data-i18n="en">24/7 Self-Hosting on Your NAS or Private VPS</span>
-              </h3>
-              <p style="margin:0 0 16px;color:var(--fg-2);font-size:14.5px">
-                <span data-i18n="zh">一条命令拉起容器，记忆库与工作区自动持久化在 <code>telos_home</code> 与 <code>telos_workspace</code> 数据卷中，内置 <code>/api/health</code> 健康检查探针。</span>
-                <span data-i18n="en">One command spins up Telos with persistent <code>telos_home</code> and <code>telos_workspace</code> Docker volumes plus built-in <code>/api/health</code> readiness probes.</span>
-              </p>
-            </div>
-            <div class="cmd-box">
-              <button type="button" class="copy-btn" data-copy-target="cmdDocker">Copy</button>
-              <pre id="cmdDocker" style="margin:0">git clone https://github.com/catnuko/Telos.git
-cd Telos
-
-TELOS_ACCESS_TOKEN=your_secret_token docker compose up -d</pre>
-            </div>
-          </div>
-
-          <!-- CLI -->
-          <div class="deploy-pane" data-deploy-pane="cli">
-            <div>
-              <h3 style="margin:0 0 10px;font-size:21px">
-                <span data-i18n="zh">在终端里随手派活，与图形界面共享同一状态</span>
-                <span data-i18n="en">Dispatch Tasks from Your Shell</span>
-              </h3>
-              <p style="margin:0 0 16px;color:var(--fg-2);font-size:14.5px">
-                <span data-i18n="zh">CLI 接入同一本地守护进程事件流——在终端一句话派发目标，转身就能在手机或桌面窗口里查看实时进度。</span>
-                <span data-i18n="en">The CLI connects to the exact same local daemon stream — fire off a task in terminal and follow or approve it from your phone.</span>
-              </p>
-            </div>
-            <div class="cmd-box">
-              <button type="button" class="copy-btn" data-copy-target="cmdCli">Copy</button>
-              <pre id="cmdCli" style="margin:0">pnpm cli -- send "统计工作区最近一周改动并生成摘要"
-pnpm cli -- tasks
-pnpm cli -- status</pre>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- FAQ Section -->
-    <section class="section" style="padding-top:24px">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">
-            <span data-i18n="zh">常见问题</span>
-            <span data-i18n="en">Frequently Asked Questions</span>
-          </h2>
-        </div>
-
-        <div class="faq-list">
-          <details class="faq-item" open>
-            <summary>
-              <span>
-                <span data-i18n="zh">使用手机端 APP 之前，必须先在电脑上安装服务端吗？断开电脑后数据会消失吗？</span>
-                <span data-i18n="en">Do I have to install a desktop server before using the iPhone app, and what happens when I disconnect?</span>
-              </span>
-              <span>+</span>
-            </summary>
-            <p>
-              <span data-i18n="zh">完全不需要。Telos 原生 SwiftUI iOS 客户端内置本机轻量引擎（<code>LocalStandaloneEngine</code>），只在手机上也能完整进行流式对话、维护记忆、创建动态资源与调用云端连接器。当你连上电脑后，即可额外解锁电脑终端编译、实时浏览器与后台 Cron，且电脑上的模型网关（自动适配局域网 IP）、聊天记录、记忆与资源会实时镜像至手机——断开电脑后切回手机，所有内容依然保留，仅依赖电脑终端的任务会优雅提示需连电脑运行。</span>
-              <span data-i18n="en">Not at all. The native SwiftUI iOS app ships an on-device runtime (<code>LocalStandaloneEngine</code>) so you can chat, build memory, manage dynamic resources, and call cloud MCPs standalone on iPhone. Pairing a computer unlocks desktop terminal builds, live Chrome CDP, and 24/7 Cron while mirroring gateways, chats, memories, and resources onto your phone — so disconnecting never wipes your mobile state.</span>
-            </p>
           </details>
-
-          <details class="faq-item">
-            <summary>
-              <span>
-                <span data-i18n="zh">「开放式动态资源库」和传统固定插件列表有什么区别？</span>
-                <span data-i18n="en">How is the Open Dynamic Resource Pool different from fixed plugin lists?</span>
-              </span>
-              <span>+</span>
-            </summary>
-            <p>
-              <span data-i18n="zh">Telos 的资源库初始化完全为空，绝不强塞改不掉的预置项。在日常对话中，当助手识别到可复用的单元模型、API Key、远程 Linux/macOS/Windows 电脑、工作流技能 SOP 或你自定义的任意类型资源时，会在聊天流中弹出 Generative UI 小卡片征求你的确认，创建后支持随时开关、编辑字段与安全注入环境变量。</span>
-              <span data-i18n="en">Your resource pool starts 100% empty with zero uneditable bloat. Whenever a reusable model, API key, remote computer, workflow SOP, or any custom resource type comes up in chat, Telos renders an inline Generative UI confirmation card — once approved, it becomes a live, toggleable, editable resource.</span>
-            </p>
+          <details name="story" data-page="goals" open>
+            <summary><span class="index">02</span><span lang="zh-CN">把每周的事交给它</span><span lang="en">Set a weekly routine</span><svg class="ic i-right" aria-hidden="true" viewBox="0 0 24 24"><use href="#right"/></svg></summary>
+            <div class="answer">
+              <p><span lang="zh-CN">“每周五帮我看看周末的天气。”</span><span lang="en">“Check the weekend forecast every Friday.”</span></p>
+              <p><span lang="zh-CN">连上常开的电脑，让 Telos 每周五发来天气和日出时间。在「事务」里查看下次运行时间，随时调整计划。</span><span lang="en">A connected computer can check the forecast and sunrise times every Friday. Open Tasks to see the next run or change the schedule.</span></p>
+              <a href="assets/goals-light.webp" data-shot="goals"><span lang="zh-CN">放大查看事务</span><span lang="en">View Tasks</span><svg class="ic i-plus" aria-hidden="true" viewBox="0 0 24 24"><use href="#plus"/></svg></a>
+            </div>
           </details>
-
-          <details class="faq-item">
-            <summary>
-              <span>
-                <span data-i18n="zh">Telos 支持接入哪些大模型服务？没有苹果付费开发者证书也能在 iPhone 上用吗？</span>
-                <span data-i18n="en">Which LLM providers are supported, and can I use Telos on iPhone without a paid Apple cert?</span>
-              </span>
-              <span>+</span>
-            </summary>
-            <p>
-              <span data-i18n="zh">原生兼容所有 OpenAI（<code>/v1/chat/completions</code>）与 Anthropic（<code>/v1/messages</code>）流式协议端点，包括官方 API、Ollama、vLLM、LM Studio 与聚合网关，一键自动探测模型列表。没有付费苹果开发者证书时，既可用个人免费 Apple ID 编译 <code>mobile/ios</code> 原生工程，也可直接扫码将电脑端 Web 界面「添加到主屏幕」作为免掉签全屏 PWA 使用。</span>
-              <span data-i18n="en">Telos natively supports OpenAI and Anthropic streaming APIs — including official endpoints, Ollama, vLLM, LM Studio, and custom gateways with 1-click model discovery. Without a paid Apple Developer account, you can either sign <code>mobile/ios</code> locally with a free Apple ID or scan the desktop QR code to install the zero-expiry full-screen Safari PWA.</span>
-            </p>
+          <details name="story" data-page="spaces">
+            <summary><span class="index">03</span><span lang="zh-CN">把好去处留在空间里</span><span lang="en">Build a little app to keep</span><svg class="ic i-right" aria-hidden="true" viewBox="0 0 24 24"><use href="#right"/></svg></summary>
+            <div class="answer">
+              <p><span lang="zh-CN">“把喜欢的拍摄地点做成地图。”</span><span lang="en">“Map my favorite spots for photos.”</span></p>
+              <p><span lang="zh-CN">告诉它你想记什么，就能做出一款自己的小应用。下次想出门，直接打开「海边拍摄地图」，接着添新地点。</span><span lang="en">Describe what you want to keep track of. Telos builds a personal mini app in Spaces. Open your photo map next time you head out and add a new spot.</span></p>
+              <a href="assets/spaces-light.webp" data-shot="spaces"><span lang="zh-CN">放大查看空间</span><span lang="en">View Spaces</span><svg class="ic i-plus" aria-hidden="true" viewBox="0 0 24 24"><use href="#plus"/></svg></a>
+            </div>
           </details>
         </div>
+        <div class="stage">
+          <div class="frame" data-frame="chat" hidden><a href="assets/chat-light.webp" class="device" data-shot="chat" aria-label="放大查看主聊" data-label="Enlarge Chat screenshot">
+          <img src="assets/chat-light.webp" width="990" height="2152" alt="Telos iOS · 主聊 / Chat" loading="lazy">
+          <span class="zoom"><svg class="ic i-plus" aria-hidden="true" viewBox="0 0 24 24"><use href="#plus"/></svg></span>
+        </a></div>
+          <div class="frame" data-frame="goals"><a href="assets/goals-light.webp" class="device" data-shot="goals" aria-label="放大查看事务" data-label="Enlarge Tasks screenshot">
+          <img src="assets/goals-light.webp" width="990" height="2152" alt="Telos iOS · 事务 / Tasks" loading="lazy">
+          <span class="zoom"><svg class="ic i-plus" aria-hidden="true" viewBox="0 0 24 24"><use href="#plus"/></svg></span>
+        </a></div>
+          <div class="frame" data-frame="spaces" hidden><a href="assets/spaces-light.webp" class="device" data-shot="spaces" aria-label="放大查看空间" data-label="Enlarge Spaces screenshot">
+          <img src="assets/spaces-light.webp" width="990" height="2152" alt="Telos iOS · 空间 / Spaces" loading="lazy">
+          <span class="zoom"><svg class="ic i-plus" aria-hidden="true" viewBox="0 0 24 24"><use href="#plus"/></svg></span>
+        </a></div>
+          <div class="selector">
+            <button data-for="chat" aria-pressed="false"><span lang="zh-CN">主聊</span><span lang="en">Chat</span></button>
+            <button data-for="goals" aria-pressed="true"><span lang="zh-CN">事务</span><span lang="en">Tasks</span></button>
+            <button data-for="spaces" aria-pressed="false"><span lang="zh-CN">空间</span><span lang="en">Spaces</span></button>
+          </div>
+        </div>
+      </div>
+      <p class="note"><span lang="zh-CN">画面来自 iPhone 模拟器中的 iOS 开发版，使用示例数据。</span><span lang="en">Captured in the iPhone simulator using a development build and sample data. The iOS interface is shown in Chinese.</span></p>
+    </section>
+    <section id="why">
+      <div class="wrap">
+        <button class="companion" aria-label="切换小海豚的表情" data-label="Change the dolphin’s expression">
+          <video muted playsinline preload="none" poster="assets/mascot/avatar.webp" width="98" height="98"></video>
+        </button>
+        <h2><span lang="zh-CN">随身带着，也能连上电脑。</span><span lang="en">On your phone. With your computer.</span></h2>
+        <div class="modes">
+          <article>
+            <svg class="ic i-phone" aria-hidden="true" viewBox="0 0 24 24"><use href="#phone"/></svg>
+            <h3><span lang="zh-CN">手机独立使用</span><span lang="en">Start on your phone</span></h3>
+            <p><span lang="zh-CN">在 iPhone 上配置模型接口，就能聊天、管理事务、创建空间。出门时，电脑可以留在家里。</span><span lang="en">Connect a model on your iPhone to chat, track tasks and create Spaces, even when your computer is off.</span></p>
+          </article>
+          <article>
+            <svg class="ic i-desktop" aria-hidden="true" viewBox="0 0 24 24"><use href="#desktop"/></svg>
+            <h3><span lang="zh-CN">扫码连接电脑</span><span lang="en">Pair a computer</span></h3>
+            <p><span lang="zh-CN">扫描电脑上的配对码，让助手处理工作区文件、操作浏览器。电脑保持在线时，它还能按计划运行任务。</span><span lang="en">Scan the pairing code to work with files and use the browser. Keep the host online to run tasks on a schedule.</span></p>
+          </article>
+          <article>
+            <svg class="ic i-sliders" aria-hidden="true" viewBox="0 0 24 24"><use href="#sliders"/></svg>
+            <h3><span lang="zh-CN">模型由你选</span><span lang="en">Choose your model</span></h3>
+            <p><span lang="zh-CN">可以用 OpenAI、Anthropic 或兼容的本地服务。对话保存在设备上，模型请求会发给你选的服务。</span><span lang="en">Use OpenAI, Anthropic or a compatible local endpoint. History lives on your devices. Requests go to your chosen provider.</span></p>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section id="download" class="wrap download">
+      <div>
+        <p class="kicker">Telos · Apache 2.0</p>
+        <h2><span lang="zh-CN">获取 Telos</span><span lang="en">Get Telos</span></h2>
+        <p><span lang="zh-CN">选择常用的设备，再接入自己的模型。</span><span lang="en">Choose a device and connect your model.</span></p>
+        <a class="text-link" href="https://github.com/catnuko/Telos/releases"><span lang="zh-CN">查看全部版本</span><span lang="en">All releases</span><svg class="ic i-upRight" aria-hidden="true" viewBox="0 0 24 24"><use href="#upRight"/></svg></a>
+      </div>
+      <div class="platforms">
+        <a href="https://github.com/catnuko/Telos#ios" data-en-href="https://github.com/catnuko/Telos/blob/main/README.en.md#ios">
+          <svg class="ic i-phone" aria-hidden="true" viewBox="0 0 24 24"><use href="#phone"/></svg>
+          <span><strong><span lang="zh-CN">iPhone</span><span lang="en">iPhone</span></strong><small><span lang="zh-CN">用 Xcode 构建并签名</span><span lang="en">Build and sign with Xcode</span></small></span>
+          <span class="go"><span lang="zh-CN">构建指南</span><span lang="en">Build guide</span><svg class="ic i-upRight" aria-hidden="true" viewBox="0 0 24 24"><use href="#upRight"/></svg></span>
+        </a>
+        <a href="https://github.com/catnuko/Telos/releases/latest">
+          <svg class="ic i-box" aria-hidden="true" viewBox="0 0 24 24"><use href="#box"/></svg>
+          <span><strong><span lang="zh-CN">Android</span><span lang="en">Android</span></strong><small><span lang="zh-CN">APK 安装包</span><span lang="en">APK installer</span></small></span>
+          <span class="go"><span lang="zh-CN">前往下载</span><span lang="en">Get the APK</span><svg class="ic i-upRight" aria-hidden="true" viewBox="0 0 24 24"><use href="#upRight"/></svg></span>
+        </a>
+        <a href="https://github.com/catnuko/Telos/releases/latest">
+          <svg class="ic i-desktop" aria-hidden="true" viewBox="0 0 24 24"><use href="#desktop"/></svg>
+          <span><strong><span lang="zh-CN">macOS</span><span lang="en">macOS</span></strong><small><span lang="zh-CN">Apple 芯片 · DMG</span><span lang="en">Apple silicon · DMG</span></small></span>
+          <span class="go"><span lang="zh-CN">前往下载</span><span lang="en">Get the DMG</span><svg class="ic i-upRight" aria-hidden="true" viewBox="0 0 24 24"><use href="#upRight"/></svg></span>
+        </a>
+        <a href="https://github.com/catnuko/Telos#自托管" data-en-href="https://github.com/catnuko/Telos/blob/main/README.en.md#self-hosting">
+          <svg class="ic i-code" aria-hidden="true" viewBox="0 0 24 24"><use href="#code"/></svg>
+          <span><strong><span lang="zh-CN">自托管</span><span lang="en">Self-hosting</span></strong><small><span lang="zh-CN">Web、Windows 和 Docker</span><span lang="en">Web, Windows and Docker</span></small></span>
+          <span class="go"><span lang="zh-CN">部署指南</span><span lang="en">Setup guide</span><svg class="ic i-upRight" aria-hidden="true" viewBox="0 0 24 24"><use href="#upRight"/></svg></span>
+        </a>
       </div>
     </section>
   </main>
-
-  <!-- Footer -->
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div style="display:flex;align-items:center;gap:10px">
-        <img src="assets/icon-512.png" alt="Telos" width="26" height="26" style="border-radius:24%" />
-        <strong>Telos</strong>
-        <span>·</span>
-        <span data-i18n="zh">把目标交给它，把数据留在你自己手里</span>
-        <span data-i18n="en">Hand Over the Goal. Keep Your Data Yours.</span>
-      </div>
-      <div style="display:flex;gap:18px;align-items:center">
-        <a href="https://github.com/catnuko/Telos" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/catnuko/Telos#readme" target="_blank" rel="noopener noreferrer">
-          <span data-i18n="zh">项目文档</span><span data-i18n="en">Documentation</span>
-        </a>
-        <a href="https://github.com/catnuko/Telos/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache License 2.0</a>
-      </div>
-    </div>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="assets/icon-512.png" width="30" height="30" alt="">Telos</a>
+    <a href="https://github.com/catnuko/Telos">GitHub</a>
+    <a href="https://github.com/catnuko/Telos/issues"><span lang="zh-CN">反馈</span><span lang="en">Issues</span></a>
+    <a href="https://github.com/catnuko/Telos/blob/main/LICENSE">Apache 2.0</a>
   </footer>
-
-  <div id="copyToast" class="toast-tip" role="status" aria-live="polite"></div>
-  <script src="app.js" defer></script>
+  <dialog aria-label="iOS 截图" data-label="iOS screenshots">
+    <div class="viewer">
+      <button id="closeView" aria-label="关闭" data-label="Close" autofocus><svg class="ic i-close" aria-hidden="true" viewBox="0 0 24 24"><use href="#close"/></svg></button>
+      <button id="prev" aria-label="上一张" data-label="Previous"><svg class="ic i-right" aria-hidden="true" viewBox="0 0 24 24"><use href="#right"/></svg></button>
+      <img id="full" alt="">
+      <button id="next" aria-label="下一张" data-label="Next"><svg class="ic i-right" aria-hidden="true" viewBox="0 0 24 24"><use href="#right"/></svg></button>
+      <div class="caption" aria-live="polite"></div>
+    </div>
+  </dialog>
 </body>
 </html>
