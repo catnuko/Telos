@@ -1,178 +1,103 @@
+<p align="center">
+  <a href="https://catnuko.github.io/Telos/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="website/assets/telos-night.jpg">
+      <img src="website/assets/telos-ios.jpg" width="100%" alt="Telos 在 iPhone 上的事务、主聊和空间界面">
+    </picture>
+  </a>
+</p>
+
 <div align="center">
-  <img src="public/icon-512.png" width="112" height="112" alt="Telos Mascot Logo" />
-  <h1>Telos</h1>
-  <p><strong>开源、可自托管的个人 AI 代理 · 把目标交给它，把数据留在你自己手里</strong></p>
-  <p><em>An Open-Source, Self-Hosted Personal AI Agent — Inspired by Muse, Built for Sovereignty.</em></p>
 
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-5b9bd5?style=flat-square" alt="Apache 2.0" /></a>
-    <img src="https://img.shields.io/badge/Node-%E2%89%A522-4ea88a?style=flat-square" alt="Node 22+" />
-    <img src="https://img.shields.io/badge/Models-OpenAI%20%7C%20Anthropic%20%7C%20Ollama-6b8fd4?style=flat-square" alt="Multi-Model" />
-    <img src="https://img.shields.io/badge/Clients-macOS%20%7C%20Windows%20%7C%20iOS%20SwiftUI%20%7C%20PWA%20%7C%20Docker-4a8fd0?style=flat-square" alt="Cross-Platform" />
-  </p>
+# Telos
 
-  <p>
-    <a href="#为什么是-telos">为什么是 Telos</a> ·
-    <a href="#界面预览">界面预览</a> ·
-    <a href="#核心理念">核心理念</a> ·
-    <a href="#30-秒快速启动">30 秒启动</a> ·
-    <a href="#手机扫码直连--免自签-ios-pwa">手机直连</a> ·
-    <a href="#docker-一键自托管">Docker 部署</a>
-  </p>
+**开源、可自托管的个人 AI 助手**
+
+[官网](https://catnuko.github.io/Telos/) · [下载](https://github.com/catnuko/Telos/releases/latest) · [快速开始](#快速开始) · [English](README.en.md)
+
 </div>
 
----
+周六想去海边拍日出？和 Telos 聊聊，它会把出发时间和路线排成一张卡片。连上常开的电脑，还可以让它每周五查一次天气。拍到喜欢的风景，就把机位加进自己的地图。
 
-## 为什么是 Telos？
-
-新一代个人 AI 代理（如 Meta Muse）证明了一件事：**AI 不该只是等你提问的聊天框，而应该是能在后台持续替你把事办完的个人代理。**
-
-但闭源云端代理有三个绕不开的遗憾：你的文件和习惯留在巨头云端、被锁死在单一模型和按月高价订阅里、且无法直接调度你自己的电脑、脚本与私有服务。
-
-**Telos**（取自希腊语 *τέλος*：目的、终点）把这套「**面向目标、后台持续推进、敏感操作前主动确认**」的个人代理体验，做成了**开源、轻量（核心守护进程仅 ~300 KB）、100% 本地自托管**的产品：
-
-| 维度 | 闭源云端个人代理（如 Muse） | **Telos（开源自托管）** |
+| 在 iPhone 上 | 可以这样说 | 接下来 |
 | --- | --- | --- |
-| **数据与记忆主权** | 留在厂商云端虚拟机 | **100% 留在你自己的电脑 / NAS / VPS** |
-| **模型与成本控制** | 绑定单一闭源模型、按月高额订阅 | **原生兼容 OpenAI / Anthropic / 本地 Ollama**，支持 `省钱 / 均衡 / 全力` 动态配额 |
-| **资源统一调度** | 仅限官方内置连接器 | **一切皆资源**：多档模型、极简 `bash`、本机无头浏览器、Cron 定时、任意外部 MCP 与远程设备 |
-| **安全刹车与凭证** | 托管在厂商黑盒权限层 | **跨端人工审批卡 + 系统钥匙串（Keychain / DPAPI）AES-256-GCM 加密凭证库** |
-| **全端无缝体验** | 依赖官方商店审核 | **macOS / Windows 桌面端 + 纯原生 SwiftUI iOS 客户端（Liquid Glass）+ 免自签 PWA + Docker + CLI** |
+| [主聊](website/assets/chat-light.webp) | 周六想去海边看日出，帮我安排一下。 | 在对话里看行程卡片，接着调整时间或路线。 |
+| [事务](website/assets/goals-light.webp) | 每周五帮我看看周末的天气。 | 查看任务进度、下次运行时间，按需暂停或修改计划。 |
+| [空间](website/assets/spaces-light.webp) | 把喜欢的拍摄地点做成地图。 | 生成一个可以反复打开、继续添加地点的小应用。 |
 
----
+图片来自 iPhone 模拟器中的 iOS 开发版，使用示例数据。[放大查看浅色和深色界面](https://catnuko.github.io/Telos/#showcase)。
 
-## 界面预览
+## 快速开始
 
-> 遵循 **「对妈妈和工程师用同一块屏幕」** 的克制设计：低饱和冷调 **晴空雾蓝浅色（Mist Porcelain）** 与 **深海雾蓝暗色（Ocean Slate）** 双主题，搭配温柔轻盈的陶瓷质感小白鲸形象，用五大清晰空间（**对话 · 目标与事务 · 后台定时 · 能力与连接 · 记忆**）替代冰冷的开发者控制台。
+当前 [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0) 提供 Android 和 Apple 芯片 Mac 安装包。iOS 需要自行签名构建。本文的移动端功能和构建步骤对应 [dev 分支](https://github.com/catnuko/Telos/tree/dev)，界面细节可能与下载版不同。
 
-<p align="center">
-  <img src="docs/images/telos-desktop-light.png" alt="Telos 桌面端（晴空雾蓝浅色主题）" width="100%" />
-</p>
+| 平台 | 安装方式 |
+| --- | --- |
+| Android | [下载 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
+| macOS · Apple silicon | [下载 DMG](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-arm64.dmg) |
+| iPhone | [用 Xcode 构建](#ios) |
+| Windows · Web · Docker | [运行源码或自托管](#自托管) |
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/telos-desktop-dark.png" alt="深海雾蓝暗色主题" />
-      <br /><sub><b>深海雾蓝暗色主题（Ocean Slate）</b> · 夜间专注不刺眼</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/telos-capabilities-space.png" alt="能力与连接统一资源池" />
-      <br /><sub><b>能力与连接空间</b> · 模型、Bash、浏览器、定时与外部 MCP 一览可控</sub>
-    </td>
-  </tr>
-</table>
+第一次使用时，在设置里添加模型接口并选择默认模型。可以使用 OpenAI、Anthropic 或兼容的本地服务。独立使用 iPhone 时，无需电脑运行 Telos。模型请求仍会发往所配置的服务，费用取决于服务提供方。
 
-<p align="center">
-  <img src="docs/images/telos-mobile-light.png" alt="Telos iPhone PWA 移动端" width="320" />
-  <br /><sub><b>移动端自适应体验（iPhone 免自签全屏 PWA）</b> · 原生质感底部导航栏 + 一键扫码配对</sub>
-</p>
+### iOS
 
----
+在 Mac 上安装 Xcode 和 XcodeGen，打开一个 iOS 17 或更高版本的模拟器，再运行以下命令。
 
-## 核心理念
+```sh
+brew install xcodegen
+git clone --branch dev https://github.com/catnuko/Telos.git
+cd Telos
+./mobile/ios/build-install.sh
+```
 
-### 1. 一切皆资源，由模型自主调度
-Telos 将**多档位大模型（快 / 均衡 / 强）、极简单一 `bash` 执行者、本机无头浏览器（自动复用系统 Chrome/Edge）、已学工作流技能、后台定时任务、外部 MCP 服务与远程设备**全部收进同一张统一资源注册表。
-你只管说清目标，主控模型根据难度与你选择的预算档位（**省钱 / 均衡 / 全力**），自主决定分配哪档模型、最多跑几步与多少 Token。
+真机安装时，在本地文件 `mobile/ios/.env.local` 中设置 `DEVELOPMENT_TEAM` 和唯一的 `PRODUCT_BUNDLE_IDENTIFIER`。连接并解锁 iPhone，从仓库根目录运行 `./mobile/ios/install-device.sh`。
 
-### 2. 关掉窗口，后台任务照跑
-守护进程采用**事件溯源（Event-Sourced）单文件日志**作为唯一真相源：
-- 所有会话、事务、定时任务与审批状态保存在本机 daemon 中，**关闭电脑窗口或切换手机，长任务与 Cron 定时追踪照常推进**；
-- 桌面端、浏览器、iPhone 与 CLI 连的是同一条实时 WebSocket / SSE 事件流。
+### 自托管
 
-### 3. 像朋友一样对话，像保险箱一样守边界
-- **多模态直接上手**：支持点击附件、直接拖拽文件、或 `⌘V / Ctrl+V` 粘贴截图；图片原生透传给 OpenAI / Anthropic 视觉模型，文档自动落盘工作区交给执行者分析。
-- **把「确认按钮」放在最醒目的地方**：涉及修改文件、运行高影响命令或超出预算档位升级强力模型时，自动挂起并同步推送审批卡到桌面与手机。
-- **零明文密钥落盘**：所有 API Key、外部 MCP Token 与远程访问口令统一使用 **AES-256-GCM** 加密存储，主密钥在 macOS 自动托管于系统钥匙串（Keychain）、Windows 使用 DPAPI。
+从源码启动 Web 和主机服务需要 Node.js 22 或更新版本以及 pnpm。已有仓库的用户可以直接在根目录运行安装和构建命令。
 
----
-
-## 30 秒快速启动
-
-### 方式 A：下载 / 本地构建桌面端（macOS & Windows）
-
-需要 Node.js ≥ 22 与 `pnpm`：
-
-```bash
-git clone https://github.com/catnuko/Telos.git
+```sh
+git clone --branch dev https://github.com/catnuko/Telos.git
 cd Telos
 pnpm install
-
-# 直接体验（守护进程 :8787 + 前端 :5173）
-pnpm dev
-
-# 或直接打包原生桌面安装包
-pnpm package:mac    # -> release/Telos-0.1.0-arm64.dmg（内置晴空小白鲸原生图标）
-pnpm package:win    # -> release/Telos-0.1.0-setup.exe & 便携版 ZIP
+pnpm build
+pnpm start
 ```
 
-> macOS 未签名本地构建安装包首次打开若遇 Gatekeeper 提示，可执行：`xattr -dr com.apple.quarantine /Applications/Telos.app`。
+打开 [本机 Web 界面](http://127.0.0.1:8787)。也可以在手机浏览器访问已配对的主机，将 Web 应用添加到主屏幕。
 
-### 方式 B：Docker 一键自托管（NAS / VPS）
+**Docker Compose**
 
-```bash
-TELOS_ACCESS_TOKEN=你的访问口令 docker compose up -d
+在仓库根目录的本地 `.env` 文件中设置 `TELOS_ACCESS_TOKEN` 为长随机口令，再运行以下命令。
+
+```sh
+docker compose up -d --build
+docker compose ps
 ```
 
-打开 `http://<服务器IP>:8787` 输入口令即可开始使用，数据自动持久化在 `telos_home` 与 `telos_workspace` 两个 Docker Volume 中（内置 `/api/health` 健康检查）。
+默认端口为 `8787`。命名卷 `telos_home` 和 `telos_workspace` 分别保存运行状态和工作区文件。远程访问请使用 HTTPS 或受信任的私有网络。
 
-### 方式 C：手机扫码直连（免自签 iOS PWA）
+## 手机与电脑如何配合
 
-无需配置 Apple 开发者证书，也不用担心 7 天掉签：
-1. 在电脑端进入 **设置 → 移动端**；
-2. 点击 **「自动生成口令并开启局域网」**，再点 **「生成手机配对二维码」**（自动识别局域网 Wi-Fi 与 Tailscale 地址）；
-3. 用 iPhone 相机扫码（5 分钟单次有效配对码，自动签发 30 天 `HttpOnly` 会话 Cookie，不暴露长期口令）；
-4. 在 Safari 点底部 **「分享 → 添加到主屏幕」**，即可获得无地址栏的全屏独立应用体验。
+- **在手机上** — 主聊保存日常对话，旁聊用于临时话题。模型、技能和自定义资料可以保存为资源，供以后使用。
+- **连接电脑** — 在电脑端设置中生成配对码，在手机「设置 → 主机与连接」中扫码。配对后可同步会话和事务，并使用主机上的文件、终端和浏览器。定时执行依赖主机保持在线。
+- **控制权限** — 可在审批界面确认或拒绝需要授权的操作。主机工具以运行 Telos 的系统用户权限执行。只连接信任的设备和服务。
 
-> 如需满血原生体验，仓库同时内置 **100% 纯 SwiftUI + Liquid Glass 原生 iOS 客户端**（支持 0 秒冷启动与多通道无感热切）及 Android 工程，见 [`mobile/README.md`](mobile/README.md)。
+<details>
+<summary>架构、开发与打包</summary>
 
-### 方式 D：CLI 终端
+SwiftUI 和 Jetpack Compose 客户端有各自的本机执行引擎。连接主机后，Fastify 服务负责协调模型调用、工具、审批和调度。Web、Electron 和 CLI 共享主机状态，服务通过事件日志恢复进度。
 
-```bash
-pnpm cli send "统计工作区里最近一周改过的文件并生成摘要"
-pnpm cli tasks
-pnpm cli status
-```
+| 用途 | 在仓库根目录运行 |
+| --- | --- |
+| Web 开发 | `pnpm dev` |
+| 桌面开发 | `pnpm dev:desktop` |
+| 检查与测试 | `pnpm typecheck` · `pnpm test` |
+| 桌面打包，在对应平台执行 | `pnpm package:mac` · `pnpm package:win` |
+| Android · JDK 17 + SDK 35 | `./mobile/android/build.sh` |
+| 主机运行时查看状态与任务 | `pnpm cli status` · `pnpm cli tasks` |
 
----
+</details>
 
-## 架构一览
-
-```text
-┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│ macOS / Win  │  │  iPhone PWA  │  │ iOS/Android  │  │   CLI 终端   │
-│  Electron 端 │  │  扫码直连端  │  │   原生外壳   │  │              │
-└──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘
-       └─────────────────┴────────┬────────┴─────────────────┘
-                       HTTP + WebSocket + SSE
-                     （可选口令 + 一次性扫码配对）
-                                  │
-                    ┌─────────────▼─────────────┐
-                    │     Telos Daemon (~300KB) │
-                    │  事件溯源日志 · 分层记忆   │
-                    │  AES-256-GCM 凭证加密库    │
-                    │  Cron 后台定时调度引擎     │
-                    │  主控 Dispatcher（动态配额）│
-                    └─────────────┬─────────────┘
-                                  │ 统一资源池（Resource Pool）
-          ┌────────────┬──────────┼──────────┬────────────┐
-          ▼            ▼          ▼          ▼            ▼
-     OpenAI /      极简单 bash  本机无头     已学流程     外部 MCP /
-    Anthropic       执行者      浏览器      Skills      远程设备
-    多档视觉模型   (res-bash)  (Chrome)                (Streamable HTTP)
-```
-
----
-
-## 参与贡献与路线图
-
-Telos 坚持 **「极简内核 + 极致体验 + 数据归己」** 的工程哲学：不引入臃肿黑盒框架，全部核心代码可读、可审计、可由个人完全掌控。
-
-- **已完成**：双协议多模型池、统一资源调度与预算护栏、极简 `bash` 执行者、无头浏览器、Cron 后台定时、Streamable HTTP 外部 MCP / 远程设备、多模态附件与视觉、加密凭证库、一键局域网与手机扫码配对、iOS PWA、Docker 一键部署、Muse 风格五空间界面与晴空/深海雾蓝双主题。
-- **下一步欢迎一起共建**：今日/本月 Token 与花费账单面板、高危命令二次风控提示、Telegram / 飞书 / 企微等主动推送通道、语音交互与 Artifact 富结果预览。
-
-欢迎提 Issue、PR 或 Star 支持！
-
-## 许可证
-
-本项目采用 [Apache License 2.0](LICENSE) 开源许可协议。
+[反馈问题](https://github.com/catnuko/Telos/issues) · [贡献代码](https://github.com/catnuko/Telos/pulls) · [Apache License 2.0](LICENSE)
