@@ -4,7 +4,7 @@ Linux x86_64 和 ARM64 共用同一个 npm 安装包，要求 glibc、Node.js 22
 
 ## 安装
 
-请先按本文末尾的「从仓库构建」生成当前版本的安装包。
+下载 [v0.2.0 Linux 离线安装包](https://github.com/catnuko/Telos/releases/download/v0.2.0/catnuko-telos-0.2.0.tgz)，也可按本文末尾的「从仓库构建」自行生成。
 
 在 Ubuntu 24.04 或 Debian 上先安装字体和字体库。用独立的普通用户运行助手，避免赋予它系统管理权限。
 

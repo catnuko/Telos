@@ -29,14 +29,16 @@ Screenshots show a development build in the iPhone simulator with sample data in
 
 ## Quick start
 
-[v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) is a source release. Build and sign iOS locally. Prebuilt installers for Android and Apple silicon Macs remain available in [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0); features and interfaces may differ from the latest source.
+[v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) includes Apple silicon macOS, Windows x64, and Linux server packages. Build and sign iOS locally. The signed Android installer is still available in [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0); its features and interface may differ from the latest source.
 
 | Platform | Get started |
 | --- | --- |
 | Android | [Download v0.1.0 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
-| macOS · Apple silicon | [Download v0.1.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-arm64.dmg) |
+| macOS · Apple silicon | [Download v0.2.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-arm64.dmg) |
 | iPhone | [Build with Xcode](#ios) |
-| Windows · Web · Docker | [Run from source or self-host](#self-hosting) |
+| Windows x64 | [Installer](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-setup.exe) · [Portable ZIP](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-win64.zip) |
+| Linux x64 / ARM64 | [Offline npm package](https://github.com/catnuko/Telos/releases/download/v0.2.0/catnuko-telos-0.2.0.tgz) · [Server deployment guide](server/README.md) |
+| Web · Docker | [Run from source or self-host](#self-hosting) |
 
 Add a model endpoint in Settings and select a default model. Use OpenAI, Anthropic or a compatible local service. The iPhone app can run without a Telos host. Requests still go to the configured provider, whose fees may apply.
 

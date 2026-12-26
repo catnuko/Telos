@@ -29,14 +29,16 @@
 
 ## 快速开始
 
-当前 [v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) 为源码发行版，iOS 请自行签名构建。Android 和 Apple 芯片 Mac 的预构建安装包目前仍为 [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0)，功能和界面可能与新版源码不同。
+当前 [v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) 提供 macOS（Apple 芯片）、Windows x64 和 Linux 服务器安装包，iOS 请自行签名构建。Android 的正式签名安装包目前仍为 [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0)，界面和功能可能与新版源码不同。
 
 | 平台 | 安装方式 |
 | --- | --- |
 | Android | [下载 v0.1.0 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
-| macOS · Apple silicon | [下载 v0.1.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-arm64.dmg) |
+| macOS · Apple silicon | [下载 v0.2.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-arm64.dmg) |
 | iPhone | [用 Xcode 构建](#ios) |
-| Windows · Web · Docker | [运行源码或自托管](#自托管) |
+| Windows x64 | [安装程序](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-setup.exe) · [便携 ZIP](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-win64.zip) |
+| Linux x64 / ARM64 | [离线 npm 安装包](https://github.com/catnuko/Telos/releases/download/v0.2.0/catnuko-telos-0.2.0.tgz) · [服务器部署指南](server/README.md) |
+| Web · Docker | [运行源码或自托管](#自托管) |
 
 第一次使用时，在设置里添加模型接口并选择默认模型。可以使用 OpenAI、Anthropic 或兼容的本地服务。独立使用 iPhone 时，无需电脑运行 Telos。模型请求仍会发往所配置的服务，费用取决于服务提供方。
 
