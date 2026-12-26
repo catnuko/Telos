@@ -1,0 +1,25 @@
+name: Smoke test v0.2.0 Linux server package
+on:
+  push:
+    branches:
+      - 'build/v0.2.0-linux-test'
+permissions:
+  contents: read
+jobs:
+  smoke-linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.2.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux browser dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1 fonts-dejavu-core fonts-noto-cjk
+      - name: Download and verify exact published artifact
+        run: |
+          curl -fsSL --retry 3 https://github.com/catnuko/Telos/releases/download/v0.2.0/catnuko-telos-0.2.0.tgz -o telos-server.tgz
+          echo 'c446bc3697e2f59958c94124174f13ce0303b449cf7d925a1e94e889419acae5  telos-server.tgz' | sha256sum -c -
+      - name: Test offline install, authentication, pairing and browser
+        run: node scripts/test-server.mjs ./telos-server.tgz
