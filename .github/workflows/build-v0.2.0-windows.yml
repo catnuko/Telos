@@ -21,12 +21,26 @@ jobs:
           cache: pnpm
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
+      - name: Install the matching Electron runtime explicitly
+        shell: pwsh
+        run: |
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path 'node_modules/electron/dist/electron.exe')) { throw 'Electron runtime missing' }
       - name: Verify source and package Windows x64
         shell: pwsh
         run: |
           if ((git rev-parse HEAD) -ne '41fabbc787ee28723360ee09d512e56fbbab04f7') { throw 'Unexpected source commit' }
-          pnpm package:win
+          pnpm build:desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/prepare-moli.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tempDir = (New-Item -ItemType Directory -Force release/tmp).FullName
+          $env:TEMP = $tempDir
+          $env:TMP = $tempDir
+          node node_modules/electron-builder/cli.js --win nsis --x64 --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path 'release/win-unpacked/*' -DestinationPath 'release/Telos-0.2.0-win64.zip' -Force
       - name: Verify installer and portable archive
         shell: pwsh
         run: |
