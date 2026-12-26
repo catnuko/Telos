@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import type {
-  BudgetPreset,
   ConnectedClientView,
   CostTier,
   DiscoveredModelOption,
@@ -34,20 +33,8 @@ const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
   { id: 'models', label: '模型资源池', hint: 'OpenAI / Anthropic' },
   { id: 'external', label: '外部服务与设备', hint: 'MCP / 远程电脑' },
   { id: 'mobile', label: '移动端', hint: '扫码配对与设备管理' },
-  { id: 'workspace', label: '预算与审批', hint: '资源分配护栏' },
+  { id: 'workspace', label: '操作审批', hint: '工作区与权限' },
   { id: 'about', label: '关于', hint: '版本与路径' },
-]
-
-const PRESETS: Array<{ value: BudgetPreset; label: string; hint: string }> = [
-  { value: 'saver', label: '省钱', hint: '优先快速低成本模型，默认最多 6 步；超额时先问你' },
-  { value: 'balanced', label: '均衡', hint: '推荐：日常用均衡档，最多 12 步；申请强力模型时弹窗确认' },
-  { value: 'max', label: '全力', hint: '允许模型按需直接动用强力档与最多 24 步' },
-]
-
-const TIER_OPTIONS: Array<{ value: ModelTier; label: string }> = [
-  { value: 'fast', label: '快速 / 省钱' },
-  { value: 'balanced', label: '均衡' },
-  { value: 'strong', label: '强力 / 深度推理' },
 ]
 
 const QUICK_TEMPLATES: Array<{
@@ -207,9 +194,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [expandedModelIds, setExpandedModelIds] = useState<Set<string>>(() => new Set())
   const [externalServers, setExternalServers] = useState<DraftExternal[]>([])
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null)
-  const [budgetPreset, setBudgetPreset] = useState<BudgetPreset>('balanced')
   const [approval, setApproval] = useState<'ask' | 'auto'>('ask')
-  const [maxSteps, setMaxSteps] = useState<number>(12)
   const [accessTokenDraft, setAccessTokenDraft] = useState('')
   const [clearAccessToken, setClearAccessToken] = useState(false)
   const [pairInfo, setPairInfo] = useState<PairCodeResult | null>(null)
@@ -283,9 +268,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       })),
     )
     setDefaultModelId(next.defaultModelId)
-    setBudgetPreset(next.budgetPreset)
     setApproval(next.approval)
-    setMaxSteps(next.maxSteps)
     setAccessTokenDraft('')
     setClearAccessToken(false)
   }
@@ -652,9 +635,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           models: payloadModels,
           externalServers: payloadExternal,
           defaultModelId,
-          budgetPreset,
           approval,
-          maxSteps,
           ...(clearAccessToken
             ? { accessToken: '' }
             : accessTokenDraft.trim()
@@ -673,7 +654,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             provider: primary?.protocol ?? 'unconfigured',
             model: primary?.model ?? '未配置',
             approval: next.approval,
-            budgetPreset: next.budgetPreset,
             ready: next.ready,
           },
         })
@@ -729,7 +709,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {state && section === 'models' && (
               <>
                 <p className="pane-lead">
-                  已保存的模型网关默认收起为简洁卡片，点击右侧详情图标即可展开修改地址、拉取模型或切换档位。
+                  已保存的模型网关默认收起为简洁卡片，点击右侧详情图标即可展开修改地址、拉取模型。
                 </p>
 
                 <div className="quick-templates">
@@ -943,19 +923,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                                   </button>
                                 </div>
                               </div>
-                              <label className="field">
-                                <span>资源档位</span>
-                                <select
-                                  value={item.tier}
-                                  onChange={(e) => updateModel(item.keyId, { tier: e.target.value as ModelTier })}
-                                >
-                                  {TIER_OPTIONS.map((opt) => (
-                                    <option key={opt.value} value={opt.value}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
                             </div>
 
                             <div className="card-actions" style={{ marginTop: 10 }}>
@@ -1010,7 +977,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <div className="card-head">
                     <span className="card-title">内置实时浏览器（自动探测）</span>
                     <span className={`badge ${state.browser?.available ? 'badge-ok' : 'badge-warn'}`}>
-                      {state.browser?.available ? '已就绪 · 支持实时接管' : '未检测到 Chrome/Edge'}
+                      {state.browser?.available ? '已就绪 · 支持实时接管' : state.browser?.supported === false ? '当前主机暂不支持' : '主机未启用或未检测到浏览器'}
                     </span>
                   </div>
                   <div className="card-path mono">{state.browser?.path ?? '—'}</div>
@@ -1141,31 +1108,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
             {state && section === 'workspace' && (
               <>
-                <p className="pane-lead">
-                  控制助手自主分配资源时的默认上限，以及涉及改文件、跑命令或升级算力时是否先问你。
-                </p>
-
                 <fieldset className="fieldset">
-                  <legend>资源预算档位</legend>
-                  <div className="segmented">
-                    {PRESETS.map((p) => (
-                      <button
-                        key={p.value}
-                        className={`seg ${budgetPreset === p.value ? 'seg-on' : ''}`}
-                        onClick={() => {
-                          setBudgetPreset(p.value)
-                          setDirty(true)
-                        }}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                  <em>{PRESETS.find((p) => p.value === budgetPreset)?.hint ?? ''}</em>
-                </fieldset>
-
-                <fieldset className="fieldset">
-                  <legend>操作与资源升级审批</legend>
+                  <legend>操作审批</legend>
                   <div className="segmented">
                     {(['ask', 'auto'] as const).map((v) => (
                       <button
@@ -1176,26 +1120,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           setDirty(true)
                         }}
                       >
-                        {v === 'ask' ? '写操作与超预算问我' : '全部自动放行'}
+                        {v === 'ask' ? '写文件和执行命令前问我' : '全部自动放行'}
                       </button>
                     ))}
                   </div>
-                  <em>推荐开启「写操作与超预算问我」：读资料不打扰，改文件、跑命令或升级强力模型前弹窗确认。</em>
                 </fieldset>
-
-                <label className="field narrow">
-                  <span>单轮默认最多几步</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={40}
-                    value={maxSteps}
-                    onChange={(e) => {
-                      setMaxSteps(Number(e.target.value))
-                      setDirty(true)
-                    }}
-                  />
-                </label>
 
                 <label className="field">
                   <span>工作区目录</span>

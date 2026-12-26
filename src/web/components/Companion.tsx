@@ -5,11 +5,99 @@ import { useStore } from '../store'
 export type CompanionMood = 'idle' | 'thinking' | 'talking' | 'happy' | 'sleeping'
 
 export const COMPANION_MOOD_LABEL: Record<CompanionMood, string> = {
-  idle: '随时待命 · 点我互动',
+  idle: '随时待命 · 点我打开助手主页',
   thinking: '正在思考并调配资源…',
   talking: '正在回应你…',
   happy: '好耶 · 随时准备下一件事',
   sleeping: '安静小憩中 · 点我唤醒',
+}
+
+export interface AssistantLiveActivity {
+  label: string
+  tone: 'neutral' | 'accent' | 'warn'
+  opensBrowser: boolean
+}
+
+/**
+ * 1:1 对齐 iOS `CompanionCenterHeaderBadge` 的实时状态胶囊文案：
+ * 根据待确认审批、浏览器接管/验证、当前运行中的工具调用与流式输出，动态返回无术语中文状态。
+ */
+export function useAssistantLiveActivity(sessionId?: string | null): AssistantLiveActivity | null {
+  const approvals = useStore((s) => s.approvals)
+  const liveBrowser = useStore((s) => s.liveBrowser)
+  const runs = useStore((s) => s.runs)
+  const tools = useStore((s) => s.tools)
+  const messages = useStore((s) => s.messages)
+
+  return useMemo(() => {
+    const pendingList = Object.values(approvals).filter((a) => a.status === 'pending')
+    if (sessionId && pendingList.some((a) => a.sessionId === sessionId)) {
+      return { label: '等待你确认', tone: 'warn', opensBrowser: false }
+    }
+    if (pendingList.length > 0) {
+      return { label: '等待你确认', tone: 'warn', opensBrowser: false }
+    }
+
+    if (liveBrowser?.active) {
+      if (liveBrowser.needsVerification || liveBrowser.controlMode === 'user') {
+        return { label: '等待你操作浏览器', tone: 'warn', opensBrowser: true }
+      }
+    }
+
+    const activeRun =
+      (sessionId
+        ? Object.values(runs).find((r) => r.sessionId === sessionId && r.status === 'running')
+        : null) ??
+      Object.values(runs).find((r) => r.status === 'running') ??
+      null
+
+    if (!activeRun) {
+      if (liveBrowser?.active) {
+        return { label: '正在查看浏览器', tone: 'accent', opensBrowser: true }
+      }
+      return null
+    }
+
+    const runningTools = Object.values(tools)
+      .filter((t) => t.runId === activeRun.id && t.status === 'running')
+      .sort((a, b) => b.startedAt - a.startedAt)
+
+    const latestTool = runningTools[0]
+    if (latestTool) {
+      const n = latestTool.name.toLowerCase()
+      if (n.includes('browser')) {
+        const label =
+          n.includes('fill') || n.includes('type')
+            ? '正在填写网页'
+            : n.includes('click') || n.includes('action')
+              ? '正在操作浏览器'
+              : '正在查看浏览器'
+        return { label, tone: 'accent', opensBrowser: true }
+      }
+      if (n.includes('send_image') || n.includes('image')) return { label: '正在准备图片', tone: 'accent', opensBrowser: false }
+      if (n.includes('web_fetch') || n.includes('read_url')) return { label: '正在读取文章', tone: 'accent', opensBrowser: false }
+      if (n.includes('fs_read') || n.includes('fs_list') || n.includes('grep')) return { label: '正在查阅文件', tone: 'accent', opensBrowser: false }
+      if (n.includes('fs_write') || n.includes('edit')) return { label: '正在编写文件', tone: 'accent', opensBrowser: false }
+      if (n === 'bash' || n.includes('shell') || n.includes('exec')) return { label: '正在执行命令', tone: 'accent', opensBrowser: false }
+      if (n.includes('persona') || n.includes('memory')) return { label: '正在整理记忆', tone: 'accent', opensBrowser: false }
+      if (n.includes('space')) return { label: '正在构建空间', tone: 'accent', opensBrowser: false }
+      if (n.includes('side_chat') || n.includes('session')) return { label: '正在创建旁聊', tone: 'accent', opensBrowser: false }
+      if (n.includes('mcp') || n.includes('external')) return { label: '正在调用连接器', tone: 'accent', opensBrowser: false }
+      if (n.includes('delegate') || n.includes('worker')) return { label: '正在并行处理', tone: 'accent', opensBrowser: false }
+      if (n.includes('resource')) return { label: '正在调配资源', tone: 'accent', opensBrowser: false }
+      if (n.includes('schedule')) return { label: '正在安排定时', tone: 'accent', opensBrowser: false }
+      if (n.includes('task') || n.includes('follow_up')) return { label: '正在跟进事务', tone: 'accent', opensBrowser: false }
+      return { label: '正在工作', tone: 'accent', opensBrowser: false }
+    }
+
+    const streaming = Object.values(messages).some(
+      (m) => m.runId === activeRun.id && m.role === 'assistant' && !m.intermediate && m.text.trim().length > 0,
+    )
+    if (streaming) {
+      return { label: '正在回复', tone: 'accent', opensBrowser: false }
+    }
+    return { label: '正在工作', tone: 'accent', opensBrowser: false }
+  }, [approvals, liveBrowser, runs, tools, messages, sessionId])
 }
 
 interface CompanionUiState {
@@ -32,14 +120,6 @@ const useCompanionUi = create<CompanionUiState>()((set) => ({
 
 const IDLE_SLEEP_MS = 180_000
 
-/**
- * 仿照 Muse 的全局伴侣情绪状态机：
- * - talking：正在流式输出回复文本
- * - thinking：正在规划资源或执行工具
- * - happy：刚完成一轮任务后的 6 秒欢跃，或用户主动点击互动
- * - sleeping：服务断开、尚未连接模型、或连续 3 分钟无操作自动小憩
- * - idle：日常平静悬浮待命
- */
 export function useCompanionMood(): {
   mood: CompanionMood
   isCelebrating: boolean
@@ -60,7 +140,6 @@ export function useCompanionMood(): {
   const [now, setNow] = useState(() => Date.now())
   const prevRunningRef = useRef<Set<string>>(new Set())
 
-  // 监测本轮运行从 running -> completed 时自动触发 6 秒 happy 庆祝动画
   useEffect(() => {
     const currentRunning = new Set<string>()
     let finishedCompleted = false
@@ -80,7 +159,6 @@ export function useCompanionMood(): {
     }
   }, [runs, celebrate])
 
-  // happy 倒计时到期自动切回常态
   useEffect(() => {
     const remaining = happyUntil - Date.now()
     if (remaining <= 0) return
@@ -89,7 +167,6 @@ export function useCompanionMood(): {
     return () => window.clearTimeout(timer)
   }, [happyUntil])
 
-  // 3 分钟无交互自动进入安静小憩，一动鼠标/键盘立即自然苏醒
   useEffect(() => {
     let sleepTimer = window.setTimeout(() => setIdleSleeping(true), IDLE_SLEEP_MS)
     let lastReset = Date.now()
@@ -126,7 +203,7 @@ export function useCompanionMood(): {
   const isStreamingReply = useMemo(() => {
     if (!activeRun) return false
     return Object.values(messages).some(
-      (m) => m.runId === activeRun.id && m.role === 'assistant' && m.text.trim().length > 0,
+      (m) => m.runId === activeRun.id && m.role === 'assistant' && !m.intermediate && m.text.trim().length > 0,
     )
   }, [activeRun, messages])
 
@@ -174,8 +251,7 @@ export interface TelosCompanionProps {
 }
 
 /**
- * 双缓冲零闪烁 Muse 动态伴侣头像：
- * 切换情绪视频时保留上一状态画面直至新视频首帧就绪，平滑交叉淡入，不闪黑屏也不抢系统音频焦点。
+ * 双缓冲零闪烁 Muse 动态伴侣头像（同时支持自定义上传头像 `/api/persona/avatar`）：
  */
 export function TelosCompanion({
   mood = 'idle',
@@ -187,10 +263,16 @@ export function TelosCompanion({
   title,
 }: TelosCompanionProps) {
   const reducedMotion = useReducedMotion()
+  const avatarUpdatedAt = useStore((s) => s.avatarUpdatedAt)
+  const [customFailed, setCustomFailed] = useState(false)
   const [displayedMood, setDisplayedMood] = useState<CompanionMood>(mood)
   const [incomingMood, setIncomingMood] = useState<CompanionMood | null>(null)
   const [incomingReady, setIncomingReady] = useState(false)
   const [baseReady, setBaseReady] = useState(false)
+
+  useEffect(() => {
+    setCustomFailed(false)
+  }, [avatarUpdatedAt])
 
   useEffect(() => {
     if (mood === displayedMood) {
@@ -223,7 +305,19 @@ export function TelosCompanion({
     .filter(Boolean)
     .join(' ')
 
-  const content = (
+  const showCustomAvatar = Boolean(avatarUpdatedAt && !customFailed)
+
+  const content = showCustomAvatar ? (
+    <img
+      src={`/api/persona/avatar?t=${avatarUpdatedAt}`}
+      alt="Telos"
+      width={size}
+      height={size}
+      draggable={false}
+      onError={() => setCustomFailed(true)}
+      className="telos-companion-poster"
+    />
+  ) : (
     <>
       <img
         src="/mascot/avatar.webp"

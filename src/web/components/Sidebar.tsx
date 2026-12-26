@@ -2,20 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../../shared/protocol'
 import { api } from '../api'
 import { splitMainAndSideSessions, useStore, type ActiveSpace } from '../store'
-import { getTheme, setThemePref, type Theme } from '../theme'
-import { TelosCompanion, useCompanionMood } from './Companion'
+import { getTheme, getThemePref, setThemePref, type Theme } from '../theme'
 import {
-  IconAlert,
+  IconAffair,
   IconChat,
-  IconCheck,
   IconCompose,
+  IconGear,
   IconMoon,
   IconMore,
-  IconResource,
-  IconSettings,
+  IconSearch,
+  IconSidebar,
+  IconSpaces,
   IconSpinner,
   IconSun,
-  IconTask,
   IconTrash,
   IconX,
 } from './Icons'
@@ -26,35 +25,31 @@ export function Sidebar() {
   const runs = useStore((s) => s.runs)
   const tasks = useStore((s) => s.tasks)
   const approvals = useStore((s) => s.approvals)
+  const unreadBySession = useStore((s) => s.unreadBySession)
   const active = useStore((s) => s.activeSessionId)
   const activeSpace = useStore((s) => s.activeSpace)
   const assistantName = useStore((s) => s.assistantName)
   const setActive = useStore((s) => s.setActive)
   const setActiveSpace = useStore((s) => s.setActiveSpace)
   const setMobileDrawer = useStore((s) => s.setMobileDrawer)
+  const toggleSidebarCollapsed = useStore((s) => s.toggleSidebarCollapsed)
   const notify = useStore((s) => s.notify)
 
   const [busy, setBusy] = useState(false)
+  const [searchText, setSearchText] = useState('')
   const [menuSessionId, setMenuSessionId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>(() => getTheme())
   const menuRef = useRef<HTMLDivElement | null>(null)
-  const { mood: companionMood } = useCompanionMood()
+
+  useEffect(() => {
+    const onThemeChange = () => setTheme(getTheme())
+    window.addEventListener('telos:themeChanged', onThemeChange)
+    return () => window.removeEventListener('telos:themeChanged', onThemeChange)
+  }, [])
 
   const { mainSession, sideSessions } = useMemo(() => splitMainAndSideSessions(sessions), [sessions])
-
-  const lastMessageMap = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const m of Object.values(messages)) {
-      if (!m.text.trim()) continue
-      const prev = map.get(m.sessionId)
-      if (!prev || m.seq >= 0) {
-        map.set(m.sessionId, m.text.replace(/\s+/g, ' ').trim().slice(0, 42))
-      }
-    }
-    return map
-  }, [messages])
 
   const sessionStatus = useMemo(() => {
     const out = new Map<string, 'needs' | 'running'>()
@@ -71,15 +66,31 @@ export function Sidebar() {
     return out
   }, [runs, approvals])
 
-  const orderedSides = useMemo(() => {
+  const filteredSides = useMemo(() => {
     const rank = (s: Session) => {
       const st = sessionStatus.get(s.id)
       if (st === 'needs') return 0
       if (st === 'running') return 1
       return 2
     }
-    return [...sideSessions].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)
-  }, [sideSessions, sessionStatus])
+    const ordered = [...sideSessions].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)
+    const q = searchText.trim().toLowerCase()
+    if (!q) return ordered
+    return ordered.filter((s) => {
+      if (s.title.toLowerCase().includes(q)) return true
+      for (const m of Object.values(messages)) {
+        if (m.sessionId === s.id && !m.intermediate && m.text.toLowerCase().includes(q)) {
+          return true
+        }
+      }
+      return false
+    })
+  }, [sideSessions, sessionStatus, searchText, messages])
+
+  const totalUnread = useMemo(
+    () => Object.values(unreadBySession).reduce((acc, n) => acc + n, 0),
+    [unreadBySession],
+  )
 
   const goalBadgeCount = useMemo(() => {
     const pendingCount = Object.values(approvals).filter((a) => a.status === 'pending').length
@@ -131,22 +142,36 @@ export function Sidebar() {
   }
 
   function toggleTheme() {
-    const next: Theme = theme === 'dark' ? 'light' : 'dark'
+    const currentPref = getThemePref()
+    const resolved = currentPref === 'auto' ? getTheme() : currentPref
+    const next: Theme = resolved === 'dark' ? 'light' : 'dark'
     setThemePref(next)
     setTheme(next)
   }
 
-  const desktopTabs: Array<{ id: ActiveSpace; match: ActiveSpace[]; label: string; icon: typeof IconChat; badge?: number }> = [
-    { id: 'chat', match: ['chat'], label: '对话', icon: IconChat },
-    { id: 'goals', match: ['goals', 'automations'], label: '目标', icon: IconTask, badge: goalBadgeCount || undefined },
-    { id: 'capabilities', match: ['capabilities', 'memory'], label: '能力', icon: IconResource },
-    { id: 'settings', match: ['settings'], label: '设置', icon: IconSettings },
+  const desktopTabs: Array<{
+    id: ActiveSpace
+    match: ActiveSpace[]
+    label: string
+    icon: typeof IconChat
+    badge?: number
+  }> = [
+    { id: 'chat', match: ['chat'], label: '主聊', icon: IconChat, badge: totalUnread || undefined },
+    { id: 'goals', match: ['goals', 'automations'], label: '事务', icon: IconAffair, badge: goalBadgeCount || undefined },
+    { id: 'spaces', match: ['spaces'], label: '空间', icon: IconSpaces },
+    { id: 'settings', match: ['settings', 'capabilities', 'memory'], label: '设置', icon: IconGear },
   ]
 
+  const isMainChatSelected = Boolean(mainSession && active === mainSession.id && activeSpace === 'chat')
+  const mainUnread = mainSession ? (unreadBySession[mainSession.id] ?? 0) : 0
+  const mainState = mainSession ? sessionStatus.get(mainSession.id) : undefined
+
   return (
-    <aside className="sidebar drawer-panel" aria-label="对话列表与导航">
+    <aside className="sidebar drawer-panel ios-parallel-sidebar" aria-label="对话列表与导航">
+      {/* macOS hiddenInset 顶部窗口拖拽安全区 + 助手昵称标题 */}
+      <div className="sidebar-window-drag" aria-hidden="true" />
       <div className="drawer-head">
-        <h2 className="drawer-title">对话</h2>
+        <h2 className="drawer-title od-truncate">{assistantName}</h2>
         <div className="drawer-head-actions">
           <button
             type="button"
@@ -155,7 +180,16 @@ export function Sidebar() {
             title={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
             aria-label={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
           >
-            {theme === 'dark' ? <IconSun size={19} /> : <IconMoon size={19} />}
+            {theme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn desktop-collapse-btn"
+            onClick={toggleSidebarCollapsed}
+            title="收起侧边栏 (⌘B)"
+            aria-label="收起侧边栏"
+          >
+            <IconSidebar size={18} />
           </button>
           <button
             type="button"
@@ -168,8 +202,8 @@ export function Sidebar() {
         </div>
       </div>
 
-      {/* 桌面宽屏顶部快捷切换四个主空间；移动端由底部标签栏承担 */}
-      <nav className="desktop-space-nav" aria-label="主导航">
+      {/* 桌面端顶部四栏空心图标导航：主聊 / 事务 / 空间 / 设置（1:1 对齐 iOS TabView） */}
+      <nav className="desktop-space-nav ios-glass-nav" aria-label="主导航">
         {desktopTabs.map((item) => {
           const Icon = item.icon
           const isOn = item.match.includes(activeSpace)
@@ -178,9 +212,15 @@ export function Sidebar() {
               key={item.id}
               type="button"
               className={`desktop-space-btn${isOn ? ' is-on' : ''}`}
-              onClick={() => setActiveSpace(item.id)}
+              onClick={() => {
+                if (item.id === 'chat' && mainSession && !active) {
+                  setActive(mainSession.id)
+                } else {
+                  setActiveSpace(item.id)
+                }
+              }}
             >
-              <Icon size={17} />
+              <Icon size={18} />
               <span>{item.label}</span>
               {item.badge ? <em className="desktop-space-badge">{item.badge}</em> : null}
             </button>
@@ -188,146 +228,156 @@ export function Sidebar() {
         })}
       </nav>
 
-      <div className={`drawer-body${orderedSides.length === 0 ? ' is-empty' : ''}`} ref={menuRef}>
-        {mainSession && (
-          <div className={`drow${active === mainSession.id && activeSpace === 'chat' ? ' is-current' : ''}`}>
+      {/* 对齐 iOS ParallelWorkspaceMenuView：选项卡（主聊）+ 旁聊列表 */}
+      <div className={`drawer-body${filteredSides.length === 0 ? ' is-empty' : ''}`} ref={menuRef}>
+        <div className="parallel-menu-section">
+          <div className="parallel-section-caption">选项卡</div>
+          {mainSession && (
             <button
               type="button"
-              className="od-row drow-main"
+              className={`parallel-pill-row${isMainChatSelected ? ' is-selected' : ''}`}
               onClick={() => setActive(mainSession.id)}
-              aria-current={active === mainSession.id && activeSpace === 'chat' ? 'true' : undefined}
+              aria-current={isMainChatSelected ? 'true' : undefined}
             >
-              <span className="row-lead">
-                <TelosCompanion mood={companionMood} size={28} />
+              <span className="parallel-pill-ico">
+                <IconChat size={18} />
               </span>
-              <span className="row-main">
-                <span className="row-title is-strong od-truncate">主聊天</span>
-                <span className="row-sub od-truncate">{lastMessageMap.get(mainSession.id) || '随时待命'}</span>
+              <span className="parallel-pill-label">主聊</span>
+              <span className="parallel-pill-trail">
+                {mainState === 'needs' && <span className="parallel-dot is-warn" title="等待你确认" />}
+                {mainState === 'running' && <IconSpinner size={13} className="spin muted-ico" />}
+                {mainUnread > 0 && <em className="parallel-unread-badge">{mainUnread}</em>}
               </span>
             </button>
-            <span className="drow-pad" aria-hidden="true">
-              {active === mainSession.id && activeSpace === 'chat' ? <IconCheck size={17} /> : null}
-            </span>
-          </div>
-        )}
+          )}
+        </div>
 
-        <h3 className="section-label">
-          <span>旁聊</span>
-          {orderedSides.length > 0 && <span className="section-count">{orderedSides.length}</span>}
-        </h3>
+        <div className="parallel-divider" role="separator" />
 
-        {orderedSides.length === 0 ? (
-          <div className="drawer-empty">
-            <div className="empty-sm">
-              <span className="empty-ico">
-                <IconCompose size={28} />
-              </span>
-              <p className="empty-title">还没有旁聊</p>
-              <p className="empty-text">点右下角「新旁聊」，让{assistantName}单独开一段跟进，不打乱主聊天。</p>
-            </div>
+        <div className="parallel-menu-section">
+          <div className="parallel-section-caption">
+            <span>旁聊列表</span>
+            {filteredSides.length > 0 && <em className="parallel-count mono">{filteredSides.length}</em>}
           </div>
-        ) : (
-          orderedSides.map((s) => {
-            const st = sessionStatus.get(s.id)
-            const isCurrent = active === s.id && activeSpace === 'chat'
-            const isAlert = st === 'needs'
-            const snippet = lastMessageMap.get(s.id) || '还没开始聊'
-            const menuOpen = menuSessionId === s.id
-            return (
-              <div
-                key={s.id}
-                className={`drow${isCurrent ? ' is-current' : ''}${isAlert ? ' is-alert' : ''}`}
-              >
-                <button
-                  type="button"
-                  className="od-row drow-main"
-                  onClick={() => setActive(s.id)}
-                  aria-current={isCurrent ? 'true' : undefined}
+
+          {filteredSides.length === 0 ? (
+            <p className="parallel-empty-hint">
+              {searchText.trim() ? '没有匹配的旁聊' : '暂无旁聊，点右下角图标开启独立话题'}
+            </p>
+          ) : (
+            filteredSides.map((s) => {
+              const st = sessionStatus.get(s.id)
+              const isCurrent = active === s.id && activeSpace === 'chat'
+              const unread = unreadBySession[s.id] ?? 0
+              const menuOpen = menuSessionId === s.id
+              return (
+                <div
+                  key={s.id}
+                  className={`parallel-side-row${isCurrent ? ' is-selected' : ''}${st === 'needs' ? ' is-alert' : ''}`}
                 >
-                  <span className="row-lead">
-                    <IconCompose size={18} />
-                  </span>
-                  <span className="row-main">
-                    <span className={`row-title${st ? ' is-strong' : ''} od-truncate`}>{s.title}</span>
-                    <span className="row-sub od-truncate">
-                      {st === 'needs' && (
-                        <>
-                          <IconAlert size={13} className="inline-state-ico" />
-                          等你确认 ·{' '}
-                        </>
-                      )}
-                      {st === 'running' && (
-                        <>
-                          <IconSpinner size={13} className="inline-state-ico spin" />
-                          进行中 ·{' '}
-                        </>
-                      )}
-                      {snippet}
-                    </span>
-                  </span>
-                </button>
-                <div className="drow-actions">
                   <button
                     type="button"
-                    className="icon-btn drow-more"
-                    aria-label={`操作旁聊 ${s.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setConfirmDeleteId(null)
-                      setMenuSessionId(menuOpen ? null : s.id)
-                    }}
+                    className="parallel-side-hit"
+                    onClick={() => setActive(s.id)}
+                    aria-current={isCurrent ? 'true' : undefined}
                   >
-                    <IconMore size={18} />
+                    <span className="parallel-side-title od-truncate">{s.title}</span>
+                    <span className="parallel-pill-trail">
+                      {unread > 0 && <em className="parallel-unread-badge">{unread}</em>}
+                      {st === 'needs' && <span className="parallel-dot is-warn" title="等待你确认" />}
+                      {st === 'running' && <IconSpinner size={13} className="spin muted-ico" />}
+                    </span>
                   </button>
-                  {menuOpen && (
-                    <div className="drow-popover" onClick={(e) => e.stopPropagation()}>
-                      {confirmDeleteId === s.id ? (
-                        <button
-                          type="button"
-                          className="drow-pop-item is-danger"
-                          disabled={removing === s.id}
-                          onClick={() => void removeSession(s.id)}
-                        >
-                          <IconTrash size={14} />
-                          <span>{removing === s.id ? '删除中…' : '确认删除该旁聊'}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="drow-pop-item is-danger"
-                          onClick={() => setConfirmDeleteId(s.id)}
-                        >
-                          <IconTrash size={14} />
-                          <span>删除旁聊</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+
+                  <div className="drow-actions">
+                    <button
+                      type="button"
+                      className="icon-btn parallel-more-btn"
+                      aria-label={`操作旁聊 ${s.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setConfirmDeleteId(null)
+                        setMenuSessionId(menuOpen ? null : s.id)
+                      }}
+                    >
+                      <IconMore size={15} />
+                    </button>
+                    {menuOpen && (
+                      <div className="drow-popover" onClick={(e) => e.stopPropagation()}>
+                        {confirmDeleteId === s.id ? (
+                          <button
+                            type="button"
+                            className="drow-pop-item is-danger"
+                            disabled={removing === s.id}
+                            onClick={() => void removeSession(s.id)}
+                          >
+                            <IconTrash size={14} />
+                            <span>{removing === s.id ? '删除中…' : '确认删除该旁聊'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="drow-pop-item is-danger"
+                            onClick={() => setConfirmDeleteId(s.id)}
+                          >
+                            <IconTrash size={14} />
+                            <span>删除旁聊</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )
-          })
-        )}
+              )
+            })
+          )}
+        </div>
       </div>
 
-      {/* 底栏：左下角设置，右下角新旁聊（严格对齐设计稿） */}
-      <div className="drawer-foot">
+      {/* 底栏：1:1 对齐 iOS 底部三枚 Liquid Glass 胶囊 [⚙️ 设置] [🔍 搜索] [📝 新旁聊] */}
+      <div className="drawer-foot ios-glass-cluster-foot">
         <button
           type="button"
-          className="drawer-foot-btn"
+          className="glass-circle-btn"
           onClick={() => setActiveSpace('settings')}
+          title="设置 (⌘,)"
+          aria-label="设置"
         >
-          <IconSettings size={18} />
-          <strong>设置</strong>
+          <IconGear size={18} />
+          <span className="sr-only"><strong>设置</strong></span>
         </button>
+
+        <div className="glass-search-capsule">
+          <IconSearch size={14} className="glass-search-ico" />
+          <input
+            type="search"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="搜索"
+            aria-label="搜索旁聊标题或消息"
+            className="glass-search-input"
+          />
+          {searchText && (
+            <button
+              type="button"
+              className="glass-search-clear"
+              onClick={() => setSearchText('')}
+              aria-label="清空搜索"
+            >
+              <IconX size={13} />
+            </button>
+          )}
+        </div>
+
         <button
           type="button"
-          className="drawer-foot-btn is-accent"
+          className="glass-circle-btn is-accent"
           disabled={busy}
           onClick={() => void createSideSession()}
+          title="新建旁聊 (⌘N)"
+          aria-label="新建旁聊"
         >
-          <IconCompose size={18} />
-          <span>{busy ? '创建中…' : '新旁聊'}</span>
+          <IconCompose size={17} />
         </button>
       </div>
     </aside>

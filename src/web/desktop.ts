@@ -1,5 +1,8 @@
 export interface TelosDesktopApi {
   platform: string
+  setWindowTheme?: (pref: 'light' | 'dark' | 'system') => void
+  setBadgeCount?: (count: number) => void
+  onCommand?: (callback: (cmd: string) => void) => () => void
 }
 
 export function getDesktopApi(): TelosDesktopApi | null {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AuthStatusBody, ServerMsg, Session, SettingsState } from '../shared/protocol'
+import type { Approval, AuthStatusBody, Message, ServerMsg, Session, SettingsState } from '../shared/protocol'
 import { api, setUnauthorizedHandler } from './api'
+import { getDesktopApi } from './desktop'
 import { IosPushStack, useGlobalSheetGestures, useInteractiveDrawer } from './gestures'
 import { splitMainAndSideSessions, useStore, type ActiveSpace } from './store'
 import { AssistantSheet } from './components/AssistantSheet'
@@ -9,9 +10,69 @@ import { ChatPanel } from './components/Chat'
 import { IconAlert, IconChevron } from './components/Icons'
 import { LiveWorkspace } from './components/LiveWorkspace'
 import { MobileTabBar } from './components/MobileTabBar'
+import { ResourceEditorModal } from './components/ResourceEditorModal'
+import { isInQuietHours, loadDesktopNoticePrefs } from './components/SettingsExtras'
 import { Sidebar } from './components/Sidebar'
 import { SpaceCanvas, SpaceSubpageView } from './components/SpaceCanvas'
 import { Toasts } from './components/Toasts'
+
+function maybeTriggerBackgroundDesktopNotification(evType: string, payload: unknown): void {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+  if (!document.hidden && document.hasFocus()) return
+
+  const prefs = loadDesktopNoticePrefs()
+  if (!prefs.enabled) return
+  const silent = isInQuietHours(prefs)
+  const st = useStore.getState()
+  const { mainSession } = splitMainAndSideSessions(st.sessions)
+
+  if (evType === 'approval.requested') {
+    const app = payload as Approval
+    if (app.status !== 'pending' || !prefs.approvalRequested) return
+    const n = new Notification(`${st.assistantName} 等待你批准`, {
+      body: '有一项操作需要你确认后才能继续执行',
+      silent,
+    })
+    n.onclick = () => {
+      window.focus()
+      if (app.sessionId) st.setActive(app.sessionId)
+      else st.setActiveSpace('goals')
+    }
+    return
+  }
+
+  if (evType === 'message.upsert') {
+    const msg = payload as Message
+    if (msg.role !== 'assistant' || msg.intermediate || !msg.text.trim()) return
+    if (st.messages[msg.id]) return // Only notify on brand-new final replies
+
+    if (msg.scheduleId) {
+      if (!prefs.scheduleDone) return
+      const n = new Notification(`定时汇报 · ${msg.scheduleName || st.assistantName}`, {
+        body: prefs.showPreview ? msg.text.replace(/\s+/g, ' ').slice(0, 100) : '已生成最新定时汇报',
+        silent,
+      })
+      n.onclick = () => {
+        window.focus()
+        st.setActive(msg.sessionId)
+      }
+      return
+    }
+
+    const isMain = mainSession?.id === msg.sessionId
+    if (isMain && !prefs.mainChatReply) return
+    if (!isMain && !prefs.sideChatReply) return
+    const sessionTitle = st.sessions.find((s) => s.id === msg.sessionId)?.title ?? '对话'
+    const n = new Notification(isMain ? st.assistantName : `${st.assistantName} · ${sessionTitle}`, {
+      body: prefs.showPreview ? msg.text.replace(/\s+/g, ' ').slice(0, 100) : '发来了一条新回复',
+      silent,
+    })
+    n.onclick = () => {
+      window.focus()
+      st.setActive(msg.sessionId)
+    }
+  }
+}
 
 function useSocket(enabled: boolean, reconnectSeed: number) {
   const hydrate = useStore((s) => s.hydrate)
@@ -47,8 +108,10 @@ function useSocket(enabled: boolean, reconnectSeed: number) {
         try {
           const msg = JSON.parse(event.data as string) as ServerMsg
           if (msg.t === 'ready') hydrate(msg.state, msg.meta)
-          else if (msg.t === 'event') apply(msg.event)
-          else if (msg.t === 'browser') setLiveBrowser(msg.state)
+          else if (msg.t === 'event') {
+            maybeTriggerBackgroundDesktopNotification(msg.event.type, msg.event.payload)
+            apply(msg.event)
+          } else if (msg.t === 'browser') setLiveBrowser(msg.state)
           else if (msg.t === 'kicked') {
             kicked = true
             setKickedReason(msg.reason || '该设备连接已被主控端移除')
@@ -74,11 +137,6 @@ function useSocket(enabled: boolean, reconnectSeed: number) {
   }, [enabled, reconnectSeed, hydrate, apply, setConnected, setLiveBrowser, setKickedReason])
 }
 
-/**
- * 同步移动端真实可视高度与固定底部安全区：
- * 1. 在静止态采样并锁定 `--safe-bottom`，彻底消除 iOS WebKit 关闭键盘末尾 `env(safe-area-inset-bottom)` 从 0px 跳回 34px 导致的底栏高度闪烁。
- * 2. 仅依据真实视口收缩量（带非对称迟滞）判定 `is-keyboard-open`，不再依赖可能失步的 `composerFocused`，并配合动画尾帧兜底采样，确保收起键盘后底栏 100% 稳定恢复。
- */
 function useVisualViewportHeight(): boolean {
   const [keyboardShrunk, setKeyboardShrunk] = useState(false)
 
@@ -163,10 +221,7 @@ function useVisualViewportHeight(): boolean {
       maxSafeBottom = 0
       root.style.removeProperty('--safe-bottom')
       clearSettleTimers()
-      settleTimers = [
-        window.setTimeout(evaluate, 120),
-        window.setTimeout(evaluate, 360),
-      ]
+      settleTimers = [window.setTimeout(evaluate, 120), window.setTimeout(evaluate, 360)]
     }
 
     evaluate()
@@ -199,7 +254,7 @@ function useVisualViewportHeight(): boolean {
 
 function normalizeRootKey(space: ActiveSpace): string {
   if (space === 'automations') return 'goals'
-  if (space === 'memory') return 'capabilities'
+  if (space === 'memory' || space === 'capabilities') return 'settings'
   return space
 }
 
@@ -209,12 +264,14 @@ export function App() {
   const kickedReason = useStore((s) => s.kickedReason)
   const setKickedReason = useStore((s) => s.setKickedReason)
   const [reconnectSeed, setReconnectSeed] = useState(0)
+  const [isWideDesktop, setIsWideDesktop] = useState(() => (typeof window !== 'undefined' ? window.innerWidth > 860 : true))
   useSocket(authStatus === 'ok' && !kickedReason, reconnectSeed)
 
   const connected = useStore((s) => s.connected)
   const hydrated = useStore((s) => s.hydrated)
   const sessions = useStore((s) => s.sessions)
   const approvals = useStore((s) => s.approvals)
+  const unreadBySession = useStore((s) => s.unreadBySession)
   const activeSpace = useStore((s) => s.activeSpace)
   const selectedGoalId = useStore((s) => s.selectedGoalId)
   const goalReturnSpace = useStore((s) => s.goalReturnSpace)
@@ -233,8 +290,16 @@ export function App() {
   const isKeyboardOpen = useVisualViewportHeight()
   const bootstrapped = useRef(false)
 
-  // 计算当前是否处于推入二级页（Settings 子页 / 目标详情 / 能力分组 / 记忆档案）
-  const activePushKey = settingsSubKey
+  useEffect(() => {
+    const onResize = () => setIsWideDesktop(window.innerWidth > 860)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  // Desktop wide mode renders Settings in a 2-column split pane instead of pushing a mobile subpage
+  const shouldPushSettings = Boolean(settingsSubKey && !isWideDesktop)
+
+  const activePushKey = shouldPushSettings
     ? `settings:${settingsSubKey}`
     : selectedGoalId
       ? `goal:${selectedGoalId}`
@@ -244,14 +309,13 @@ export function App() {
           ? `mem:${memSub}`
           : null
 
-  // 计算二级页下方的真实父级空间（例如从对话点「连接大脑」进入模型页，左滑返回时下方直接透出对话页！）
-  const effectiveBaseSpace: ActiveSpace = settingsSubKey && settingsReturnSpace
+  const effectiveBaseSpace: ActiveSpace = shouldPushSettings && settingsReturnSpace
     ? settingsReturnSpace
     : selectedGoalId && goalReturnSpace
       ? goalReturnSpace
       : activeSpace
 
-  const pushDepth = settingsSubKey && settingsReturnSpace === 'capabilities' && capGroup
+  const pushDepth = shouldPushSettings && settingsReturnSpace === 'capabilities' && capGroup
     ? 2
     : activePushKey
       ? 1
@@ -267,6 +331,12 @@ export function App() {
         .sort((a, b) => b.createdAt - a.createdAt),
     [approvals],
   )
+
+  // Sync macOS / Windows Dock badge count with total unread replies + pending approvals
+  useEffect(() => {
+    const totalUnread = Object.values(unreadBySession).reduce((acc, n) => acc + n, 0)
+    getDesktopApi()?.setBadgeCount?.(totalUnread + pendingApprovals.length)
+  }, [unreadBySession, pendingApprovals.length])
 
   useEffect(() => {
     setUnauthorizedHandler(() => setAuth('locked', true))
@@ -288,12 +358,46 @@ export function App() {
     }
   }, [setAuth])
 
+  // Handle native Electron Application Menu commands & global keyboard shortcuts
   useEffect(() => {
+    const runAppCommand = (cmd: string) => {
+      const st = useStore.getState()
+      if (cmd === 'toggle-sidebar') {
+        st.toggleSidebarCollapsed()
+      } else if (cmd === 'tab:chat') {
+        const { mainSession } = splitMainAndSideSessions(st.sessions)
+        if (!st.activeSessionId && mainSession) st.setActive(mainSession.id)
+        else st.setActiveSpace('chat')
+      } else if (cmd === 'go-main-chat') {
+        const { mainSession } = splitMainAndSideSessions(st.sessions)
+        if (mainSession) st.setActive(mainSession.id)
+        else st.setActiveSpace('chat')
+      } else if (cmd === 'tab:goals') {
+        st.setActiveSpace('goals')
+      } else if (cmd === 'tab:spaces') {
+        st.setActiveSpace('spaces')
+      } else if (cmd === 'tab:settings') {
+        st.setActiveSpace('settings')
+      } else if (cmd === 'new-side-chat') {
+        void api<Session>('/api/sessions', {
+          method: 'POST',
+          body: JSON.stringify({ title: '新旁聊' }),
+        })
+          .then((s) => st.setActive(s.id))
+          .catch((err) => st.notify('error', err instanceof Error ? err.message : '新建旁聊失败'))
+      }
+    }
+
+    const offDesktop = getDesktopApi()?.onCommand?.(runAppCommand)
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (document.querySelector('.od-sheet-mask, .pop-scrim')) return
+        if (document.querySelector('.chat-image-lightbox, .od-sheet-mask, .pop-scrim')) return
         const st = useStore.getState()
-        if (st.assistantSheetOpen || st.liveWorkspaceOpen) return
+        if (st.assistantSheetOpen || st.liveWorkspaceOpen || st.inspectingResourceId) {
+          st.popMobileNav()
+          return
+        }
         if (st.popMobileNav()) {
           e.preventDefault()
           return
@@ -315,10 +419,25 @@ export function App() {
       } else if (e.key.toLowerCase() === 'b') {
         e.preventDefault()
         toggleSidebarCollapsed()
+      } else if (e.key === '1') {
+        e.preventDefault()
+        runAppCommand('tab:chat')
+      } else if (e.key === '2') {
+        e.preventDefault()
+        runAppCommand('tab:goals')
+      } else if (e.key === '3') {
+        e.preventDefault()
+        runAppCommand('tab:spaces')
+      } else if (e.key === '4') {
+        e.preventDefault()
+        runAppCommand('tab:settings')
       }
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return () => {
+      offDesktop?.()
+      window.removeEventListener('keydown', onKey)
+    }
   }, [setActive, toggleSidebarCollapsed])
 
   useEffect(() => {
@@ -338,6 +457,32 @@ export function App() {
       }).then((s) => setActive(s.id))
     }
   }, [connected, hydrated, authStatus, sessions, setActive])
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const openSession = () => {
+      if (authStatus !== 'ok' || !connected || !hydrated || kickedReason) return
+      const sid = new URLSearchParams(location.hash.slice(1)).get('telosSession')
+      if (!sid || !sessions.some((s) => s.id === sid)) return
+      setActive(sid)
+      history.replaceState(history.state, '', location.pathname + location.search)
+    }
+    const onMessage = (e: MessageEvent) => {
+      if (
+        e.origin !== location.origin ||
+        e.data?.type !== 'telos-notice' ||
+        typeof e.data.hash !== 'string' ||
+        !e.data.hash.startsWith('#telosSession=')
+      ) {
+        return
+      }
+      history.replaceState(history.state, '', e.data.hash)
+      openSession()
+    }
+    openSession()
+    navigator.serviceWorker.addEventListener('message', onMessage)
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage)
+  }, [authStatus, connected, hydrated, kickedReason, sessions, setActive])
 
   if (authStatus === 'checking') {
     return (
@@ -391,7 +536,6 @@ export function App() {
     }
   }
 
-  // 当二级页是从「能力 -> 某分组」再推入「设置子页」时，底层保持渲染该能力分组二级页，支持连续两次右滑返回
   const baseLayerContent =
     pushDepth === 2 && capGroup ? (
       <SpaceSubpageView pushKey={`cap:${capGroup}`} />
@@ -445,6 +589,7 @@ export function App() {
       <Toasts />
       <AssistantSheet />
       <LiveWorkspace />
+      <ResourceEditorModal />
     </div>
   )
 }

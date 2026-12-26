@@ -4,7 +4,7 @@ import { useStore, type AssistantMenuTab } from './store'
 /** Apple UIKit UINavigationController / UISheetPresentationController spring curve */
 export const IOS_SPRING = 'cubic-bezier(0.32, 0.72, 0, 1)'
 
-const ASSISTANT_TABS: AssistantMenuTab[] = ['tasks', 'guard', 'browser', 'schedules', 'identity']
+const ASSISTANT_TABS: AssistantMenuTab[] = ['activities', 'approvals', 'browser', 'memory']
 
 declare global {
   interface Window {

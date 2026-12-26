@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { triggerHaptic } from '../gestures'
 import { useStore, type ActiveSpace } from '../store'
-import { IconChat, IconResource, IconSettings, IconTask } from './Icons'
+import { IconAffair, IconChat, IconGear, IconSpaces } from './Icons'
 
 export function MobileTabBar({ baseSpace }: { baseSpace?: ActiveSpace }) {
   const storeSpace = useStore((s) => s.activeSpace)
@@ -9,15 +9,22 @@ export function MobileTabBar({ baseSpace }: { baseSpace?: ActiveSpace }) {
   const setActiveSpace = useStore((s) => s.setActiveSpace)
   const tasks = useStore((s) => s.tasks)
   const approvals = useStore((s) => s.approvals)
+  const unreadBySession = useStore((s) => s.unreadBySession)
 
-  const badgeCount = useMemo(() => {
+  const chatUnreadCount = useMemo(
+    () => Object.values(unreadBySession).reduce((sum, n) => sum + n, 0),
+    [unreadBySession],
+  )
+
+  const goalsBadgeCount = useMemo(() => {
     const pendingApprovals = Object.values(approvals).filter((a) => a.status === 'pending').length
     const runningTasks = Object.values(tasks).filter((t) => t.phase === 'running' || t.phase === 'blocked').length
     return pendingApprovals + runningTasks
   }, [approvals, tasks])
 
   const isGoals = activeSpace === 'goals' || activeSpace === 'automations'
-  const isCaps = activeSpace === 'capabilities' || activeSpace === 'memory'
+  const isSpaces = activeSpace === 'spaces'
+  const isSettings = activeSpace === 'settings' || activeSpace === 'capabilities' || activeSpace === 'memory'
 
   function selectTab(target: ActiveSpace) {
     triggerHaptic('selection')
@@ -25,50 +32,51 @@ export function MobileTabBar({ baseSpace }: { baseSpace?: ActiveSpace }) {
   }
 
   return (
-    <nav className="mobile-tabbar tabbar" aria-label="主导航">
+    <nav className="mobile-tabbar tabbar ios-outline-tabbar" aria-label="主导航">
       <button
         type="button"
         className={`mtab tab${activeSpace === 'chat' ? ' is-on' : ''}`}
         onClick={() => selectTab('chat')}
+        aria-label="主聊"
       >
         <span className="tab-ico">
-          <IconChat size={23} />
+          <IconChat size={22} />
+          {chatUnreadCount > 0 && <em className="tab-badge">{chatUnreadCount}</em>}
         </span>
-        <span className="tab-label">对话</span>
       </button>
 
       <button
         type="button"
         className={`mtab tab${isGoals ? ' is-on' : ''}`}
         onClick={() => selectTab('goals')}
+        aria-label="事务"
       >
         <span className="tab-ico">
-          <IconTask size={23} />
-          {badgeCount > 0 && <em className="tab-badge">{badgeCount}</em>}
+          <IconAffair size={22} />
+          {goalsBadgeCount > 0 && <em className="tab-badge">{goalsBadgeCount}</em>}
         </span>
-        <span className="tab-label">目标</span>
       </button>
 
       <button
         type="button"
-        className={`mtab tab${isCaps ? ' is-on' : ''}`}
-        onClick={() => selectTab('capabilities')}
+        className={`mtab tab${isSpaces ? ' is-on' : ''}`}
+        onClick={() => selectTab('spaces')}
+        aria-label="空间"
       >
         <span className="tab-ico">
-          <IconResource size={23} />
+          <IconSpaces size={22} />
         </span>
-        <span className="tab-label">能力</span>
       </button>
 
       <button
         type="button"
-        className={`mtab tab${activeSpace === 'settings' ? ' is-on' : ''}`}
+        className={`mtab tab${isSettings ? ' is-on' : ''}`}
         onClick={() => selectTab('settings')}
+        aria-label="设置"
       >
         <span className="tab-ico">
-          <IconSettings size={23} />
+          <IconGear size={22} />
         </span>
-        <span className="tab-label">设置</span>
       </button>
     </nav>
   )

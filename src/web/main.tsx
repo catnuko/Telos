@@ -1,7 +1,16 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { getDesktopApi } from './desktop'
+import { initTheme } from './theme'
 import './styles.css'
+
+initTheme()
+const desktop = getDesktopApi()
+if (desktop) {
+  document.documentElement.dataset.desktop = 'true'
+  document.documentElement.dataset.desktopPlatform = desktop.platform
+}
 
 interface BoundaryState {
   error: Error | null
@@ -44,7 +53,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, BoundaryState
               padding: '9px 18px',
               borderRadius: '10px',
               border: 'none',
-              background: '#4a8fd0',
+              background: '#0071e3',
               color: '#fff',
               fontWeight: 600,
               cursor: 'pointer',

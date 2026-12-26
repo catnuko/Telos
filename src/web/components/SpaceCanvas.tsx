@@ -1,44 +1,43 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { TaskPhase } from '../../shared/protocol'
 import { api, timeAgo } from '../api'
-import { useSegmentedSwipe } from '../gestures'
 import { useStore, type ActiveSpace, type CapGroupKey, type MemSubKey, type SettingsSubKey } from '../store'
-import { getThemePref } from '../theme'
+import { AffairsView } from './AffairsView'
 import {
   IconAlert,
-  IconBolt,
-  IconCheck,
+  IconBell,
   IconCheckCircle,
   IconChevron,
   IconChevronLeft,
+  IconCpu,
   IconEqualMenu,
+  IconGlobe,
   IconInfo,
   IconLock,
   IconMinusCircle,
-  IconMoon,
+  IconMonitor,
   IconPlug,
-  IconPlus,
-  IconSmartphone,
-  IconSpark,
+  IconResource,
+  IconShieldCheck,
   IconSpinner,
-  IconX,
+  IconTextSize,
 } from './Icons'
 import { MemoryPanel, MEM_SUB_TITLE } from './MemoryPanel'
 import { CAP_GROUP_META, ResourcePanel } from './ResourcePanel'
-import { SchedulePanel } from './SchedulePanel'
+import { loadDesktopNoticePrefs } from './SettingsExtras'
 import { SettingsSubView } from './SettingsSubView'
-import { TaskPanel } from './TaskPanel'
+import { SpacesView } from './SpacesView'
 
 const PHASE_LABEL: Record<TaskPhase, string> = {
-  pending: '待安排',
-  running: '进行中',
-  blocked: '已阻塞',
+  pending: '排队中',
+  running: '执行中',
+  blocked: '待介入',
   completed: '已完成',
-  cancelled: '已停止',
+  cancelled: '已取消',
 }
 
 /**
- * 独立渲染二级推入页（根据冻结的 `pushKey` 渲染，确保 iOS 右滑返回动画过程中内容零跳变）。
+ * 独立渲染二级推入页（窄屏/移动端右滑返回动画零跳变）。
  */
 export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
   const openGoalDetail = useStore((s) => s.openGoalDetail)
@@ -61,7 +60,7 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
       <main className="main space-canvas is-subpage">
         <header className="navbar">
           <div className="navbar-lead">
-            <button type="button" className="icon-btn" onClick={() => setCapGroup(null)} aria-label="返回能力">
+            <button type="button" className="icon-btn" onClick={() => setCapGroup(null)} aria-label="返回">
               <IconChevronLeft size={22} />
             </button>
           </div>
@@ -84,7 +83,7 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
       <main className="main space-canvas is-subpage">
         <header className="navbar">
           <div className="navbar-lead">
-            <button type="button" className="icon-btn" onClick={() => setMemSub(null)} aria-label="返回记忆">
+            <button type="button" className="icon-btn" onClick={() => setMemSub(null)} aria-label="返回">
               <IconChevronLeft size={22} />
             </button>
           </div>
@@ -108,7 +107,7 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
       return (
         <main className="main space-canvas is-subpage">
           <header className="navbar">
-            <button type="button" className="icon-btn" onClick={() => openGoalDetail(null)} aria-label="返回目标列表">
+            <button type="button" className="icon-btn" onClick={() => openGoalDetail(null)} aria-label="返回事务">
               <IconChevronLeft size={22} />
             </button>
             <div className="navbar-main">
@@ -120,7 +119,7 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
               <div className="empty-sm">
                 <p className="empty-title">未找到该事务</p>
                 <button type="button" className="btn-secondary" onClick={() => openGoalDetail(null)}>
-                  返回目标列表
+                  返回事务列表
                 </button>
               </div>
             </div>
@@ -131,16 +130,13 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
 
     const resName = goal.resourceId ? (resources[goal.resourceId]?.name ?? goal.resourceId) : '自动调度'
     const totalTokens = (goal.usage?.tokenIn ?? 0) + (goal.usage?.tokenOut ?? 0)
-    const maxSteps = goal.allocation?.maxSteps ?? 12
-    const usedSteps = goal.usage?.steps ?? (goal.phase === 'completed' ? maxSteps : 1)
-    const pct = goal.phase === 'completed' ? 100 : Math.min(95, Math.round((usedSteps / Math.max(1, maxSteps)) * 100))
 
     async function patchGoal(phase: TaskPhase) {
       if (goalBusy || !goal) return
       setGoalBusy(true)
       try {
         await api(`/api/tasks/${goal.id}`, { method: 'PATCH', body: JSON.stringify({ phase }) })
-        notify('info', phase === 'cancelled' ? '已停止该目标' : '已更新状态')
+        notify('info', phase === 'completed' ? '已标记完成' : '已更新状态')
       } catch (err) {
         notify('error', err instanceof Error ? err.message : '更新失败')
       } finally {
@@ -152,7 +148,7 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
       <main className="main space-canvas is-subpage">
         <header className="navbar">
           <div className="navbar-lead">
-            <button type="button" className="icon-btn" onClick={() => openGoalDetail(null)} aria-label="返回目标列表">
+            <button type="button" className="icon-btn" onClick={() => openGoalDetail(null)} aria-label="返回事务">
               <IconChevronLeft size={22} />
             </button>
           </div>
@@ -179,9 +175,6 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
               </div>
               <h2 className="detail-h2">{goal.title}</h2>
               <p className="detail-meta">{goal.objective}</p>
-              <div className="meter" aria-label={`进度 ${pct}%`}>
-                <div className="meter-fill" style={{ width: `${pct}%` }} />
-              </div>
             </div>
 
             {goal.blockerNote && (
@@ -191,21 +184,15 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
               </div>
             )}
 
-            <h3 className="section-label">调度与消耗</h3>
+            <h3 className="section-label">执行用量</h3>
             <div className="od-group kv">
               <div className="od-row row-static">
                 <span className="kv-label">执行资源</span>
                 <span className="kv-value">{resName}</span>
               </div>
               <div className="od-row row-static">
-                <span className="kv-label">算力档位</span>
-                <span className="kv-value">{goal.allocation?.modelTier ?? '均衡'}</span>
-              </div>
-              <div className="od-row row-static">
                 <span className="kv-label">累计步数</span>
-                <span className="kv-value">
-                  {goal.usage?.steps ?? 0} / {maxSteps} 步
-                </span>
+                <span className="kv-value">{goal.usage?.steps ?? 0} 步</span>
               </div>
               {totalTokens > 0 && (
                 <div className="od-row row-static">
@@ -218,13 +205,6 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
                 <span className="kv-value">{timeAgo(goal.updatedAt)}</span>
               </div>
             </div>
-
-            {goal.allocation?.rationale && (
-              <>
-                <h3 className="section-label">调度依据</h3>
-                <div className="sop">{goal.allocation.rationale}</div>
-              </>
-            )}
           </div>
         </div>
 
@@ -234,23 +214,23 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
               进入所属对话
             </button>
           )}
-          {goal.phase === 'running' || goal.phase === 'pending' || goal.phase === 'blocked' ? (
-            <button
-              type="button"
-              className="btn-danger"
-              disabled={goalBusy}
-              onClick={() => void patchGoal('cancelled')}
-            >
-              停止目标
-            </button>
-          ) : (
+          {goal.phase !== 'completed' ? (
             <button
               type="button"
               className="btn-primary"
               disabled={goalBusy}
+              onClick={() => void patchGoal('completed')}
+            >
+              标记已完成
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={goalBusy}
               onClick={() => void patchGoal('pending')}
             >
-              重新开启
+              重新跟进
             </button>
           )}
         </footer>
@@ -261,249 +241,220 @@ export function SpaceSubpageView({ pushKey }: { pushKey: string }) {
   return null
 }
 
+function useIsWideDesktop(): boolean {
+  const [wide, setWide] = useState(() => (typeof window !== 'undefined' ? window.innerWidth > 860 : true))
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth > 860)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  return wide
+}
+
 /**
- * 渲染一级根空间（目标 / 能力 / 设置），在推入二级页期间常驻在底层以提供 iOS 原生视差与滚动位置保持。
+ * 渲染一级根空间（事务 / 空间 / 设置）。
+ * 桌面宽屏下，「设置」自动采用 macOS System Settings / iPadOS 左右双栏分屏；窄屏下采用 iOS Push Stack。
  */
 export function SpaceCanvas({ space: spaceProp }: { space?: ActiveSpace }) {
   const storeSpace = useStore((s) => s.activeSpace)
   const activeSpace = spaceProp ?? storeSpace
-  const setActiveSpace = useStore((s) => s.setActiveSpace)
   const openSettings = useStore((s) => s.openSettings)
-  const setCapGroup = useStore((s) => s.setCapGroup)
-  const setMemSub = useStore((s) => s.setMemSub)
+  const settingsSubKey = useStore((s) => s.settingsSubKey)
   const toggleMobileDrawer = useStore((s) => s.toggleMobileDrawer)
   const toggleSidebarCollapsed = useStore((s) => s.toggleSidebarCollapsed)
-  const tasks = useStore((s) => s.tasks)
-  const schedules = useStore((s) => s.schedules)
-  const resources = useStore((s) => s.resources)
-  const approvals = useStore((s) => s.approvals)
   const settings = useStore((s) => s.settings)
   const meta = useStore((s) => s.meta)
-  const connected = useStore((s) => s.connected)
-  const notify = useStore((s) => s.notify)
+  const resources = useStore((s) => s.resources)
+  const mainChatFontSize = useStore((s) => s.mainChatFontSize)
 
-  const [addingSchedTrigger, setAddingSchedTrigger] = useState(0)
+  const isWideDesktop = useIsWideDesktop()
+  const [desktopCategory, setDesktopCategory] = useState<SettingsSubKey>('models')
 
-  const isGoalsSpace = activeSpace === 'goals' || activeSpace === 'automations'
-  const isCapsSpace = activeSpace === 'capabilities' || activeSpace === 'memory'
-
-  const goalsSwipeRef = useSegmentedSwipe({
-    enabled: isGoalsSpace,
-    index: activeSpace === 'automations' ? 1 : 0,
-    onSelectIndex: (idx) => setActiveSpace(idx === 1 ? 'automations' : 'goals'),
-  })
-
-  const capsSwipeRef = useSegmentedSwipe({
-    enabled: isCapsSpace,
-    index: activeSpace === 'memory' ? 1 : 0,
-    onSelectIndex: (idx) => setActiveSpace(idx === 1 ? 'memory' : 'capabilities'),
-  })
-
-  const pendingApprovals = useMemo(
-    () =>
-      Object.values(approvals)
-        .filter((a) => a.status === 'pending')
-        .sort((a, b) => b.createdAt - a.createdAt),
-    [approvals],
-  )
+  useEffect(() => {
+    if (settingsSubKey) setDesktopCategory(settingsSubKey)
+  }, [settingsSubKey])
 
   if (activeSpace === 'chat') return null
+
+  if (activeSpace === 'goals' || activeSpace === 'automations') {
+    return <AffairsView />
+  }
+
+  if (activeSpace === 'spaces') {
+    return <SpacesView />
+  }
 
   function handleMenuClick() {
     if (window.innerWidth <= 860) toggleMobileDrawer('sidebar')
     else toggleSidebarCollapsed()
   }
 
-  async function decideApproval(id: string, decision: 'approved' | 'denied') {
-    try {
-      await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision }) })
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : '提交审批失败')
+  function selectCategory(key: SettingsSubKey) {
+    setDesktopCategory(key)
+    if (!isWideDesktop) {
+      openSettings(key)
+    } else if (settingsSubKey) {
+      useStore.setState({ settingsSubKey: null, settingsReturnSpace: null })
     }
   }
 
-  // ---------- 1. 目标一级页：事务 | 定时 ----------
-  if (isGoalsSpace) {
-    const isSchedules = activeSpace === 'automations'
-    const runningTasks = Object.values(tasks).filter((t) => t.phase === 'running').length
-    const activeSchedules = Object.values(schedules).filter((s) => s.enabled).length
-    const subText = isSchedules
-      ? `${activeSchedules} 个定时启用 · 共 ${Object.keys(schedules).length} 个`
-      : runningTasks > 0
-        ? `${runningTasks} 件事进行中 · 共 ${Object.keys(tasks).length} 件`
-        : `共 ${Object.keys(tasks).length} 件事`
-
-    return (
-      <main className="main space-canvas">
-        <header className="screen-top">
-          <div className="navbar is-root">
-            <button
-              type="button"
-              className="icon-btn mobile-only-menu"
-              onClick={handleMenuClick}
-              aria-label="打开对话列表"
-            >
-              <IconEqualMenu size={21} />
-            </button>
-            <div className="navbar-main">
-              <h1 className="navbar-title">目标</h1>
-              <p className="navbar-sub">{subText}</p>
-            </div>
-            <div className="navbar-trail">
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={isSchedules ? '新建定时任务' : '交办新事务'}
-                title={isSchedules ? '新建定时任务' : '交办新事务'}
-                onClick={() => {
-                  if (isSchedules) setAddingSchedTrigger((n) => n + 1)
-                  else setActiveSpace('chat')
-                }}
-              >
-                <IconPlus size={22} />
-              </button>
-            </div>
-          </div>
-
-          <div className="od-seg" role="tablist" aria-label="目标类型">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isSchedules}
-              className="od-seg-item"
-              onClick={() => setActiveSpace('goals')}
-            >
-              事务
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isSchedules}
-              className="od-seg-item"
-              onClick={() => setActiveSpace('automations')}
-            >
-              定时
-            </button>
-          </div>
-        </header>
-
-        <div ref={goalsSwipeRef} className="space-scroll">
-          <div className="space-inner">
-            {!isSchedules && pendingApprovals.length > 0 && (
-              <div className="approval-stack">
-                {pendingApprovals.map((a) => (
-                  <div key={a.id} className="approval-card">
-                    <div className="approval-tag">
-                      <IconAlert size={15} />
-                      <span>等你确认</span>
-                    </div>
-                    <strong className="approval-title">{a.title}</strong>
-                    {a.detail && <pre className="approval-detail">{a.detail}</pre>}
-                    <div className="approval-actions">
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => void decideApproval(a.id, 'denied')}
-                      >
-                        <IconX size={14} /> 拒绝
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        onClick={() => void decideApproval(a.id, 'approved')}
-                      >
-                        <IconCheck size={14} /> 允许执行
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {!isSchedules ? <TaskPanel /> : <SchedulePanel openAddSignal={addingSchedTrigger} />}
-          </div>
-        </div>
-      </main>
-    )
-  }
-
-  // ---------- 2. 能力一级页：能力 | 记忆 ----------
-  if (isCapsSpace) {
-    const isMemory = activeSpace === 'memory'
-    const allRes = Object.values(resources)
-    const onlineRes = allRes.filter((r) => r.online).length
-
-    return (
-      <main className="main space-canvas">
-        <header className="screen-top">
-          <div className="navbar is-root">
-            <button
-              type="button"
-              className="icon-btn mobile-only-menu"
-              onClick={handleMenuClick}
-              aria-label="打开对话列表"
-            >
-              <IconEqualMenu size={21} />
-            </button>
-            <div className="navbar-main">
-              <h1 className="navbar-title">能力</h1>
-              <p className="navbar-sub">
-                {isMemory ? '灵魂人设、习惯事实与自动固化的技能流程' : `${onlineRes} / ${allRes.length} 项可用`}
-              </p>
-            </div>
-          </div>
-
-          <div className="od-seg" role="tablist" aria-label="能力与记忆">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isMemory}
-              className="od-seg-item"
-              onClick={() => setActiveSpace('capabilities')}
-            >
-              能力
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isMemory}
-              className="od-seg-item"
-              onClick={() => setActiveSpace('memory')}
-            >
-              记忆
-            </button>
-          </div>
-        </header>
-
-        <div ref={capsSwipeRef} className="space-scroll">
-          <div className="space-inner">
-            {!isMemory ? (
-              <ResourcePanel subGroup={null} onSelectGroup={setCapGroup} />
-            ) : (
-              <MemoryPanel subKey={null} onSelectSub={setMemSub} />
-            )}
-          </div>
-        </div>
-      </main>
-    )
-  }
-
-  // ---------- 3. 设置一级列表 ----------
-  const budgetLabel =
-    { saver: '省钱', balanced: '均衡', max: '全力' }[settings?.budgetPreset ?? meta?.budgetPreset ?? 'balanced'] ??
-    '均衡'
-  const modelVal = settings?.models?.length
-    ? settings.models.length === 1
-      ? settings.models[0]!.name || settings.models[0]!.model
-      : `${settings.models.length} 个`
+  const defaultModelObj = settings?.models?.find((m) => m.id === settings.defaultModelId) ?? settings?.models?.[0]
+  const modelVal = defaultModelObj
+    ? defaultModelObj.model || defaultModelObj.name
     : meta?.ready
       ? meta.model
-      : '未连接'
+      : '未配置'
   const extCount = settings?.externalServers?.length ?? 0
-  const themeLabel = { light: '浅色', dark: '深色', auto: '跟随系统' }[getThemePref()]
+  const resCount = Object.keys(resources).length
+  const hostStatus = settings?.relay?.connected
+    ? '远程中继'
+    : settings?.publicUrl
+      ? '公网隧道'
+      : settings?.lanEnabled
+        ? '局域网直连'
+        : '本机守护进程'
+  const browserStatus =
+    settings?.browser?.supported === false
+      ? '不支持'
+      : settings?.browser?.available
+        ? '已就绪'
+        : '查看状态'
+  const noticePrefs = loadDesktopNoticePrefs()
+  const approvalLabel = (settings?.approval ?? meta?.approval) === 'auto' ? '自动' : '需审批'
+  const activeKey: SettingsSubKey = settingsSubKey ?? desktopCategory
+
+  const groups: Array<
+    Array<{
+      key: SettingsSubKey
+      title: string
+      value: string
+      color: string
+      icon: React.ReactNode
+    }>
+  > = [
+    [
+      {
+        key: 'mobile',
+        title: '主机与连接',
+        value: hostStatus,
+        color: '#0071e3',
+        icon: <IconMonitor size={16} />,
+      },
+    ],
+    [
+      {
+        key: 'models',
+        title: '模型接口',
+        value: modelVal,
+        color: '#5856d6',
+        icon: <IconCpu size={16} />,
+      },
+      {
+        key: 'external',
+        title: '连接器',
+        value: extCount > 0 ? `${extCount} 个已连接` : '可连接',
+        color: '#f97316',
+        icon: <IconPlug size={16} />,
+      },
+      {
+        key: 'resources',
+        title: '已沉淀资源',
+        value: resCount > 0 ? `${resCount} 项` : '管理',
+        color: '#06b6d4',
+        icon: <IconResource size={16} />,
+      },
+    ],
+    [
+      {
+        key: 'browser',
+        title: '浏览器',
+        value: browserStatus,
+        color: '#2563eb',
+        icon: <IconGlobe size={16} />,
+      },
+      {
+        key: 'notifications',
+        title: '通知',
+        value: noticePrefs.enabled ? '已开启' : '未开启',
+        color: '#ef4444',
+        icon: <IconBell size={16} />,
+      },
+      {
+        key: 'appearance',
+        title: '外观',
+        value: `主聊字号 ${mainChatFontSize}`,
+        color: '#9333ea',
+        icon: <IconTextSize size={16} />,
+      },
+      {
+        key: 'workspace',
+        title: '审批与安全',
+        value: approvalLabel,
+        color: '#16a34a',
+        icon: <IconShieldCheck size={16} />,
+      },
+      {
+        key: 'about',
+        title: '关于',
+        value: `v${settings?.version ?? meta?.version ?? '0.1.0'}`,
+        color: '#64748b',
+        icon: <IconInfo size={16} />,
+      },
+    ],
+  ]
+
+  const categoryMenu = (
+    <div className="ios-settings-menu-list">
+      {groups.map((grp, gIdx) => (
+        <div key={gIdx} className="od-group ios-settings-group">
+          {grp.map((item) => {
+            const isSelected = isWideDesktop && activeKey === item.key
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={`od-row row-button ios-settings-row${isSelected ? ' is-selected' : ''}`}
+                onClick={() => selectCategory(item.key)}
+              >
+                <span className="ios-settings-squircle" style={{ background: item.color }}>
+                  {item.icon}
+                </span>
+                <span className="row-main">
+                  <span className="row-title">{item.title}</span>
+                </span>
+                <span className="row-trail">
+                  <span className="row-value od-truncate" style={{ maxWidth: 112 }}>
+                    {item.value}
+                  </span>
+                  {!isWideDesktop && <IconChevron size={15} />}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      ))}
+      <p className="ios-settings-version-foot">Telos v{settings?.version ?? meta?.version ?? '0.1.0'}</p>
+    </div>
+  )
+
+  if (isWideDesktop) {
+    return (
+      <div className="desktop-settings-split liquid-ambient-stage">
+        <aside className="desktop-settings-rail" aria-label="设置分类">
+          <div className="desktop-settings-rail-head">
+            <h1>设置</h1>
+          </div>
+          <div className="desktop-settings-rail-scroll">{categoryMenu}</div>
+        </aside>
+        <div className="desktop-settings-detail">
+          <SettingsSubView key={activeKey} subKey={activeKey} embedded />
+        </div>
+      </div>
+    )
+  }
 
   return (
-    <main className="main space-canvas">
+    <main className="main space-canvas liquid-ambient-stage">
       <header className="screen-top">
         <div className="navbar is-root">
           <button
@@ -516,97 +467,11 @@ export function SpaceCanvas({ space: spaceProp }: { space?: ActiveSpace }) {
           </button>
           <div className="navbar-main">
             <h1 className="navbar-title">设置</h1>
-            <p className="navbar-sub">
-              {connected && (settings?.ready ?? meta?.ready)
-                ? `已连接 ${settings?.models?.length || 1} 个模型 · ${budgetLabel}档`
-                : '等待接入大脑'}
-            </p>
           </div>
         </div>
       </header>
-
       <div className="space-scroll">
-        <div className="space-inner">
-          <div className="od-group list-top">
-            <button type="button" className="od-row row-button entry-row" onClick={() => openSettings('models')}>
-              <span className="row-lead">
-                <IconSpark size={20} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">大脑与模型</span>
-              </span>
-              <span className="row-trail">
-                <span className="row-value">{modelVal}</span>
-                <IconChevron size={16} />
-              </span>
-            </button>
-
-            <button type="button" className="od-row row-button entry-row" onClick={() => openSettings('workspace')}>
-              <span className="row-lead">
-                <IconBolt size={20} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">预算与审批</span>
-              </span>
-              <span className="row-trail">
-                <span className="row-value">{budgetLabel}</span>
-                <IconChevron size={16} />
-              </span>
-            </button>
-
-            <button type="button" className="od-row row-button entry-row" onClick={() => openSettings('external')}>
-              <span className="row-lead">
-                <IconPlug size={20} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">外部服务与设备</span>
-              </span>
-              <span className="row-trail">
-                <span className="row-value">{extCount ? `${extCount} 项` : '无'}</span>
-                <IconChevron size={16} />
-              </span>
-            </button>
-
-            <button type="button" className="od-row row-button entry-row" onClick={() => openSettings('mobile')}>
-              <span className="row-lead">
-                <IconSmartphone size={20} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">移动端连接</span>
-              </span>
-              <span className="row-trail">
-                <span className="row-value">{settings?.lanEnabled ? '局域网已开' : '仅本机'}</span>
-                <IconChevron size={16} />
-              </span>
-            </button>
-
-            <button type="button" className="od-row row-button entry-row" onClick={() => openSettings('appearance')}>
-              <span className="row-lead">
-                <IconMoon size={20} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">外观</span>
-              </span>
-              <span className="row-trail">
-                <span className="row-value">{themeLabel}</span>
-                <IconChevron size={16} />
-              </span>
-            </button>
-
-            <button type="button" className="od-row row-button entry-row" onClick={() => openSettings('about')}>
-              <span className="row-lead">
-                <IconInfo size={20} />
-              </span>
-              <span className="row-main">
-                <span className="row-title">关于</span>
-              </span>
-              <span className="row-trail">
-                <span className="row-value">{settings?.version ?? meta?.version ?? 'Telos'}</span>
-                <IconChevron size={16} />
-              </span>
-            </button>
-          </div>
-        </div>
+        <div className="space-inner">{categoryMenu}</div>
       </div>
     </main>
   )

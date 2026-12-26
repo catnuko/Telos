@@ -44,12 +44,189 @@ export function IconStop({ size = 16, className }: IconProps) {
   )
 }
 
+/** SF Symbol `checkmark.square` (hollow outline for 事务 tab) */
+export function IconAffair({ size = 20, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3.5" y="3.5" width="17" height="17" rx="4" />
+      <path d="m8.5 12.2 2.4 2.4 4.8-5.1" />
+    </svg>
+  )
+}
+
 export function IconTask({ size = 20, className }: IconProps) {
+  return <IconAffair size={size} className={className} />
+}
+
+/** SF Symbol `square.grid.2x2` (hollow outline for 空间 tab) */
+export function IconSpaces({ size = 20, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
+    </svg>
+  )
+}
+
+/** SF Symbol `gearshape` (hollow outline for 设置 tab) */
+export function IconGear({ size = 20, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  )
+}
+
+export function IconSearch({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.8-3.8" />
+    </svg>
+  )
+}
+
+export function IconSquareCompose({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M11 4H5.5A2.5 2.5 0 0 0 3 6.5v12A2.5 2.5 0 0 0 5.5 21h12a2.5 2.5 0 0 0 2.5-2.5V13" />
+      <path d="M18.4 2.6a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z" />
+    </svg>
+  )
+}
+
+export function IconSidebar({ size = 19, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M9 4v16" />
+    </svg>
+  )
+}
+
+export function IconSliders({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M4 6h16M4 12h16M4 18h16" />
+      <circle cx="9" cy="6" r="2" fill="var(--bg)" />
+      <circle cx="15" cy="12" r="2" fill="var(--bg)" />
+      <circle cx="10" cy="18" r="2" fill="var(--bg)" />
+    </svg>
+  )
+}
+
+export function IconBell({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 8.5-3 8.5h18S18 15 18 8" />
+      <path d="M13.73 20a2 2 0 0 1-3.46 0" />
+    </svg>
+  )
+}
+
+export function IconGlobe({ size = 18, className }: IconProps) {
   return (
     <svg {...base(size, className)}>
       <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="5" />
-      <circle cx="12" cy="12" r="1" fill="currentColor" />
+      <path d="M3 12h18" />
+      <path d="M12 3a14.5 14.5 0 0 1 0 18 14.5 14.5 0 0 1 0-18" />
+    </svg>
+  )
+}
+
+export function IconHeart({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6a5 5 0 1 1 7.5 6.6z" />
+    </svg>
+  )
+}
+
+export function IconImage({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <circle cx="8.5" cy="9" r="1.5" />
+      <path d="m21 15-5-5L5 20" />
+    </svg>
+  )
+}
+
+export function IconFolder({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M22 18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 2.5h9a2 2 0 0 1 2 2z" />
+    </svg>
+  )
+}
+
+export function IconArrowUpRight({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M7 17 17 7M8 7h9v9" />
+    </svg>
+  )
+}
+
+export function IconHistory({ size = 17, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  )
+}
+
+export function IconWand({ size = 17, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="m15 4-1 2.5L11.5 7.5 14 8.5 15 11l1-2.5 2.5-1-2.5-1z" />
+      <path d="m4 20 9.5-9.5" />
+      <path d="m19 14-.6 1.4-1.4.6 1.4.6.6 1.4.6-1.4 1.4-.6-1.4-.6z" />
+    </svg>
+  )
+}
+
+export function IconTextSize({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M3 7V5h12v2M9 5v14M7 19h4" />
+      <path d="M15 12h6M18 12v7" />
+    </svg>
+  )
+}
+
+export function IconCalendar({ size = 18, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3" y="4.5" width="18" height="16.5" rx="3" />
+      <path d="M8 2.5v4M16 2.5v4M3 9.5h18" />
+    </svg>
+  )
+}
+
+export function IconHand({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M18 11V6a1.5 1.5 0 0 0-3 0v4" />
+      <path d="M15 10V4.5a1.5 1.5 0 0 0-3 0V10" />
+      <path d="M12 9.5V5.5a1.5 1.5 0 0 0-3 0V12" />
+      <path d="M9 11V8a1.5 1.5 0 0 0-3 0v6a6 6 0 0 0 12 0v-3z" />
+    </svg>
+  )
+}
+
+export function IconListBullet({ size = 19, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M9 6h11M9 12h11M9 18h11" />
+      <circle cx="4.5" cy="6" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="18" r="1" fill="currentColor" stroke="none" />
     </svg>
   )
 }
@@ -251,6 +428,7 @@ export function IconQr({ size = 18, className }: IconProps) {
   )
 }
 
+/** SF Symbol `bubble.left` (hollow outline for 主聊 tab) */
 export function IconChat({ size = 20, className }: IconProps) {
   return (
     <svg {...base(size, className)}>
@@ -269,11 +447,7 @@ export function IconClock({ size = 20, className }: IconProps) {
 }
 
 export function IconSettings({ size = 20, className }: IconProps) {
-  return (
-    <svg {...base(size, className)}>
-      <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4" />
-    </svg>
-  )
+  return <IconGear size={size} className={className} />
 }
 
 export function IconMenu({ size = 20, className }: IconProps) {
@@ -312,7 +486,7 @@ export function IconEditPen({ size = 15, className }: IconProps) {
 }
 
 export function IconCompose({ size = 18, className }: IconProps) {
-  return <IconEditPen size={size} className={className} />
+  return <IconSquareCompose size={size} className={className} />
 }
 
 export function IconShield({ size = 20, className }: IconProps) {
@@ -331,7 +505,7 @@ export function IconShieldCheck({ size = 20, className }: IconProps) {
 export function IconMonitor({ size = 20, className }: IconProps) {
   return (
     <svg {...base(size, className)}>
-      <rect x="2" y="4" width="20" height="13" rx="2" />
+      <rect x="2" y="4" width="20" height="13" rx="2.5" />
       <path d="M8 21h8M12 17v4" />
     </svg>
   )
@@ -353,11 +527,8 @@ export function IconFingerprint({ size = 20, className }: IconProps) {
 export function IconShare({ size = 18, className }: IconProps) {
   return (
     <svg {...base(size, className)}>
-      <circle cx="18" cy="5" r="3" />
-      <circle cx="6" cy="12" r="3" />
-      <circle cx="18" cy="19" r="3" />
-      <path d="m8.59 13.51 6.83 3.98" />
-      <path d="m15.41 6.51-6.82 3.98" />
+      <path d="M12 3v12M7.5 7.5 12 3l4.5 4.5" />
+      <path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
     </svg>
   )
 }
@@ -465,3 +636,59 @@ export function IconUser({ size = 20, className }: IconProps) {
   )
 }
 
+/** Semantic icon resolver matching iOS `TelosIconResolver` for Spaces, Resources, and GenUI cards */
+export function TelosSemanticIcon({ name, size = 20, className }: { name?: string | null; size?: number; className?: string }) {
+  const key = (name ?? '').toLowerCase()
+  if (key.includes('check') || key.includes('habit') || key.includes('task') || key.includes('todo')) {
+    return <IconAffair size={size} className={className} />
+  }
+  if (key.includes('calendar') || key.includes('date')) {
+    return <IconCalendar size={size} className={className} />
+  }
+  if (key.includes('clock') || key.includes('schedule') || key.includes('timer')) {
+    return <IconClock size={size} className={className} />
+  }
+  if (key.includes('globe') || key.includes('browser') || key.includes('web') || key.includes('safari') || key.includes('earth')) {
+    return <IconGlobe size={size} className={className} />
+  }
+  if (key.includes('terminal') || key.includes('code') || key.includes('bash') || key.includes('chevron.left.forwardslash')) {
+    return <IconTerminal size={size} className={className} />
+  }
+  if (key.includes('plug') || key.includes('mcp') || key.includes('connector')) {
+    return <IconPlug size={size} className={className} />
+  }
+  if (key.includes('cpu') || key.includes('model') || key.includes('brain')) {
+    return <IconCpu size={size} className={className} />
+  }
+  if (key.includes('lock') || key.includes('key') || key.includes('secret') || key.includes('shield')) {
+    return <IconLock size={size} className={className} />
+  }
+  if (key.includes('book') || key.includes('doc') || key.includes('wiki')) {
+    return <IconBook size={size} className={className} />
+  }
+  if (key.includes('heart') || key.includes('soul')) {
+    return <IconHeart size={size} className={className} />
+  }
+  if (key.includes('bell') || key.includes('notice') || key.includes('alert')) {
+    return <IconBell size={size} className={className} />
+  }
+  if (key.includes('user') || key.includes('person')) {
+    return <IconUser size={size} className={className} />
+  }
+  if (key.includes('chat') || key.includes('bubble')) {
+    return <IconChat size={size} className={className} />
+  }
+  if (key.includes('bolt') || key.includes('flash')) {
+    return <IconBolt size={size} className={className} />
+  }
+  if (key.includes('monitor') || key.includes('desktop') || key.includes('device') || key.includes('server')) {
+    return <IconMonitor size={size} className={className} />
+  }
+  if (key.includes('space') || key.includes('grid') || key.includes('app')) {
+    return <IconSpaces size={size} className={className} />
+  }
+  if (key.includes('spark') || key.includes('star') || key.includes('wand')) {
+    return <IconSpark size={size} className={className} />
+  }
+  return <IconResource size={size} className={className} />
+}
