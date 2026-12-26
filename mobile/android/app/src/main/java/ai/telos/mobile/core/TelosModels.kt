@@ -405,7 +405,7 @@ data class WireState(
 
 @Serializable
 data class DaemonMeta(
-    val version: String = "0.1.0",
+    val version: String = "0.2.0",
     val provider: String = "standalone",
     val model: String = "未配置模型",
     val approval: String = "ask",
@@ -652,7 +652,7 @@ data class BrowserStatusInfo(
 
 @Serializable
 data class SettingsState(
-    val version: String = "0.1.0",
+    val version: String = "0.2.0",
     val home: String = "",
     val workspace: String = "",
     val models: List<ModelEndpointView> = emptyList(),

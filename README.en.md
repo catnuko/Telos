@@ -29,11 +29,11 @@ Screenshots show a development build in the iPhone simulator with sample data in
 
 ## Quick start
 
-[v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) includes Apple silicon macOS, Windows x64, and Linux server packages. Build and sign iOS locally. The signed Android installer is still available in [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0); its features and interface may differ from the latest source.
+[v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) includes Android, Apple silicon macOS, Windows x64, and Linux server packages. Build and sign iOS locally. Android v0.2.0 uses a new release signature and cannot be installed as an in-place update over v0.1.0.
 
 | Platform | Get started |
 | --- | --- |
-| Android | [Download v0.1.0 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
+| Android | [Download v0.2.0 APK](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-android.apk) |
 | macOS · Apple silicon | [Download v0.2.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-arm64.dmg) |
 | iPhone | [Build with Xcode](#ios) |
 | Windows x64 | [Installer](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-setup.exe) · [Portable ZIP](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-win64.zip) |
