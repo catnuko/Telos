@@ -1,0 +1,50 @@
+name: Build v0.2.0 Windows installers
+on:
+  push:
+    branches:
+      - 'build/v0.2.0-windows'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.2.0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify source and package Windows x64
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '41fabbc787ee28723360ee09d512e56fbbab04f7') { throw 'Unexpected source commit' }
+          pnpm package:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installer and portable archive
+        shell: pwsh
+        run: |
+          $files = @('Telos-0.2.0-setup.exe','Telos-0.2.0-win64.zip')
+          $lines = @()
+          foreach ($name in $files) {
+            $file = Get-Item "release/$name" -ErrorAction Stop
+            if ($file.Length -lt 1MB) { throw "Invalid artifact: $name" }
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash  $name"
+          }
+          $lines | Set-Content -Encoding ascii release/Windows-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Telos-v0.2.0-windows-x64
+          path: |
+            release/Telos-0.2.0-setup.exe
+            release/Telos-0.2.0-win64.zip
+            release/Windows-SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
