@@ -1,3 +1,4 @@
+import { inspectBrowser, type BrowserPrefs } from './ego/settings'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
@@ -23,6 +24,10 @@ import type {
   PatchTaskBody,
   SendMessageBody,
   ServerMsg,
+  SpaceActionBody,
+  SpaceRollbackBody,
+  UpdateSpaceDataBody,
+  UpsertSpaceBody,
 } from '../shared/protocol'
 import {
   buildClearSessionCookie,
@@ -47,12 +52,15 @@ import {
 } from './attachments'
 import {
   getLiveBrowserFrame,
+  onBrowserReturn, onBrowserVerification,
   getLiveBrowserState,
+  chooseTask, updateBrowserSettings,
   performLiveBrowserAction,
   subscribeBrowserState,
 } from './browser'
 import {
   attachClientSocket,
+  clientKeyFromRequest,
   clearClientRevocation,
   disconnectClient,
   isClientRevoked,
@@ -60,6 +68,7 @@ import {
   touchClient,
 } from './clients'
 import { APP_ROOT, config } from './config'
+import { installNotifications } from './notifications'
 import type { Engine } from './engine'
 import { discoverMcpModels, probeExternalServer } from './mcp-client'
 import { consumePairCode, createPairCode, discoverConnectionRoutes } from './network'
@@ -69,6 +78,7 @@ import {
   getModelEndpointById,
   hasReadyModel,
   listExternalServers,
+  listModelEndpoints,
   recordEndpointModels,
   recordExternalProbe,
   saveSettings,
@@ -149,23 +159,27 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     }
 
     const token = config.accessToken.trim()
+    if ((urlPath.startsWith('/api/live/browser') || urlPath.startsWith('/api/settings/browser')) &&
+        !isLocalOwner && !token && (getLiveBrowserState().active || urlPath.startsWith('/api/settings/browser'))) {
+      return reply.code(403).send({error:'远程浏览器需先在主机配置 Telos 访问口令'})
+    }
     if (token && isApiOrWs && !PUBLIC_API_PATHS.has(urlPath)) {
       if (!isRequestAuthorized(request, token)) {
         return reply.code(401).send({ error: '需要访问口令验证', code: 'auth_required' })
       }
     }
 
-    if (isApiOrWs) {
+    if (isApiOrWs && !PUBLIC_API_PATHS.has(urlPath)) {
       touchClient(request)
     }
   })
 
+  const notifications = installNotifications(app, engine, () => getOrCreateRelayIdentity().nodeId)
   const meta = (): DaemonMeta => ({
     version: config.version,
     provider: engine.providerName,
     model: engine.model,
     approval: config.approval,
-    budgetPreset: config.budgetPreset,
     workspace: config.workspace,
     startedAt,
     assistantName: engine.assistantName,
@@ -180,13 +194,13 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     provider: engine.providerName,
     model: engine.model,
     approval: config.approval,
-    budgetPreset: config.budgetPreset,
     ready: ready(),
     authRequired: config.accessToken.trim().length > 0,
     sessions: Object.keys(engine.state.sessions).length,
     tasks: Object.keys(engine.state.tasks).length,
     resources: Object.keys(engine.state.resources).length,
     schedules: Object.keys(engine.state.schedules).length,
+    spaces: Object.keys(engine.state.spaces).length,
   }))
 
   app.get('/api/auth/status', async (request): Promise<AuthStatusBody> => {
@@ -230,6 +244,7 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   })
 
   app.post('/api/auth/logout', async (request, reply) => {
+    notifications.revokeClient(clientKeyFromRequest(request).id)
     const cookieVal = extractCookie(request.headers.cookie, SESSION_COOKIE_NAME)
     const parsed = parseGrantCookie(cookieVal)
     if (parsed) {
@@ -317,6 +332,7 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   app.delete('/api/devices/:id', async (request, reply) => {
     const { id } = request.params as { id: string }
     const ok = disconnectClient(id)
+    if (ok) notifications.revokeClient(id)
     if (!ok) return reply.code(404).send({ error: '设备不存在或已断开' })
     return { ok: true }
   })
@@ -325,26 +341,41 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
 
   app.get('/api/live/browser', async (): Promise<LiveBrowserState> => getLiveBrowserState())
 
-  app.get('/api/live/browser/frame', async (request, reply) => {
-    const query = (request.query ?? {}) as { refresh?: string }
-    const frame = await getLiveBrowserFrame(query.refresh === '1')
-    if (!frame) return reply.code(204).send()
-    reply.header('Content-Type', 'image/jpeg')
-    reply.header('Cache-Control', 'no-store, max-age=0')
-    return reply.send(frame)
-  })
-
-  app.post('/api/live/browser/action', async (request, reply) => {
-    const body = (request.body ?? {}) as LiveBrowserActionBody
-    if (!body || typeof body.action !== 'string') {
-      return reply.code(400).send({ error: '缺少 action 字段' })
-    }
+  onBrowserVerification(id=>engine.browserVerificationNeeded(id))
+  onBrowserReturn((summary,id)=>{void engine.resumeAfterBrowserHandback(summary,id).catch(()=>undefined)})
+  app.get('/api/settings/browser',()=>inspectBrowser())
+  app.post('/api/settings/browser/test',async (request,reply)=>{
     try {
-      const state = await performLiveBrowserAction(body, 'user')
-      return state
-    } catch (err) {
-      return reply.code(400).send({ error: errText(err), state: getLiveBrowserState() })
-    }
+      return await inspectBrowser(true, request.body as BrowserPrefs | undefined)
+    } catch(err) {return reply.code(400).send({error:errText(err)})}
+  })
+  app.post('/api/settings/browser',async (request,reply)=>{
+    try {
+      updateBrowserSettings(request.body as BrowserPrefs)
+      return await inspectBrowser()
+    } catch(err) {return reply.code(400).send({error:errText(err)})}
+  })
+  app.post('/api/live/browser/select',async(request,reply)=>{
+    try {return chooseTask((request.body as {id:string}).id)}
+    catch(err) {return reply.code(409).send({error:errText(err)})}
+  })
+  app.get('/api/live/browser/frame', async (request, reply) => {
+    const q=request.query as {taskId?:string;clientSeq?:string;quality?:string}
+    reply.header('Cache-Control','no-store')
+    try {
+      const frame=await getLiveBrowserFrame(q.taskId,Number(q.clientSeq),Number(q.quality))
+      if(!frame?.data) return reply.code(204).send()
+      reply.header('Content-Type','image/jpeg')
+      reply.header('X-Telos-Frame-Seq',String(frame.seq))
+      return reply.send(frame.data)
+    } catch {return reply.code(204).send()}
+  })
+  app.post('/api/live/browser/action',async(request,reply)=>{
+    if (!config.accessToken.trim() && !isDirectLocalOwnerRequest(request) &&
+        !['takeover','handback','close'].includes((request.body as LiveBrowserActionBody)?.action))
+      return reply.code(403).send({error:'请先在主机配置 Telos 访问口令'})
+    try {return await performLiveBrowserAction(request.body as LiveBrowserActionBody,clientKeyFromRequest(request).id)}
+    catch(err) {return reply.code(400).send({error:errText(err),state:getLiveBrowserState()})}
   })
 
   /* ── 多模态附件上传与访问 ───────────────────────────────── */
@@ -417,6 +448,35 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     }
   })
 
+  app.get('/api/persona/avatar', async (_request, reply) => {
+    const buf = engine.getAssistantAvatar()
+    if (!buf) return reply.code(404).send({ error: '尚未设置自定义形象' })
+    reply.header('Content-Type', 'image/jpeg')
+    reply.header('Cache-Control', 'private, no-cache')
+    reply.header('Content-Security-Policy', "default-src 'none'; sandbox")
+    reply.header('X-Content-Type-Options', 'nosniff')
+    return reply.send(buf)
+  })
+
+  app.post('/api/persona/avatar', async (request, reply) => {
+    const body = (request.body ?? {}) as { dataBase64?: string }
+    if (typeof body.dataBase64 !== 'string' || !body.dataBase64.trim()) {
+      return reply.code(400).send({ error: 'dataBase64 必填' })
+    }
+    const cleaned = body.dataBase64.replace(/^data:[^;]+;base64,/i, '').trim()
+    const buf = Buffer.from(cleaned, 'base64')
+    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) {
+      return reply.code(400).send({ error: '头像图片无效或超过 5MB 上限' })
+    }
+    const avatarUpdatedAt = engine.setAssistantAvatar(buf)
+    return { ok: true, avatarUpdatedAt }
+  })
+
+  app.delete('/api/persona/avatar', async () => {
+    engine.clearAssistantAvatar()
+    return { ok: true, avatarUpdatedAt: null }
+  })
+
   app.delete('/api/persona', async (request, reply) => {
     const query = (request.query ?? {}) as { target?: string }
     const body = (request.body ?? {}) as { target?: string }
@@ -432,8 +492,11 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
   })
 
   app.post('/api/sessions', async (request, reply) => {
-    const body = (request.body ?? {}) as { title?: string }
-    return reply.code(201).send(engine.createSession(body.title?.trim() || '新会话'))
+    const body = (request.body ?? {}) as { title?: string; sourceID?: string }
+    if (body.sourceID != null && (typeof body.sourceID !== 'string' || !Object.hasOwn(engine.state.sessions, body.sourceID))) {
+      return reply.code(404).send({ error: '来源会话不存在' })
+    }
+    return reply.code(201).send(engine.createSession(body.title?.trim() || '新会话', body.sourceID))
   })
 
   app.delete('/api/sessions/:id', async (request, reply) => {
@@ -505,6 +568,12 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     }
   })
 
+  app.delete('/api/tasks/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const ok = engine.deleteTask(id)
+    return reply.code(ok ? 200 : 404).send({ ok })
+  })
+
   app.post('/api/resources', async (request, reply) => {
     const body = (request.body ?? {}) as CreateResourceBody
     if (!body.kind || !body.name?.trim() || !body.description?.trim()) {
@@ -540,6 +609,16 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
 
   app.get('/api/schedules', async () => engine.listSchedules())
 
+  app.post('/api/schedules/mobile', async (request, reply) => {
+    const body = request.body as CreateScheduleBody & { id: string; node: string }
+    if (!body || !/^sch-ios-[a-f0-9-]{36}$/.test(body.id) || body.node !== getOrCreateRelayIdentity().nodeId) {
+      return reply.code(400).send({ error: '请核对手机任务与配对主机' })
+    }
+    try {
+      return engine.createSchedule(body, body.id)
+    } catch (err) { return reply.code(400).send({ error: errText(err) }) }
+  })
+
   app.post('/api/schedules', async (request, reply) => {
     const body = (request.body ?? {}) as CreateScheduleBody
     if (!body.name?.trim() || !body.prompt?.trim() || !body.cron?.trim()) {
@@ -563,6 +642,7 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
 
   app.delete('/api/schedules/:id', async (request, reply) => {
     const { id } = request.params as { id: string }
+    if (!engine.state.schedules[id]) return reply.code(404).send({ error: '任务已删除' })
     try {
       engine.deleteSchedule(id)
       return reply.code(204).send()
@@ -580,6 +660,87 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     }
   })
 
+  /* ── AI 生成的交互式个人空间（Spaces Mini-Apps） ───────────── */
+
+  app.get('/api/spaces', async () => engine.listSpaces())
+
+  app.get('/api/spaces/bundles', async () => engine.exportAllSpaceBundles())
+
+  app.get('/api/spaces/context', async (request) => {
+    const query = (request.query ?? {}) as { scope?: string }
+    return engine.buildSpaceContext(query.scope)
+  })
+
+  app.get('/api/spaces/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const bundle = engine.getSpaceBundle(id)
+    if (!bundle) return reply.code(404).send({ error: '空间不存在' })
+    return bundle
+  })
+
+  app.post('/api/spaces', async (request, reply) => {
+    const body = (request.body ?? {}) as UpsertSpaceBody
+    if (!body.name?.trim()) {
+      return reply.code(400).send({ error: 'name 必填' })
+    }
+    try {
+      return reply.code(201).send(engine.upsertSpace(body))
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.put('/api/spaces/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as UpsertSpaceBody
+    try {
+      return engine.upsertSpace({ ...body, id })
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.patch('/api/spaces/:id/data', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as UpdateSpaceDataBody
+    if (!body.data || typeof body.data !== 'object' || Array.isArray(body.data)) {
+      return reply.code(400).send({ error: 'data 必须是 JSON 对象' })
+    }
+    try {
+      return engine.updateSpaceData(id, body)
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.post('/api/spaces/:id/action', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as SpaceActionBody
+    const action = String(body.action ?? 'refresh').trim() || 'refresh'
+    try {
+      return reply.code(202).send(await engine.triggerSpaceAction(id, action, body.payload))
+    } catch (err) {
+      return reply.code(409).send({ error: errText(err) })
+    }
+  })
+
+  app.post('/api/spaces/:id/rollback', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const body = (request.body ?? {}) as SpaceRollbackBody
+    try {
+      return engine.rollbackSpace(id, body.version)
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
+
+  app.delete('/api/spaces/:id', async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const ok = engine.deleteSpace(id)
+    if (!ok) return reply.code(404).send({ error: '空间不存在' })
+    return reply.code(204).send()
+  })
+
   app.post('/api/approvals/:id', async (request, reply) => {
     const { id } = request.params as { id: string }
     const body = (request.body ?? {}) as ApprovalBody
@@ -591,9 +752,37 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     return reply.code(202).send({ ok: true })
   })
 
-  /* ── 设置：模型资源池 / 外部 MCP 与设备 / 预算与审批 ────── */
+  /* ── 设置：模型资源池 / 外部 MCP 与设备 / 操作审批 ────── */
+
+  app.get('/api/settings/follow-ups', async () => engine.followUps.status())
+  app.post('/api/settings/follow-ups', async (request, reply) => {
+    try {
+      return engine.followUps.configure(request.body as { mode?: string; zone?: string; dismiss?: string })
+    } catch (e) {
+      return reply.code(400).send({ error: e instanceof Error ? e.message : '设置保存失败' })
+    }
+  })
 
   app.get('/api/settings', async () => settingsState())
+
+  /** 已配对认证的手机客户端拉取便携同步凭据（共享模型网关接口、连接器与资源密钥，使断开电脑后手机本机无缝延续） */
+  app.get('/api/mobile/portable-credentials', async () => ({
+    models: listModelEndpoints(),
+    defaultModelId: config.defaultModelId,
+    externalServers: listExternalServers(),
+    resourceSecrets: engine.exportResourceSecrets(),
+    approval: config.approval,
+  }))
+
+  /** 手机在纯本机模式下新增的对话、事务、动态资源与记忆档案在重连电脑时自动幂等合并 */
+  app.post('/api/mobile/merge-standalone', async (request, reply) => {
+    try {
+      const summary = engine.mergeStandaloneDelta((request.body ?? {}) as Parameters<typeof engine.mergeStandaloneDelta>[0])
+      return { ok: true, ...summary, state: toWireState(engine.state) }
+    } catch (err) {
+      return reply.code(400).send({ error: errText(err) })
+    }
+  })
 
   app.post('/api/settings', async (request, reply) => {
     const body = (request.body ?? {}) as SettingsPatch
@@ -750,10 +939,11 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
     }
     const push = (msg: ServerMsg) => safeWrite(`data: ${JSON.stringify(msg)}\n\n`)
     push({ t: 'ready', state: toWireState(engine.state), meta: meta() })
-    push({ t: 'browser', state: getLiveBrowserState() })
+    const browserVisible=()=>isDirectLocalOwnerRequest(request) || (!!config.accessToken.trim() && isRequestAuthorized(request,config.accessToken))
+    if(browserVisible()) push({ t: 'browser', state: getLiveBrowserState() })
 
     const off = engine.subscribe((event) => push({ t: 'event', event }))
-    const offBrowser = subscribeBrowserState((state) => push({ t: 'browser', state }))
+    const offBrowser = subscribeBrowserState((state) => {if(browserVisible()) push({ t: 'browser', state })})
     const ping = setInterval(() => safeWrite(': ping\n\n'), 20_000)
     const cleanup = () => {
       clearInterval(ping)
@@ -771,10 +961,11 @@ export async function createServer(engine: Engine, hooks?: ServerHooks): Promise
       if (socket.readyState === 1) socket.send(JSON.stringify(msg))
     }
     send({ t: 'ready', state: toWireState(engine.state), meta: meta() })
-    send({ t: 'browser', state: getLiveBrowserState() })
+    const browserVisible=()=>isDirectLocalOwnerRequest(request) || (!!config.accessToken.trim() && isRequestAuthorized(request,config.accessToken))
+    if(browserVisible()) send({ t: 'browser', state: getLiveBrowserState() })
 
     const off = engine.subscribe((event) => send({ t: 'event', event }))
-    const offBrowser = subscribeBrowserState((state) => send({ t: 'browser', state }))
+    const offBrowser = subscribeBrowserState((state) => {if(browserVisible()) send({ t: 'browser', state })})
     socket.on('message', (raw: Buffer) => {
       touchClient(request)
       try {

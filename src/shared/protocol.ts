@@ -16,17 +16,17 @@ export type BlockerCode = 'needs_human' | 'resource_offline' | 'budget_exhausted
 
 /**
  * 一切皆资源：模型（脑力）、执行者（工作流/画像）、工具（含浏览器/定时器）、技能、外部 MCP、设备
- * 都在同一张注册表里，由主控模型按任务目标与预算统一调度。
+ * 都在同一张注册表里，由主控模型按任务目标统一调度。
  */
-export type ResourceKind = 'model' | 'agent' | 'tool' | 'skill' | 'mcp' | 'device'
+export type BuiltinResourceKind = 'model' | 'api_key' | 'device' | 'skill' | 'mcp' | 'tool' | 'agent'
+/** 开放式动态资源类型：既支持内置推荐基类，也支持在对话中动态创建任意新类型（如 database / webhook / bookmark / dataset / prompt_template 等） */
+export type ResourceKind = BuiltinResourceKind | (string & {})
 
 export type CostTier = 'free' | 'low' | 'medium' | 'high'
 
 export type ModelTier = 'fast' | 'balanced' | 'strong'
 
 export type ModelProtocol = 'openai' | 'anthropic'
-
-export type BudgetPreset = 'saver' | 'balanced' | 'max'
 
 /**
  * 执行者画像：决定 worker 拿到的工具子集，而不只是一个标签。
@@ -40,6 +40,7 @@ export type RunAgent = 'dispatcher' | 'worker'
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled'
 
 export interface Session {
+  branchContext?: string
   id: string
   title: string
   createdAt: number
@@ -65,7 +66,97 @@ export interface Message {
   agent: RunAgent | null
   text: string
   attachments?: Attachment[]
+  scheduleId?: string | null
+  scheduleName?: string | null
+  /** 工具调用轮次中伴随产生的中间过渡文本（不在主聊/旁聊消息流刷屏展示，仅保留在运行详情时间线中） */
+  intermediate?: boolean
   createdAt: number
+}
+
+export interface GenerativeUIMetric {
+  label: string
+  value: string
+  trend?: string
+}
+
+export interface GenerativeUIItem {
+  label: string
+  value: string
+  hint?: string
+}
+
+export interface GenerativeUIAction {
+  label: string
+  prompt: string
+  style?: 'primary' | 'secondary' | 'destructive'
+}
+
+export interface GenerativeUIResourceSnapshot {
+  id?: string
+  kind: string
+  categoryLabel: string
+  icon?: string
+  name: string
+  description: string
+  fields?: Record<string, string>
+  envName?: string
+  hasSecret?: boolean
+  secretMask?: string
+  contentPreview?: string
+  online?: boolean
+}
+
+export interface GenerativeUITaskSnapshot {
+  id: string
+  title: string
+  objective: string
+  phase: TaskPhase
+}
+
+export interface GenerativeUIScheduleSnapshot {
+  id: string
+  name: string
+  cron: string
+  enabled: boolean
+  nextRunAt: number | null
+}
+
+export interface GenerativeUISpaceSnapshot {
+  id: string
+  name: string
+  description?: string
+  icon?: string
+  accent?: string
+  summary?: string
+  badge?: string
+  version?: number
+  autoRefreshCron?: string | null
+  dataUpdatedAt?: number
+}
+
+export interface GenerativeUISideChatSnapshot {
+  id: string
+  title: string
+  preview?: string
+}
+
+export interface GenerativeUIPayload {
+  kind: 'resource_card' | 'task_card' | 'schedule_card' | 'space_card' | 'side_chat_card' | 'custom_card'
+  action?: 'proposed' | 'created' | 'updated' | 'deleted' | 'delegated'
+  title?: string
+  subtitle?: string
+  badge?: string
+  icon?: string
+  accent?: string
+  body?: string
+  resource?: GenerativeUIResourceSnapshot
+  tasks?: GenerativeUITaskSnapshot[]
+  schedule?: GenerativeUIScheduleSnapshot
+  space?: GenerativeUISpaceSnapshot
+  sideChat?: GenerativeUISideChatSnapshot
+  metrics?: GenerativeUIMetric[]
+  items?: GenerativeUIItem[]
+  actions?: GenerativeUIAction[]
 }
 
 export interface ToolCallRecord {
@@ -78,22 +169,22 @@ export interface ToolCallRecord {
   status: 'running' | 'ok' | 'error' | 'denied'
   result?: string
   error?: string
+  ui?: GenerativeUIPayload
   startedAt: number
   endedAt?: number
   durationMs?: number
 }
 
-/** 主控为某个任务动态分配的资源与预算方案。 */
+/** 主控为某个任务动态分配的资源方案。 */
 export interface TaskAllocation {
   modelId?: string | null
   modelTier: ModelTier
   resourceIds: string[]
-  maxSteps: number
   maxTokens?: number
   rationale?: string
 }
 
-/** 任务累计消耗（随每次 worker run 累加，用于预算护栏与可视化透明展示）。 */
+/** 任务累计消耗（随每次 worker run 累加，用于展示实际用量）。 */
 export interface TaskUsage {
   steps: number
   tokenIn: number
@@ -122,8 +213,22 @@ export interface Task {
 export interface Resource {
   id: string
   kind: ResourceKind
+  /** 动态资源类型的中文显示名（如「数据库连接」「通知机器人」「单元模型」「API Key」） */
+  categoryLabel?: string
+  /** 可选：语义图标标识或 SF Symbol 名称 */
+  icon?: string
+  /** 可选：随动态资源类型自定义的结构化键值属性 */
+  fields?: Record<string, string>
   name: string
   description: string
+  /** 可选：详细配置、工作流处理方法（Markdown SOP）、模型参数或远程连接说明 */
+  content?: string
+  /** 可选：API Key 或带密钥资源注入终端环境时的环境变量名（如 DEEPSEEK_API_KEY） */
+  envName?: string
+  /** 是否已在加密保险箱中保存密钥（原文永不随协议广播） */
+  hasSecret?: boolean
+  /** 脱敏展示掩码（如 sk-••••9a2f） */
+  secretMask?: string
   tags: string[]
   profile: WorkerProfile | null
   costTier?: CostTier
@@ -140,11 +245,12 @@ export interface Run {
   agent: RunAgent
   parentRunId: string | null
   title: string
+  scheduleId?: string | null
+  scheduleName?: string | null
   status: RunStatus
   modelId?: string
   model?: string
   protocol?: ModelProtocol
-  maxSteps?: number
   startedAt: number
   endedAt?: number
   error?: string
@@ -162,19 +268,21 @@ export interface Approval {
   tool: string
   title: string
   detail: string
+  ui?: GenerativeUIPayload
   status: 'pending' | 'approved' | 'denied'
   createdAt: number
 }
 
 /** 后台定时 / 持续追踪任务：即使关闭桌面/网页端，守护进程也会按 cron 自动唤醒执行。 */
 export interface Schedule {
+  missedAt?: number | null
+  timeZone?: string
   id: string
   name: string
   prompt: string
   /** 标准 5 位 cron，例如 "0 8 * * *"（每天 8:00）或 "*\/30 * * * *"（每 30 分钟） */
   cron: string
   enabled: boolean
-  budgetPreset?: BudgetPreset | null
   sessionId: string | null
   lastRunAt: number | null
   nextRunAt: number | null
@@ -183,6 +291,71 @@ export interface Schedule {
   runCount: number
   createdAt: number
   updatedAt: number
+}
+
+/* ── AI 动态生成的交互式个人空间（Mini-Apps） ──────────────── */
+
+export interface SpaceSnapshotMeta {
+  version: number
+  createdAt: number
+  note?: string
+}
+
+export interface SpaceSummary {
+  id: string
+  name: string
+  description: string
+  icon: string
+  accent?: string
+  summary?: string
+  badge?: string
+  autoRefreshCron?: string | null
+  autoRefreshPrompt?: string | null
+  scheduleId?: string | null
+  version: number
+  snapshotCount: number
+  createdAt: number
+  updatedAt: number
+  dataUpdatedAt: number
+}
+
+export interface SpaceBundle {
+  space: SpaceSummary
+  html: string
+  data: Record<string, unknown>
+  snapshots: SpaceSnapshotMeta[]
+}
+
+export interface SpaceContextPayload {
+  resources: Array<{
+    id: string
+    kind: ResourceKind
+    categoryLabel?: string
+    icon?: string
+    name: string
+    description: string
+    fields?: Record<string, string>
+    tags: string[]
+    online: boolean
+    updatedAt: number
+  }>
+  tasks: Array<{
+    id: string
+    title: string
+    objective: string
+    phase: TaskPhase
+    updatedAt: number
+  }>
+  schedules: Array<{
+    id: string
+    name: string
+    cron: string
+    enabled: boolean
+    lastRunAt: number | null
+    nextRunAt: number | null
+    lastStatus: Schedule['lastStatus']
+  }>
+  spaces: SpaceSummary[]
 }
 
 /* ── Muse 风格个人灵魂与长期记忆档案 ──────────────────────── */
@@ -217,6 +390,7 @@ export interface RelationshipEntry {
 
 export interface PersonaSnapshot {
   assistantName: string
+  avatarUpdatedAt?: number | null
   files: PersonaFileView[]
   relationships: RelationshipEntry[]
   systemPromptPath: string
@@ -227,11 +401,14 @@ export interface PersonaSnapshot {
 export type EventType =
   | 'session.upsert'
   | 'session.removed'
+  | 'session.summary'
+  | 'notifications.read'
   | 'message.upsert'
   | 'message.delta'
   | 'tool.started'
   | 'tool.finished'
   | 'task.upsert'
+  | 'task.removed'
   | 'resource.upsert'
   | 'resource.removed'
   | 'run.started'
@@ -240,6 +417,8 @@ export type EventType =
   | 'approval.resolved'
   | 'schedule.upsert'
   | 'schedule.removed'
+  | 'space.upsert'
+  | 'space.removed'
   | 'persona.updated'
   | 'notice'
   | 'state.snapshot'
@@ -275,6 +454,7 @@ export interface WireState {
   runs: Run[]
   approvals: Approval[]
   schedules: Schedule[]
+  spaces?: SpaceSummary[]
 }
 
 export interface DaemonMeta {
@@ -282,7 +462,6 @@ export interface DaemonMeta {
   provider: string
   model: string
   approval: string
-  budgetPreset: BudgetPreset
   workspace: string
   startedAt: number
   assistantName?: string
@@ -453,10 +632,8 @@ export interface SettingsState {
   models: ModelEndpointView[]
   defaultModelId: string | null
   externalServers: ExternalServerView[]
-  browser: { available: boolean; path: string | null }
-  budgetPreset: BudgetPreset
+  browser: { supported?: boolean; available: boolean; path: string | null }
   approval: 'ask' | 'auto'
-  maxSteps: number
   accessTokenEnabled: boolean
   accessTokenMask: string
   lanEnabled: boolean
@@ -474,9 +651,7 @@ export interface SettingsPatch {
   models?: ModelEndpointInput[]
   defaultModelId?: string | null
   externalServers?: ExternalServerInput[]
-  budgetPreset?: BudgetPreset
   approval?: 'ask' | 'auto'
-  maxSteps?: number
   /** 留 undefined 保持不变；传空字符串清除口令；传非空字符串设置/更换远程访问口令 */
   accessToken?: string
   /** 一键开启/关闭局域网监听（0.0.0.0 <-> 本机回环） */
@@ -547,7 +722,24 @@ export interface ConnectedClientView {
 
 export type BrowserControlMode = 'agent' | 'user'
 
+export type BrowserInputKind = 'text' | 'email' | 'password' | 'tel' | 'number' | 'search' | 'url' | 'otp'
+
+export interface BrowserFocusedInput {
+  tag: string
+  inputType: BrowserInputKind
+  autocomplete?: string
+  label?: string
+  placeholder?: string
+  /** 当前框内文本（密码框仅返回掩码或空串，绝不回显明文密码） */
+  value?: string
+  domain?: string
+}
+
 export interface LiveBrowserState {
+  taskId?: string
+  macControl?: boolean
+  needsVerification?: boolean
+  tasks?: Array<{id:string;title:string;sessionId:string}>
   available: boolean
   active: boolean
   controlMode: BrowserControlMode
@@ -559,6 +751,7 @@ export interface LiveBrowserState {
   updatedAt: number
   frameSeq: number
   lastAction?: string
+  focusedInput?: BrowserFocusedInput | null
   error?: string | null
 }
 
@@ -566,8 +759,11 @@ export type LiveBrowserActionBody =
   | { action: 'open'; url: string }
   | { action: 'click'; xRatio: number; yRatio: number }
   | { action: 'type'; text: string; submit?: boolean }
+  | { action: 'fill_active'; text: string; submit?: boolean }
+  | { action: 'blur_active' }
   | { action: 'key'; key: string }
   | { action: 'scroll'; deltaY: number }
+  | { action: 'mac_handoff' }
   | { action: 'back' | 'forward' | 'reload' | 'takeover' | 'handback' | 'close' }
 
 /* ── 终端 -> 守护进程 ───────────────────────────────────── */
@@ -600,8 +796,16 @@ export interface CreateTaskBody {
 }
 
 export interface PatchResourceBody {
+  kind?: ResourceKind
+  categoryLabel?: string
+  icon?: string
+  fields?: Record<string, string>
   name?: string
   description?: string
+  content?: string
+  envName?: string
+  /** 仅写入：非空更新加密密钥，空字符串清除已保存密钥 */
+  secret?: string
   tags?: string[]
   profile?: WorkerProfile | null
   costTier?: CostTier
@@ -621,8 +825,14 @@ export interface PatchTaskBody {
 
 export interface CreateResourceBody {
   kind: ResourceKind
+  categoryLabel?: string
+  icon?: string
+  fields?: Record<string, string>
   name: string
   description: string
+  content?: string
+  envName?: string
+  secret?: string
   tags?: string[]
   profile?: WorkerProfile | null
   costTier?: CostTier
@@ -634,7 +844,6 @@ export interface CreateScheduleBody {
   prompt: string
   cron: string
   enabled?: boolean
-  budgetPreset?: BudgetPreset | null
 }
 
 export interface PatchScheduleBody {
@@ -642,7 +851,37 @@ export interface PatchScheduleBody {
   prompt?: string
   cron?: string
   enabled?: boolean
-  budgetPreset?: BudgetPreset | null
+}
+
+export interface UpsertSpaceBody {
+  id?: string
+  name: string
+  description?: string
+  icon?: string
+  accent?: string
+  summary?: string
+  badge?: string
+  html?: string
+  data?: Record<string, unknown>
+  autoRefreshCron?: string | null
+  autoRefreshPrompt?: string | null
+  note?: string
+}
+
+export interface UpdateSpaceDataBody {
+  data: Record<string, unknown>
+  mode?: 'merge' | 'replace'
+  summary?: string
+  badge?: string
+}
+
+export interface SpaceActionBody {
+  action: string
+  payload?: Record<string, unknown>
+}
+
+export interface SpaceRollbackBody {
+  version?: number
 }
 
 export interface ApprovalBody {
@@ -657,11 +896,11 @@ export interface HealthBody {
   provider: string
   model: string
   approval: string
-  budgetPreset: BudgetPreset
   ready: boolean
   authRequired: boolean
   sessions: number
   tasks: number
   resources: number
   schedules: number
+  spaces?: number
 }

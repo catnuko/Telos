@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { BudgetPreset, Schedule } from '../../shared/protocol'
+import type { Schedule } from '../../shared/protocol'
 import { api, timeAgo } from '../api'
 import { scheduleList, useStore } from '../store'
 import { IconClock, IconPlus, IconTrash, IconX } from './Icons'
@@ -187,7 +187,6 @@ function ScheduleForm({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState('')
   const [cron, setCron] = useState('0 8 * * *')
   const [prompt, setPrompt] = useState('')
-  const [budgetPreset, setBudgetPreset] = useState<BudgetPreset>('balanced')
   const [busy, setBusy] = useState(false)
   const notify = useStore((s) => s.notify)
 
@@ -202,7 +201,6 @@ function ScheduleForm({ onDone }: { onDone: () => void }) {
           name: name.trim(),
           cron: cron.trim(),
           prompt: prompt.trim(),
-          budgetPreset,
           enabled: true,
         }),
       })
@@ -269,19 +267,6 @@ function ScheduleForm({ onDone }: { onDone: () => void }) {
           placeholder="例如：汇总昨天的目标进展，生成一份简明早报"
           required
         />
-      </label>
-
-      <label className="field">
-        <span className="field-label">资源档位</span>
-        <select
-          className="input-text"
-          value={budgetPreset}
-          onChange={(e) => setBudgetPreset(e.target.value as BudgetPreset)}
-        >
-          <option value="saver">省钱档</option>
-          <option value="balanced">均衡档</option>
-          <option value="max">全力档</option>
-        </select>
       </label>
 
       <div className="detail-card-actions">

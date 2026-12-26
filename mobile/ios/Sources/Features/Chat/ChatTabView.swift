@@ -2,7 +2,48 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum MainChatAppearance {
+    static let sizeKey = "telos.mainChat.fontSize"
+    static let standard = 17.0
+    static let range = 13.0...25.0
+    static let avatarKey = "telos.mainChat.avatarDiameter"
+    static let defaultAvatar = 62.0
+    static let avatarRange = 36.0...110.0
+}
+
+// Keep the system's Dynamic Type styles for side chats and for the default setting.
+private struct ChatType: EnvironmentKey {
+    static let defaultValue = ChatType(size: nil)
+    let size: CGFloat?
+
+    var body: Font { size.map { .system(size: $0) } ?? .body }
+    var quote: Font { size.map { .system(size: $0 * 16 / 17) } ?? .callout }
+    var code: Font { size.map { .system(size: $0 * 14 / 17, design: .monospaced) } ?? .footnote.monospaced() }
+
+    func heading(_ level: Int) -> Font {
+        let base: Font = level == 1 ? .headline : .subheadline
+        let font = size.map { Font.system(size: level == 1 ? $0 : $0 * 15 / 17) } ?? base
+        return font.weight(level <= 2 ? .bold : .semibold)
+    }
+}
+
+private extension EnvironmentValues {
+    var chatType: ChatType {
+        get { self[ChatType.self] }
+        set { self[ChatType.self] = newValue }
+    }
+}
+
 struct ChatTabView: View {
+    @AppStorage(MainChatAppearance.sizeKey) private var chatSize = MainChatAppearance.standard
+    @AppStorage(MainChatAppearance.avatarKey) private var avatarDiameter = MainChatAppearance.defaultAvatar
+    @ScaledMetric(relativeTo: .body) private var systemSize: CGFloat = 17
+
+    private var chatType: ChatType {
+        guard !isSideSession, chatSize != MainChatAppearance.standard else { return .defaultValue }
+        return ChatType(size: systemSize * chatSize / MainChatAppearance.standard)
+    }
+
     @Bindable var store: TelosStore
     @State private var draftText: String = ""
     @State private var stagedAttachments: [PendingAttachmentDraft] = []
@@ -10,101 +51,27 @@ struct ChatTabView: View {
     @State private var showPhotoPicker: Bool = false
     @State private var showCameraPicker: Bool = false
     @State private var showFileImporter: Bool = false
+    @State private var showRenameAlert: Bool = false
+    @State private var nicknameDraft: String = ""
     @State private var isSending: Bool = false
     @FocusState private var composerFocused: Bool
 
     private static let bottomAnchorID = "chat-bottom-anchor"
 
+    private var isSideSession: Bool {
+        guard let cur = store.activeSession, let main = store.mainSession else { return false }
+        return cur.id != main.id
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Global cross-session pending approvals alert
-                let otherPending = store.pendingApprovals.filter { $0.sessionId != store.activeSession?.id }
-                if !otherPending.isEmpty {
-                    Button {
-                        if let first = otherPending.first {
-                            store.selectSession(first.sessionId)
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "hand.raised.fill")
-                                .foregroundStyle(.orange)
-                            Text("其他会话有 \(otherPending.count) 项操作等待你批准，点此前往")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .telosGlassCard(cornerRadius: 16, tint: .orange.opacity(0.22), interactive: true)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                    }
-                    .buttonStyle(.plain)
-                }
-
+                // Other sessions already show pending approvals in the drawer and the goals tab.
                 // Conversation Stream
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 14) {
-                            if store.activeMessages.isEmpty {
-                                EmptyChatHeroView(store: store) { quickPrompt in
-                                    draftText = quickPrompt
-                                    composerFocused = true
-                                }
-                                .padding(.top, 44)
-                            } else {
-                                ForEach(store.activeMessages) { msg in
-                                    MessageRowView(
-                                        message: msg,
-                                        tools: msg.role == "assistant" ? store.tools(forRunId: msg.runId) : [],
-                                        store: store
-                                    )
-                                    .id(msg.id)
-                                }
-                            }
+                conversationStreamView
 
-                            // Active inline pending approvals for current session
-                            ForEach(store.activeSessionPendingApprovals) { approval in
-                                InlineApprovalCard(approval: approval, store: store)
-                                    .id("approval-\(approval.id)")
-                            }
-
-                            // Active streaming run indicator when awaiting first assistant token
-                            if let run = store.activeRunningRun {
-                                RunningStatusPill(run: run, store: store)
-                            }
-
-                            Color.clear
-                                .frame(height: 6)
-                                .id(Self.bottomAnchorID)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.top, 12)
-                        .padding(.bottom, 8)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: store.activeMessages.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: store.activeMessages.last?.text) { _, _ in
-                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                    }
-                    .onChange(of: store.activeSession?.id) { _, _ in
-                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                    }
-                    .onAppear {
-                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                    }
-                }
-            }
-            .background { LiquidAmbientBackdrop() }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // Composer sits directly inside VStack so ScrollView's actual frame resizes
+                // in 1:1 lockstep with both the composer and system/third-party keyboard animations.
                 NativeComposerBar(
                     store: store,
                     draftText: $draftText,
@@ -116,56 +83,51 @@ struct ChatTabView: View {
                     onPickFile: { showFileImporter = true },
                     onSend: { await handleSend() }
                 )
+                .padding(.top, 6)
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        store.showSessionDrawer = true
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .font(.body.weight(.medium))
-                    }
-                    .accessibilityLabel("会话列表")
-                }
-
-                ToolbarItem(placement: .principal) {
-                    ChatPrincipalHeader(store: store)
-                }
-
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        store.showLiveBrowserSheet = true
-                    } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "safari")
-                                .font(.body.weight(.medium))
-                            if store.liveBrowser?.active == true {
-                                Circle()
-                                    .fill(store.liveBrowser?.controlMode == "user" ? Color.orange : Color.green)
-                                    .frame(width: 8, height: 8)
-                                    .offset(x: 3, y: -2)
-                            }
+            .environment(\.chatType, chatType)
+            .background { LiquidAmbientBackdrop() }
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                ChatFloatingTopBar(
+                    store: store,
+                    avatarDiameter: isSideSession ? MainChatAppearance.defaultAvatar : avatarDiameter,
+                    hasOtherActivity: store.pendingApprovals.contains { $0.sessionId != store.activeSession?.id }
+                        || store.runsById.values.contains {
+                            $0.sessionId != store.activeSession?.id && $0.agent == "dispatcher" && $0.status == "running"
                         }
-                    }
-                    .accessibilityLabel("实时浏览器")
-
-                    Button {
-                        Task { await store.createNewSession() }
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.body.weight(.medium))
-                    }
-                    .accessibilityLabel("新建对话")
+                )
+            }
+            .onChange(of: store.draftInjectionText) { _, injected in
+                guard let injected, !injected.isEmpty else { return }
+                draftText = injected
+                store.draftInjectionText = nil
+                composerFocused = true
+            }
+            .onAppear {
+                if let injected = store.draftInjectionText, !injected.isEmpty {
+                    draftText = injected
+                    store.draftInjectionText = nil
+                    composerFocused = true
                 }
             }
-            .sheet(isPresented: $store.showSessionDrawer) {
-                SessionDrawerSheet(store: store)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-            }
+
             .sheet(isPresented: $store.showLiveBrowserSheet) {
                 LiveBrowserSheet(store: store)
+            }
+            .sheet(item: $store.inspectingResourceFromChat) { res in
+                ResourceEditorSheet(store: store, resource: res)
+            }
+            .fullScreenCover(isPresented: $store.showAssistantProfileSheet) {
+                AssistantProfileSheet(store: store)
+            }
+            .alert("修改助手称呼", isPresented: $showRenameAlert) {
+                TextField("输入助手名字", text: $nicknameDraft)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let clean = nicknameDraft
+                    Task { _ = await store.updateAssistantName(clean) }
+                }
             }
             .photosPicker(
                 isPresented: $showPhotoPicker,
@@ -198,6 +160,91 @@ struct ChatTabView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var conversationStreamView: some View {
+        let run = store.activeRunningRun
+        let timeline = store.chatTimeline(runningID: run?.id)
+        let last = timeline.last
+        let sentID = last?.role == "user" ? last?.id : nil
+        Group {
+            if #available(iOS 18.0, *) {
+                ModernChatScrollContainer(update: sentID) {
+                    conversationStreamContent(timeline, run: run)
+                }
+            } else {
+                LegacyChatScrollContainer(bottomAnchorID: Self.bottomAnchorID, update: sentID) {
+                    conversationStreamContent(timeline, run: run)
+                }
+            }
+        }
+        .id(store.activeSession?.id)
+    }
+
+    private func conversationStreamContent(_ timeline: TelosStore.ChatTimeline, run: TelosRun?) -> some View {
+        LazyVStack(spacing: 14) {
+            if isSideSession, let cur = store.activeSession {
+                Text("旁聊 · \(cur.title)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .telosGlassCapsule()
+                    .padding(.top, 2)
+            }
+
+            let visibleMessages = timeline.visible
+            if visibleMessages.isEmpty {
+                EmptyChatHeroView { quickPrompt in
+                    draftText = quickPrompt
+                    composerFocused = true
+                }
+                .padding(.top, 28)
+            } else {
+                ForEach(visibleMessages) { msg in
+                    MessageRowView(
+                        message: msg,
+                        tools: timeline.toolsByMessage[msg.id] ?? [],
+                        store: store
+                    )
+                    .equatable()
+                    .id(msg.id)
+                }
+            }
+
+            // Generative UI cards from runs that haven't emitted text yet
+            let pendingRunTools = timeline.pendingTools
+            if !pendingRunTools.isEmpty {
+                GenerativeUICardsStackView(tools: pendingRunTools, store: store)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            // Active inline pending approvals for current session
+            ForEach(store.activeSessionPendingApprovals) { approval in
+                InlineApprovalCard(approval: approval, store: store)
+                    .id("approval-\(approval.id)")
+            }
+
+            // Compact Muse-style animated typing dots while awaiting assistant reply text
+            if let run {
+                let lastMsg = visibleMessages.last
+                let isStreamingIntoLastBubble = lastMsg?.role == "assistant"
+                    && lastMsg?.runId == run.id
+                    && lastMsg?.intermediate != true
+                    && !(lastMsg?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if !isStreamingIntoLastBubble {
+                    RunningStatusPill(run: run, store: store)
+                }
+            }
+
+            Color.clear
+                .frame(height: 6)
+                .id(Self.bottomAnchorID)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
     }
 
     private func handleSend() async {
@@ -263,75 +310,270 @@ struct ChatTabView: View {
     }
 }
 
-// MARK: - Top Principal Header
+// MARK: - Native ScrollPosition + ScrollGeometry Chat Container (iOS 18+ with iOS 17 Fallback)
 
-private struct ChatPrincipalHeader: View {
-    @Bindable var store: TelosStore
+@available(iOS 18.0, *)
+private struct ModernChatScrollContainer<Content: View>: View {
+    let update: String?
+    @ViewBuilder let content: () -> Content
+
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var followsBottom = true
+    @State private var scrollPhase = ScrollPhase.idle
+    @State private var reachedBottomDuringDeceleration = false
+
+    private struct Metrics: Equatable {
+        let contentHeight: CGFloat
+        let viewportHeight: CGFloat
+        let atBottom: Bool
+
+        init(_ geometry: ScrollGeometry) {
+            contentHeight = geometry.contentSize.height
+            // The safe-area header shifts the offset origin to -contentInsets.top.
+            viewportHeight = geometry.containerSize.height + geometry.contentInsets.top
+            atBottom = contentHeight - viewportHeight - geometry.contentOffset.y <= 16
+        }
+    }
 
     var body: some View {
-        Button {
-            Task { await store.reprobeAndSwitchIfBetter(forceReconnect: !store.wsConnected) }
-        } label: {
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    Image("MascotAvatar")
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 22, height: 22)
-                        .clipShape(Circle())
-
-                    Text(store.activeSession?.title ?? store.assistantName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(store.wsConnected ? Color.green : Color.orange)
-                        .frame(width: 5.5, height: 5.5)
-                    Text(store.wsConnected ? (store.activeRoute?.shortBadge ?? "已连接") : "重连中…")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: 180)
+        ScrollView {
+            content().scrollTargetLayout()
         }
-        .buttonStyle(.plain)
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .scrollDismissesKeyboard(.interactively)
+        .onScrollPhaseChange { previous, phase, context in
+            scrollPhase = phase
+            let atBottom = Metrics(context.geometry).atBottom
+            switch phase {
+            case .decelerating:
+                reachedBottomDuringDeceleration = atBottom
+            case .idle:
+                if previous == .interacting || previous == .decelerating {
+                    followsBottom = atBottom || (previous == .decelerating && reachedBottomDuringDeceleration)
+                }
+                if followsBottom && !atBottom { position.scrollTo(edge: .bottom) }
+            default:
+                break
+            }
+        }
+        .onScrollGeometryChange(for: Metrics.self) { Metrics($0) } action: { old, new in
+            // Text can add several lines between hitting the bottom and the end
+            // of the bounce. Remember the hit, but never scroll during the gesture.
+            if scrollPhase == .decelerating && new.atBottom {
+                reachedBottomDuringDeceleration = true
+            }
+            guard scrollPhase == .idle, followsBottom, !new.atBottom,
+                  old.contentHeight != new.contentHeight || old.viewportHeight != new.viewportHeight else { return }
+            position.scrollTo(edge: .bottom)
+        }
+        .onChange(of: update) { _, id in
+            guard id != nil, scrollPhase == .idle else { return }
+            followsBottom = true
+            position.scrollTo(edge: .bottom)
+        }
+        .task(id: TelosNotices.shared.targetMessage) {
+            guard let id = TelosNotices.shared.targetMessage else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, scrollPhase == .idle else { return }
+            followsBottom = false
+            position.scrollTo(id: id, anchor: .center)
+            TelosNotices.shared.targetMessage = nil
+        }
+        .overlay(alignment: .bottom) {
+            if !followsBottom {
+                ScrollToBottomArrowButton {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    followsBottom = true
+                    withAnimation(.easeOut(duration: 0.28)) { position.scrollTo(edge: .bottom) }
+                }
+                .padding(.bottom, 12)
+            }
+        }
     }
 }
 
-// MARK: - Empty Conversation Hero
+private struct LegacyChatScrollContainer<Content: View>: View {
+    let bottomAnchorID: String
+    let update: String?
+    @ViewBuilder let content: () -> Content
+    @State private var followsBottom = true
+    @GestureState private var dragging = false
+
+    private struct Metrics: Equatable {
+        let height: CGFloat
+        let atBottom: Bool
+    }
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    content()
+                        .onGeometryChange(for: Metrics.self) { geo in
+                            let frame = geo.frame(in: .named(bottomAnchorID))
+                            return Metrics(height: frame.height, atBottom: frame.maxY <= viewport.size.height + 16)
+                        } action: { metrics in
+                            if dragging || !followsBottom {
+                                followsBottom = metrics.atBottom
+                            } else if !metrics.atBottom {
+                                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+                            }
+                        }
+                }
+                .coordinateSpace(name: bottomAnchorID)
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(DragGesture(minimumDistance: 2).updating($dragging) { _, state, _ in
+                    state = true
+                })
+                .overlay(alignment: .bottom) {
+                    if !followsBottom {
+                        ScrollToBottomArrowButton {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            followsBottom = true
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+                            }
+                        }
+                        .padding(.bottom, 12)
+                    }
+                }
+                .onChange(of: update) { _, id in
+                    guard id != nil, !dragging else { return }
+                    followsBottom = true
+                    proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+                }
+                .task(id: TelosNotices.shared.targetMessage) {
+                    guard let id = TelosNotices.shared.targetMessage else { return }
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled, !dragging else { return }
+                    followsBottom = false
+                    proxy.scrollTo(id, anchor: .center)
+                    TelosNotices.shared.targetMessage = nil
+                }
+            }
+        }
+    }
+}
+
+private struct ScrollToBottomArrowButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 38, height: 38)
+                .telosGlassCapsule(interactive: true)
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("返回最新聊天记录")
+    }
+}
+
+// MARK: - Muse-Style Floating Top Header (Left Side-Chat Drawer = | Center Avatar + Name Pill | Symmetric Right Spacer)
+
+// Keep the material behind the controls so only the scrolling messages soften.
+private struct ChatHeaderBlur: View {
+    let avatarDiameter: CGFloat
+
+    var body: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black.opacity(0.96), location: 0.48),
+                        .init(color: .black.opacity(0.72), location: 0.64),
+                        .init(color: .black.opacity(0.24), location: 0.83),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .frame(height: max(54, avatarDiameter * 0.85))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct ChatFloatingTopBar: View {
+    @Bindable var store: TelosStore
+    let avatarDiameter: CGFloat
+    let hasOtherActivity: Bool
+
+    var body: some View {
+        TelosGlassCluster(spacing: 12) {
+            HStack(alignment: .top) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                        store.showSessionDrawer = true
+                    }
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 42, height: 42)
+                            .telosGlassCapsule(interactive: true)
+
+                        if hasOtherActivity {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 8, height: 8)
+                                .offset(x: -2, y: 2)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开旁聊列表")
+                .padding(.top, 6)
+
+                Spacer()
+
+                CompanionCenterHeaderBadge(store: store, avatarDiameter: avatarDiameter)
+
+                Spacer()
+
+                // Invisible symmetric layout spacer (no top-right button)
+                Color.clear
+                    .frame(width: 42, height: 42)
+                    .allowsHitTesting(false)
+                    .padding(.top, 6)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+        }
+        .background(alignment: .top) {
+            ChatHeaderBlur(avatarDiameter: avatarDiameter)
+        }
+    }
+}
+
+// MARK: - Empty Conversation Starter Prompts (No Duplicate Header Title/Avatar)
 
 private struct EmptyChatHeroView: View {
-    let store: TelosStore
     let onSelectPrompt: (String) -> Void
 
     private let suggestions = [
         "帮我看看当前项目最近改了哪些文件",
-        "检查电脑目前的任务与定时计划运行情况",
+        "帮我梳理接下来要推进的事项并持续跟进",
         "总结一下今天的工作进展并整理待办"
     ]
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image("MascotAvatar")
-                .resizable()
-                .scaledToFill()
-                .frame(width: 74, height: 74)
-                .clipShape(Circle())
-                .shadow(color: .blue.opacity(0.18), radius: 10, y: 4)
-
-            VStack(spacing: 6) {
-                Text(store.assistantName)
-                    .font(.title3.weight(.bold))
-                Text("直接发消息调度家里电脑的文件、终端、浏览器与模型资源")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-            }
+        VStack(spacing: 14) {
+            Text("直接发消息调度家里电脑的文件、终端、浏览器与模型资源")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
 
             VStack(spacing: 8) {
                 ForEach(suggestions, id: \.self) { item in
@@ -361,7 +603,12 @@ private struct EmptyChatHeroView: View {
 
 // MARK: - Message Row, Rich Markdown & Tool Calls
 
-private struct MessageRowView: View {
+private struct MessageRowView: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.message == rhs.message && lhs.tools == rhs.tools
+    }
+
+    @Environment(\.chatType) private var chatType
     let message: TelosMessage
     let tools: [ToolCallRecord]
     let store: TelosStore
@@ -369,23 +616,41 @@ private struct MessageRowView: View {
     private var isUser: Bool { message.role == "user" }
 
     var body: some View {
-        VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
-            if !isUser && !tools.isEmpty {
-                ToolCallsGroupView(tools: tools)
+        VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
+            if !isUser, let scheduleName = message.scheduleName, !scheduleName.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock.badge.checkmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("定时汇报 · \(scheduleName)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .telosGlassCapsule()
             }
 
             if let attachments = message.attachments, !attachments.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(attachments) { att in
-                        AuthenticatedAttachmentView(attachment: att, store: store)
+                if attachments.count == 1, let attachment = attachments.first {
+                    AuthenticatedAttachmentView(attachment: attachment, store: store)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(attachments) { att in
+                                AuthenticatedAttachmentView(attachment: att, store: store)
+                            }
+                        }
                     }
+                    .defaultScrollAnchor(isUser ? .trailing : .leading)
                 }
             }
 
-            if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if message.intermediate != true && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if isUser {
                     Text(message.text)
-                        .font(.body)
+                        .font(chatType.body)
                         .foregroundStyle(.white)
                         .textSelection(.enabled)
                         .padding(.horizontal, 14)
@@ -393,8 +658,12 @@ private struct MessageRowView: View {
                         .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .frame(maxWidth: 310, alignment: .trailing)
                 } else {
-                    RichAssistantBubble(text: message.text)
+                    RichAssistantBubble(text: message.text, store: store)
                 }
+            }
+
+            if !isUser && !tools.isEmpty {
+                GenerativeUICardsStackView(tools: tools, store: store)
             }
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
@@ -402,10 +671,11 @@ private struct MessageRowView: View {
 }
 
 private struct RichAssistantBubble: View {
+    @Environment(\.chatType) private var chatType
     let text: String
+    let store: TelosStore
 
-    private struct Segment: Identifiable {
-        let id = UUID()
+    private struct Segment {
         let isCode: Bool
         let language: String
         let content: String
@@ -445,8 +715,13 @@ private struct RichAssistantBubble: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(segments) { seg in
-                if seg.isCode {
+            // A streaming reply appends to the last segment. Keep earlier views mounted.
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                if seg.isCode && seg.language.lowercased() == "telos-ui",
+                   let data = seg.content.data(using: .utf8),
+                   let spec = try? JSONDecoder().decode(GenerativeUIPayload.self, from: data) {
+                    InlineCustomGenUICard(payload: spec, store: store)
+                } else if seg.isCode {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
                             Text(seg.language.isEmpty ? "code" : seg.language)
@@ -469,7 +744,7 @@ private struct RichAssistantBubble: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             Text(seg.content)
-                                .font(.footnote.monospaced())
+                                .font(chatType.code)
                                 .textSelection(.enabled)
                                 .padding(12)
                         }
@@ -497,13 +772,11 @@ private struct RichAssistantBubble: View {
 private struct MarkdownProseBlocksView: View {
     let markdownText: String
 
-    private enum Block: Identifiable {
+    private enum Block: Equatable {
         case heading(level: Int, text: String)
         case divider
         case quote(String)
         case paragraph(String)
-
-        var id: UUID { UUID() }
     }
 
     private var blocks: [Block] {
@@ -553,40 +826,54 @@ private struct MarkdownProseBlocksView: View {
         return out
     }
 
-    private func inlineAttr(_ raw: String) -> AttributedString {
-        (try? AttributedString(
-            markdown: raw,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )) ?? AttributedString(raw)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .heading(let level, let title):
-                    Text(inlineAttr(title))
-                        .font(level == 1 ? .headline.weight(.bold) : level == 2 ? .subheadline.weight(.bold) : .subheadline.weight(.semibold))
+                ProseBlock(block: block).equatable()
+            }
+        }
+    }
+
+    // Reparse only changed Markdown blocks as the last paragraph grows.
+    private struct ProseBlock: View, Equatable {
+        @Environment(\.chatType) private var chatType
+        let block: Block
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.block == rhs.block
+        }
+
+        private func inlineAttr(_ raw: String) -> AttributedString {
+            (try? AttributedString(
+                markdown: raw,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            )) ?? AttributedString(raw)
+        }
+
+        var body: some View {
+            switch block {
+            case .heading(let level, let title):
+                Text(inlineAttr(title))
+                    .font(chatType.heading(level))
+                    .textSelection(.enabled)
+                    .padding(.top, 2)
+            case .divider:
+                Divider().padding(.vertical, 2)
+            case .quote(let q):
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.accentColor.opacity(0.6))
+                        .frame(width: 3)
+                    Text(inlineAttr(q))
+                        .font(chatType.quote)
+                        .foregroundStyle(.secondary)
                         .textSelection(.enabled)
-                        .padding(.top, 2)
-                case .divider:
-                    Divider().padding(.vertical, 2)
-                case .quote(let q):
-                    HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(Color.accentColor.opacity(0.6))
-                            .frame(width: 3)
-                        Text(inlineAttr(q))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                case .paragraph(let p):
-                    Text(inlineAttr(p))
-                        .font(.body)
-                        .textSelection(.enabled)
-                        .lineSpacing(3)
                 }
+            case .paragraph(let p):
+                Text(inlineAttr(p))
+                    .font(chatType.body)
+                    .textSelection(.enabled)
+                    .lineSpacing(3)
             }
         }
     }
@@ -697,6 +984,7 @@ private struct AuthenticatedAttachmentView: View {
     let attachment: TelosAttachment
     let store: TelosStore
     @State private var loadedImage: UIImage?
+    @State private var originalData: Data?
     @State private var showFullImage: Bool = false
 
     var body: some View {
@@ -714,33 +1002,33 @@ private struct AuthenticatedAttachmentView: View {
                     } else {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(Color(.secondarySystemGroupedBackground))
-                            .frame(width: 120, height: 90)
+                            .frame(width: 150, height: 150)
                             .overlay { ProgressView() }
                     }
                 }
                 .buttonStyle(.plain)
                 .task(id: attachment.id) {
-                    guard loadedImage == nil, let api = store.api else { return }
+                    guard loadedImage == nil else { return }
+                    if attachment.url.hasPrefix("file://"),
+                       let localURL = URL(string: attachment.url),
+                       let data = try? Data(contentsOf: localURL),
+                       let img = UIImage(data: data) {
+                        originalData = data
+                        loadedImage = img
+                        return
+                    }
+                    guard let api = store.api else { return }
                     if let data = try? await api.fetchAuthorizedData(pathOrURL: attachment.url),
                        let img = UIImage(data: data) {
+                        originalData = data
                         loadedImage = img
                     }
                 }
-                .sheet(isPresented: $showFullImage) {
-                    NavigationStack {
-                        ZStack {
-                            Color.black.ignoresSafeArea()
-                            if let loadedImage {
-                                Image(uiImage: loadedImage)
-                                    .resizable()
-                                    .scaledToFit()
-                            }
-                        }
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { showFullImage = false }
-                            }
-                        }
+                .accessibilityLabel("查看图片，" + attachment.name)
+                .chatImageSaveMenu(data: originalData)
+                .fullScreenCover(isPresented: $showFullImage) {
+                    if let loadedImage, let originalData {
+                        ChatImagePreview(image: loadedImage, originalData: originalData)
                     }
                 }
             } else {
@@ -771,16 +1059,32 @@ struct InlineApprovalCard: View {
     let store: TelosStore
     @State private var busy: Bool = false
 
+    private var isResourceProposal: Bool {
+        approval.tool == "resource_create" || approval.ui?.kind == "resource_card"
+    }
+
     var body: some View {
+        if isResourceProposal {
+            ResourceProposalApprovalCard(
+                approval: approval,
+                snapshot: approval.ui?.resource,
+                store: store
+            )
+        } else {
+            standardApprovalBody
+        }
+    }
+
+    private var standardApprovalBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "hand.raised.circle.fill")
+                Image(systemName: isResourceProposal ? "cube.box.fill" : "hand.raised.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(isResourceProposal ? .cyan : .orange)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(approval.title)
                         .font(.subheadline.weight(.semibold))
-                    Text("工具：\(approval.tool)")
+                    Text(isResourceProposal ? "统一资源沉淀确认" : "工具：\(approval.tool)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -791,7 +1095,7 @@ struct InlineApprovalCard: View {
                 Text(approval.detail)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
-                    .lineLimit(6)
+                    .lineLimit(8)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -799,14 +1103,14 @@ struct InlineApprovalCard: View {
 
             TelosGlassCluster(spacing: 10) {
                 HStack(spacing: 10) {
-                    Button(role: .destructive) {
+                    Button(role: isResourceProposal ? nil : .destructive) {
                         Task {
                             busy = true
                             await store.resolveApproval(approval, approved: false)
                             busy = false
                         }
                     } label: {
-                        Text("拒绝")
+                        Text(isResourceProposal ? "暂不创建" : "拒绝")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -820,7 +1124,7 @@ struct InlineApprovalCard: View {
                             busy = false
                         }
                     } label: {
-                        Text("批准执行")
+                        Text(isResourceProposal ? "确认创建" : "批准执行")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -830,7 +1134,7 @@ struct InlineApprovalCard: View {
             }
         }
         .padding(14)
-        .telosGlassCard(cornerRadius: 20, tint: .orange.opacity(0.14))
+        .telosGlassCard(cornerRadius: 20, tint: (isResourceProposal ? Color.cyan : Color.orange).opacity(0.14))
     }
 }
 
@@ -839,23 +1143,36 @@ private struct RunningStatusPill: View {
     let store: TelosStore
 
     var body: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            Text("\(store.assistantName) 正在思考与执行（第 \(max(1, run.stepCount)) 步）…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
+        HStack {
+            TimelineView(.animation) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 6) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let phase = t * 5.2 - Double(index) * 0.75
+                        let wave = sin(phase)
+                        let yOffset = CGFloat(-wave * 3.2)
+                        let opacity = 0.42 + 0.48 * ((wave + 1.0) / 2.0)
+
+                        Circle()
+                            .fill(Color.secondary.opacity(opacity))
+                            .frame(width: 7.5, height: 7.5)
+                            .offset(y: yOffset)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 15)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .telosGlassCapsule(tint: .cyan.opacity(0.10))
+        .accessibilityLabel("\(store.assistantName) 正在输入")
     }
 }
 
 // MARK: - Native Floating Glass Composer Bar
 
 private struct NativeComposerBar: View {
+    @Environment(\.chatType) private var chatType
     @Bindable var store: TelosStore
     @Binding var draftText: String
     @Binding var stagedAttachments: [PendingAttachmentDraft]
@@ -926,25 +1243,6 @@ private struct NativeComposerBar: View {
                         Button(action: onPickFile) {
                             Label("上传文件", systemImage: "folder")
                         }
-
-                        Divider()
-
-                        Menu {
-                            ForEach(BudgetPreset.allCases) { preset in
-                                Button {
-                                    Task {
-                                        _ = await store.applySettingsPatch(SettingsPatch(budgetPreset: preset))
-                                    }
-                                } label: {
-                                    Label(
-                                        preset.label + (store.meta?.budgetPreset == preset ? "（当前）" : ""),
-                                        systemImage: preset.symbolName
-                                    )
-                                }
-                            }
-                        } label: {
-                            Label("算力档位：\(store.meta?.budgetPreset.label ?? "均衡")", systemImage: "dial.medium")
-                        }
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 18, weight: .semibold))
@@ -953,37 +1251,29 @@ private struct NativeComposerBar: View {
                             .telosGlassCapsule(interactive: true)
                     }
 
-                    TextField("发消息给 \(store.assistantName)…", text: $draftText, axis: .vertical)
-                        .lineLimit(1...6)
-                        .focused(composerFocused)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .telosGlassCard(cornerRadius: 21, interactive: true)
+                    TextField(
+                        store.activeRunningRun != nil ? "随时插话补充或调整方向…" : "发消息给 \(store.assistantName)…",
+                        text: $draftText,
+                        axis: .vertical
+                    )
+                    .font(chatType.body)
+                    .lineLimit(1...6)
+                    .focused(composerFocused)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .telosGlassCard(cornerRadius: 21, interactive: true)
 
-                    if store.activeRunningRun != nil && !canSend {
-                        Button {
-                            Task { await store.cancelActiveRun() }
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .telosGlassCapsule(tint: .red, interactive: true)
-                        }
-                        .accessibilityLabel("停止生成")
-                    } else {
-                        Button {
-                            Task { await onSend() }
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(canSend ? .white : .secondary)
-                                .frame(width: 40, height: 40)
-                                .telosGlassCapsule(tint: canSend ? .accentColor : nil, interactive: canSend)
-                        }
-                        .disabled(!canSend)
-                        .accessibilityLabel("发送")
+                    Button {
+                        Task { await onSend() }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(canSend ? .white : .secondary)
+                            .frame(width: 40, height: 40)
+                            .telosGlassCapsule(tint: canSend ? .accentColor : nil, interactive: canSend)
                     }
+                    .disabled(!canSend)
+                    .accessibilityLabel("发送")
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
@@ -1002,7 +1292,7 @@ private struct SessionDrawerSheet: View {
         NavigationStack {
             List {
                 if let main = store.mainSession {
-                    Section("常驻主对话") {
+                    Section("主会话") {
                         sessionRow(main, isMain: true)
                     }
                 }
@@ -1053,7 +1343,7 @@ private struct SessionDrawerSheet: View {
                 Image(systemName: isMain ? "sparkles.rectangle.stack.fill" : "bubble.left.and.bubble.right")
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(session.title)
+                    Text(isMain ? store.assistantName : session.title)
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

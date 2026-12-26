@@ -319,3 +319,26 @@ test('direct local loopback desktop requests auto-bypass accessToken while Cloud
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('route probes do not register devices, distinct clients behind one IP survive', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'telos-probes-'))
+  const saved = { ...config }
+  Object.assign(config, { home, workspace: home, accessToken: '' })
+  const app = await createServer(new Engine(new EventStore()))
+  try {
+    const remoteAddress = '192.0.2.75'
+    const headers = { 'user-agent': 'TelosMobile/2.0 (iPhone; iOS; Native SwiftUI)' }
+    for (const url of ['/api/health', '/api/auth/status']) {
+      assert.equal((await app.inject({ url, headers, remoteAddress })).statusCode, 200)
+    }
+    for (const id of ['one', 'two']) {
+      await app.inject({ url: '/api/sessions', remoteAddress, headers: { ...headers, 'x-telos-client-id': id } })
+    }
+    const result = await app.inject({ url: '/api/devices' })
+    assert.equal(result.json().devices.filter((d: { ip: string }) => d.ip === remoteAddress).length, 2)
+  } finally {
+    await app.close()
+    Object.assign(config, saved)
+    rmSync(home, { recursive: true, force: true })
+  }
+})

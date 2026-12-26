@@ -162,6 +162,12 @@ export function isSessionGrantRevoked(request: FastifyRequest): boolean {
 }
 
 /** 提取已通过验证的 grantId（供 clients.ts 绑定稳定设备 ID，避免蜂窝网换 IP 分裂设备）。 */
+export function grantCanReceivePush(grantId: string, token: string): boolean {
+  const grant = loadGrants().get(grantId)
+  return !!grant && !grant.revokedAt &&
+    (!token.trim() || !grant.tokenEpoch || safeHexEqual(grant.tokenEpoch, tokenDigest(token.trim())))
+}
+
 export function verifiedGrantIdFromRequest(request: FastifyRequest, expectedToken = ''): string | null {
   const cookieVal = extractCookie(request.headers.cookie, SESSION_COOKIE_NAME)
   const parsed = parseGrantCookie(cookieVal)
@@ -316,6 +322,8 @@ function extractHostName(hostHeader: string): string {
  * 满足条件时本机桌面端天然免密直进，访问口令仅拦截局域网其他设备与公网远程流量。
  */
 export function isDirectLocalOwnerRequest(request: FastifyRequest): boolean {
+  // A headless server may share its loopback interface with other users or proxies.
+  if (process.env.TELOS_SERVER_MODE === '1') return false
   if (process.env.NODE_TEST_CONTEXT && process.env.TELOS_TEST_LOCAL_BYPASS !== '1') {
     return false
   }

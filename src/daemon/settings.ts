@@ -1,7 +1,6 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import type {
-  BudgetPreset,
   CostTier,
   DiscoveredModelOption,
   ExternalServerConfig,
@@ -17,7 +16,7 @@ import type {
   SettingsState,
 } from '../shared/protocol'
 import { detectBrowser } from './browser'
-import { asBudgetPreset, config, dataFile, DEFAULT_RELAY_SERVER_URL, LOOPBACK_HOST } from './config'
+import { config, dataFile, DEFAULT_RELAY_SERVER_URL, LOOPBACK_HOST } from './config'
 import { discoverLanEndpoints } from './network'
 import { normalizeRelayWsUrl, relayTunnel } from './tunnel'
 import { sealSecret, unsealSecret, vaultBackendInfo } from './vault'
@@ -26,9 +25,7 @@ export interface PersistedSettings {
   models: ModelEndpointConfig[]
   defaultModelId: string | null
   externalServers: ExternalServerConfig[]
-  budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
-  maxSteps: number
   accessToken?: string
   lanEnabled?: boolean
   publicUrl?: string
@@ -211,9 +208,7 @@ function snapshot(): PersistedSettings {
       ...s,
       bearerToken: sealSecret(s.bearerToken),
     })),
-    budgetPreset: config.budgetPreset,
     approval: config.approval,
-    maxSteps: config.maxSteps,
     accessToken: sealSecret(config.accessToken),
     lanEnabled: config.lanEnabled,
     publicUrl: config.publicUrl,
@@ -271,13 +266,8 @@ export function loadSettings(): void {
     if (typeof saved.defaultModelId === 'string' || saved.defaultModelId === null) {
       config.defaultModelId = saved.defaultModelId
     }
-    const preset = asBudgetPreset(saved.budgetPreset)
-    if (preset) config.budgetPreset = preset
     if (saved.approval === 'auto' || saved.approval === 'ask') config.approval = saved.approval
-    if (typeof saved.maxSteps === 'number' && saved.maxSteps > 0) {
-      config.maxSteps = Math.min(40, Math.round(saved.maxSteps))
-    }
-    if (typeof saved.accessToken === 'string') {
+    if (typeof saved.accessToken === 'string' && process.env.TELOS_SERVER_MODE !== '1') {
       config.accessToken = unsealSecret(saved.accessToken).trim()
     }
     if (typeof saved.lanEnabled === 'boolean' && !process.env.TELOS_HOST?.trim()) {
@@ -326,6 +316,12 @@ function ensureDefaultModelId(): void {
 }
 
 function apply(patch: SettingsPatch): void {
+  if (process.env.TELOS_SERVER_MODE === '1') {
+    if (patch.accessToken !== undefined && patch.accessToken !== config.accessToken)
+      throw new Error('服务器版请在主机的 server.env 中修改访问口令并重启服务')
+    if (patch.lanEnabled !== undefined && patch.lanEnabled !== config.lanEnabled)
+      throw new Error('服务器版请使用 telos config 调整监听范围并重启服务')
+  }
   if (Array.isArray(patch.models)) {
     const existingById = new Map(config.models.map((m) => [m.id, m]))
     config.models = patch.models.map((item) => normalizeEndpoint(item, existingById))
@@ -337,16 +333,8 @@ function apply(patch: SettingsPatch): void {
   if (patch.defaultModelId !== undefined) {
     config.defaultModelId = patch.defaultModelId ? patch.defaultModelId.trim() : null
   }
-  if (patch.budgetPreset !== undefined) {
-    const preset = asBudgetPreset(patch.budgetPreset)
-    if (!preset) throw new Error(`非法预算档位：${String(patch.budgetPreset)}`)
-    config.budgetPreset = preset
-  }
   if (patch.approval === 'auto' || patch.approval === 'ask') {
     config.approval = patch.approval
-  }
-  if (typeof patch.maxSteps === 'number' && Number.isFinite(patch.maxSteps) && patch.maxSteps > 0) {
-    config.maxSteps = Math.min(40, Math.round(patch.maxSteps))
   }
   if (patch.accessToken !== undefined) {
     config.accessToken = patch.accessToken.trim()
@@ -430,6 +418,10 @@ export function resolveModelEndpoint(opts?: {
     if (exact) return exact
   }
 
+  const defaultEndpoint = config.defaultModelId
+    ? (enabled.find((m) => m.id === config.defaultModelId) ?? null)
+    : null
+
   if (opts?.tier) {
     const fallbackOrder: Record<ModelTier, ModelTier[]> = {
       fast: ['fast', 'balanced', 'strong'],
@@ -437,15 +429,15 @@ export function resolveModelEndpoint(opts?: {
       strong: ['strong', 'balanced', 'fast'],
     }
     for (const candidateTier of fallbackOrder[opts.tier]) {
+      if (defaultEndpoint && defaultEndpoint.tier === candidateTier) {
+        return defaultEndpoint
+      }
       const match = enabled.find((m) => m.tier === candidateTier)
       if (match) return match
     }
   }
 
-  if (config.defaultModelId) {
-    const def = enabled.find((m) => m.id === config.defaultModelId)
-    if (def) return def
-  }
+  if (defaultEndpoint) return defaultEndpoint
   return enabled[0] ?? null
 }
 
@@ -464,9 +456,7 @@ export function settingsState(): SettingsState {
     defaultModelId: config.defaultModelId,
     externalServers: config.externalServers.map(toExternalView),
     browser: detectBrowser(),
-    budgetPreset: config.budgetPreset,
     approval: config.approval,
-    maxSteps: config.maxSteps,
     accessTokenEnabled: config.accessToken.trim().length > 0,
     accessTokenMask: maskSecret(config.accessToken),
     lanEnabled: config.lanEnabled || config.host === '0.0.0.0',

@@ -2,13 +2,16 @@ import {
   app,
   BrowserWindow,
   dialog,
+  ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
+  screen,
   shell,
   type MenuItemConstructorOptions,
   type NativeImage,
 } from 'electron'
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DaemonController } from './daemon'
@@ -17,9 +20,70 @@ import { daemonUrl } from './desktop-helpers'
 app.setName('Telos')
 
 const LOG_FILE = join(app.getPath('userData'), 'telos-desktop.log')
+const BOUNDS_FILE = join(app.getPath('userData'), 'window-bounds.json')
 mkdirSync(dirname(LOG_FILE), { recursive: true })
 function debug(message: string): void {
   appendFileSync(LOG_FILE, `${new Date().toISOString()} ${message}\n`)
+}
+
+interface SavedWindowBounds {
+  x?: number
+  y?: number
+  width: number
+  height: number
+  maximized?: boolean
+}
+
+function loadSavedBounds(): SavedWindowBounds {
+  try {
+    if (!existsSync(BOUNDS_FILE)) return { width: 1360, height: 880 }
+    const raw = JSON.parse(readFileSync(BOUNDS_FILE, 'utf8')) as Partial<SavedWindowBounds>
+    const width = typeof raw.width === 'number' && raw.width >= 720 ? raw.width : 1360
+    const height = typeof raw.height === 'number' && raw.height >= 560 ? raw.height : 880
+    if (typeof raw.x === 'number' && typeof raw.y === 'number') {
+      const visible = screen.getAllDisplays().some((d) => {
+        const b = d.workArea
+        return (
+          raw.x! + width > b.x + 80 &&
+          raw.x! < b.x + b.width - 80 &&
+          raw.y! + height > b.y + 60 &&
+          raw.y! < b.y + b.height - 60
+        )
+      })
+      if (visible) return { x: raw.x, y: raw.y, width, height, maximized: Boolean(raw.maximized) }
+    }
+    return { width, height, maximized: Boolean(raw.maximized) }
+  } catch {
+    return { width: 1360, height: 880 }
+  }
+}
+
+function saveWindowBounds(win: BrowserWindow): void {
+  try {
+    const maximized = win.isMaximized()
+    const bounds = maximized ? win.getNormalBounds() : win.getBounds()
+    writeFileSync(
+      BOUNDS_FILE,
+      JSON.stringify({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        maximized,
+      }),
+    )
+  } catch {
+    // ignore disk persistence failures
+  }
+}
+
+function windowBgColor(): string {
+  return nativeTheme.shouldUseDarkColors ? '#0c1118' : '#f2f5fa'
+}
+
+function dispatchRendererCommand(cmd: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send('telos:command', cmd)
 }
 
 debug('main loaded')
@@ -41,6 +105,30 @@ if (!hasLock) {
     if (!mainWindow) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
+  })
+
+  ipcMain.on('telos:set-theme', (_ev, pref: unknown) => {
+    if (pref === 'light' || pref === 'dark' || pref === 'system') {
+      nativeTheme.themeSource = pref
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(windowBgColor())
+    }
+  })
+
+  ipcMain.on('telos:set-badge', (_ev, count: unknown) => {
+    const n = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+    if (process.platform === 'darwin' && app.dock) {
+      app.dock.setBadge(n > 0 ? String(n) : '')
+    } else {
+      app.setBadgeCount(n)
+    }
+  })
+
+  nativeTheme.on('updated', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(windowBgColor())
+    }
   })
 
   app.whenReady().then(async () => {
@@ -126,14 +214,24 @@ function createWindow(dev: boolean, port: number): void {
       : [join('assets', 'icon.png'), join('assets', 'icon-dock.png'), join('dist', 'web', 'mascot.png')],
   )
 
+  const saved = loadSavedBounds()
+  const isMac = process.platform === 'darwin'
+
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 680,
+    width: saved.width,
+    height: saved.height,
+    ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
+    minWidth: 720,
     minHeight: 560,
     title: 'Telos',
     ...(windowIcon ? { icon: windowIcon } : {}),
-    backgroundColor: '#f4f8fc',
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 18, y: 16 },
+        }
+      : {}),
+    backgroundColor: windowBgColor(),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
@@ -141,6 +239,23 @@ function createWindow(dev: boolean, port: number): void {
       nodeIntegration: false,
       sandbox: true,
     },
+  })
+
+  if (saved.maximized) {
+    mainWindow.maximize()
+  }
+
+  let boundsTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleBoundsSave = () => {
+    if (boundsTimer) clearTimeout(boundsTimer)
+    boundsTimer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) saveWindowBounds(mainWindow)
+    }, 250)
+  }
+  mainWindow.on('resize', scheduleBoundsSave)
+  mainWindow.on('move', scheduleBoundsSave)
+  mainWindow.on('close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) saveWindowBounds(mainWindow)
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -171,6 +286,12 @@ function installAppMenu(): void {
             submenu: [
               { role: 'about' as const },
               { type: 'separator' as const },
+              {
+                label: '设置…',
+                accelerator: 'CmdOrCtrl+,',
+                click: () => dispatchRendererCommand('tab:settings'),
+              },
+              { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
               { role: 'unhide' as const },
@@ -180,8 +301,63 @@ function installAppMenu(): void {
           },
         ]
       : []),
+    {
+      label: '对话',
+      submenu: [
+        {
+          label: '新建旁聊',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => dispatchRendererCommand('new-side-chat'),
+        },
+        {
+          label: '回到主聊',
+          accelerator: 'CmdOrCtrl+Shift+M',
+          click: () => dispatchRendererCommand('go-main-chat'),
+        },
+      ],
+    },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
+    {
+      label: '视图',
+      submenu: [
+        {
+          label: '切换侧边栏',
+          accelerator: 'CmdOrCtrl+B',
+          click: () => dispatchRendererCommand('toggle-sidebar'),
+        },
+        { type: 'separator' },
+        {
+          label: '主聊',
+          accelerator: 'CmdOrCtrl+1',
+          click: () => dispatchRendererCommand('tab:chat'),
+        },
+        {
+          label: '事务',
+          accelerator: 'CmdOrCtrl+2',
+          click: () => dispatchRendererCommand('tab:goals'),
+        },
+        {
+          label: '空间',
+          accelerator: 'CmdOrCtrl+3',
+          click: () => dispatchRendererCommand('tab:spaces'),
+        },
+        {
+          label: '设置',
+          accelerator: 'CmdOrCtrl+4',
+          click: () => dispatchRendererCommand('tab:settings'),
+        },
+        { type: 'separator' },
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
     { role: 'windowMenu' },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))

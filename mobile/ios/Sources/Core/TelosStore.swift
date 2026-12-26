@@ -5,7 +5,7 @@ import UIKit
 enum MainTab: String, CaseIterable, Identifiable {
     case chat
     case goals
-    case capabilities
+    case spaces
     case settings
 
     var id: String { rawValue }
@@ -49,6 +49,10 @@ final class TelosStore {
     var runsById: [String: TelosRun] = [:]
     var approvalsById: [String: TelosApproval] = [:]
     var schedulesById: [String: TelosSchedule] = [:]
+    var spacesById: [String: TelosSpaceSummary] = [:]
+    var activeSpaceIdToOpen: String? = nil
+    var spaceDataRevision: Int = 0
+    var refreshingSpaceIds: Set<String> = []
 
     // MARK: - Auxiliary Panels State
 
@@ -58,18 +62,29 @@ final class TelosStore {
     var liveBrowser: LiveBrowserState?
     var showLiveBrowserSheet: Bool = false
     var showSessionDrawer: Bool = false
+    var showAssistantProfileSheet: Bool = false
+    var assistantProfileInitialTab: String = "activities"
+    var customAvatarImage: UIImage?
+    var companionCelebrating: Bool = false
+    var inspectingResourceFromChat: TelosResource?
+    var draftInjectionText: String?
     var toast: ToastBanner?
 
-    // MARK: - Private Runtime Handles
+    // MARK: - Standalone On-Device Engine & Private Runtime Handles
 
+    let standalone = LocalStandaloneEngine()
     private let defaults = UserDefaults.standard
     private let netWatchdog = NetworkWatchdog()
     private var wsSession: URLSession?
     private var wsTask: URLSessionWebSocketTask?
     private var pingTimerTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingDeltas: [String: String] = [:]
+    @ObservationIgnored private var streamRefresh: Task<Void, Never>?
     private var cacheSaveTask: Task<Void, Never>?
+    private var celebrateTask: Task<Void, Never>?
     private var wsGeneration: Int = 0
+    private var latestEventSeq = 0
     private var retryAttempt: Int = 0
     private var isShuttingDownWS: Bool = false
 
@@ -78,14 +93,53 @@ final class TelosStore {
     private static let kSavedNodeId = "telos_node_id"
     private static let kAutoConnect = "telos_autoconnect"
     private static let kAssistantName = "telos_assistant_name_native"
+    private static let kAvatarUpdatedAt = "telos_avatar_updated_at"
 
     init() {
         if let envTab = ProcessInfo.processInfo.environment["TELOS_INITIAL_TAB"],
            let parsedTab = MainTab(rawValue: envTab) {
             selectedTab = parsedTab
         }
+        standalone.onMessageStream = { [weak self] firstChunk in
+            guard let self, !self.isPaired else { return }
+            if firstChunk {
+                self.messagesById = self.standalone.messagesById
+            } else {
+                self.scheduleStreamRefresh()
+            }
+        }
+        standalone.onStateChanged = { [weak self] in
+            guard let self, !self.isPaired else { return }
+            let pending = Set(self.pendingApprovals.map(\.id))
+            let running = self.runsById.values.filter { $0.status == "running" && $0.agent == "dispatcher" }
+            self.syncFromStandalone()
+            let n = TelosNotices.shared
+            for run in running where self.runsById[run.id]?.status == "completed" {
+                if let msg = self.messagesById.values.filter({ $0.runId == run.id && $0.intermediate != true && !$0.text.isEmpty }).max(by: { $0.seq < $1.seq }) {
+                    n.standaloneEvent(session: msg.sessionId, message: msg.id)
+                }
+                n.recompute()
+            }
+            if pending != Set(self.pendingApprovals.map(\.id)) {
+                for a in self.pendingApprovals where !pending.contains(a.id) {
+                    n.standaloneEvent(session: a.sessionId, message: nil, approval: a.id)
+                }
+                n.updateBadge()
+            }
+        }
+        standalone.onToast = { [weak self] level, text in
+            self?.showToast(level: level, text: text)
+        }
+        standalone.onCelebrate = { [weak self] in
+            self?.celebrateCompanion(haptic: false)
+        }
+
         loadPersistedConnectionPrefs()
-        hydrateFromDiskCache()
+        if isPaired {
+            hydrateFromDiskCache()
+        } else {
+            syncFromStandalone()
+        }
 
         netWatchdog.onNetworkChanged = { [weak self] in
             Task { @MainActor [weak self] in
@@ -100,10 +154,54 @@ final class TelosStore {
         }
     }
 
+    // Keep one timer per burst. A continuous stream must still draw at regular intervals.
+    private func scheduleStreamRefresh() {
+        guard streamRefresh == nil else { return }
+        streamRefresh = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.streamRefresh = nil
+            if self.isPaired {
+                self.flushDeltas()
+            } else {
+                self.messagesById = self.standalone.messagesById
+            }
+        }
+    }
+
+    private func flushDeltas() {
+        guard !pendingDeltas.isEmpty else { return }
+        for (id, text) in pendingDeltas {
+            messagesById[id]?.text.append(text)
+        }
+        pendingDeltas.removeAll(keepingCapacity: true)
+    }
+
+    func syncFromStandalone() {
+        let localName = StandalonePersonaDisk.getAssistantName()
+        if !localName.isEmpty {
+            assistantName = localName
+        }
+        sessions = standalone.sessions
+        messagesById = standalone.messagesById
+        toolsById = standalone.toolsById
+        tasksById = standalone.tasksById
+        resourcesById = standalone.resourcesById
+        runsById = standalone.runsById
+        approvalsById = standalone.approvalsById
+        schedulesById = standalone.schedulesById
+        spacesById = standalone.spacesById
+        activeSessionId = standalone.activeSessionId ?? standalone.sessions.first?.id
+        settings = standalone.buildSettingsState()
+        let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+        persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+        meta = standalone.buildMeta(assistantName: assistantName)
+    }
+
     // MARK: - Computed Projections
 
     var api: TelosAPIClient? {
-        guard !activeOrigin.isEmpty else { return nil }
+        guard isPaired, !activeOrigin.isEmpty else { return nil }
         return TelosAPIClient(origin: activeOrigin)
     }
 
@@ -146,12 +244,172 @@ final class TelosStore {
             .sorted { $0.seq < $1.seq }
     }
 
+    private func isForegroundChatTool(_ tool: ToolCallRecord) -> Bool {
+        // space_update_data 仅静默刷新空间数据与已绑定卡片摘要，绝不在聊天流重复生成小卡片
+        if tool.name == "space_update_data" { return false }
+        if let run = runsById[tool.runId] {
+            if run.agent != "dispatcher" { return false }
+            if run.scheduleId != nil { return false }
+        }
+        return true
+    }
+
+    private static func deduplicateSpaceCards(_ list: [ToolCallRecord]) -> [ToolCallRecord] {
+        var latestCallIdBySpaceId: [String: String] = [:]
+        for tool in list {
+            if tool.ui?.kind == "space_card", let spId = tool.ui?.space?.id, !spId.isEmpty {
+                latestCallIdBySpaceId[spId] = tool.callId
+            }
+        }
+        return list.filter { tool in
+            if tool.ui?.kind == "space_card", let spId = tool.ui?.space?.id, !spId.isEmpty {
+                return latestCallIdBySpaceId[spId] == tool.callId
+            }
+            return true
+        }
+    }
+
+    struct ChatTimeline {
+        let last: TelosMessage?
+        let visible: [TelosMessage]
+        let toolsByMessage: [String: [ToolCallRecord]]
+        let pendingTools: [ToolCallRecord]
+    }
+
+    // Index the sorted session once. A user interjection separates two replies in
+    // the same run, but only the last non-intermediate reply owns the run's cards.
+    func chatTimeline(runningID: String?) -> ChatTimeline {
+        let messages = activeMessages
+        var lastAssistant: [String: String] = [:]
+        var lastReply: [String: TelosMessage] = [:]
+        var superseded = Set<String>()
+        var lastUserSeq = Int.min
+        for msg in messages {
+            if msg.role == "user" { lastUserSeq = msg.seq }
+            guard msg.role == "assistant", let run = msg.runId else { continue }
+            lastAssistant[run] = msg.id
+            if msg.intermediate != true {
+                if let previous = lastReply[run], previous.seq > lastUserSeq, previous.seq < msg.seq {
+                    superseded.insert(previous.id)
+                }
+                lastReply[run] = msg
+            }
+        }
+
+        var attached: [String: [ToolCallRecord]] = [:]
+        var pending: [ToolCallRecord] = []
+        let cards = activeTools.filter {
+            ($0.ui != nil || ($0.name == "resource_create" && $0.status == "denied")) && isForegroundChatTool($0)
+        }
+        for (run, tools) in Dictionary(grouping: cards, by: \.runId) {
+            let unique = Self.deduplicateSpaceCards(tools)
+            if let id = lastReply[run]?.id ?? lastAssistant[run] {
+                attached[id] = unique.filter { $0.ui != nil }
+            }
+            if run == runningID && lastReply[run] == nil { pending = unique }
+        }
+        let visible = messages.filter { msg in
+            if msg.role == "user" || attached[msg.id]?.isEmpty == false { return true }
+            guard msg.intermediate != true, !superseded.contains(msg.id) else { return false }
+            return msg.attachments?.isEmpty == false || msg.text.contains { !$0.isWhitespace }
+        }
+        return ChatTimeline(last: messages.last, visible: visible, toolsByMessage: attached, pendingTools: pending)
+    }
+
     var activeRunningRun: TelosRun? {
         guard let sid = activeSession?.id else { return nil }
         return runsById.values
-            .filter { $0.sessionId == sid && $0.status == "running" }
+            .filter { $0.sessionId == sid && $0.status == "running" && $0.agent == "dispatcher" && $0.scheduleId == nil }
             .sorted { $0.startedAt > $1.startedAt }
             .first
+    }
+
+    struct AvatarActivitySummary: Equatable {
+        let icon: String
+        let text: String
+        let opensBrowser: Bool
+    }
+
+    /// Muse 风格名字黑色胶囊内实时展开的操作提示（空闲时为 nil）
+    var activeActivitySummary: AvatarActivitySummary? {
+        if !activeSessionPendingApprovals.isEmpty {
+            return AvatarActivitySummary(icon: "hand.raised.fill", text: "等待你确认", opensBrowser: false)
+        }
+        if liveBrowser?.active == true && liveBrowser?.controlMode == "user" {
+            return AvatarActivitySummary(icon: "safari.fill", text: "等待你操作浏览器", opensBrowser: true)
+        }
+        guard let run = activeRunningRun else { return nil }
+
+        let runToolsList = tools(forRunId: run.id)
+        if let activeTool = runToolsList.last(where: { $0.status == "running" }) {
+            return Self.summaryForTool(activeTool)
+        }
+
+        let hasFinalReplyStreaming = messagesById.values.contains {
+            $0.runId == run.id
+                && $0.role == "assistant"
+                && $0.intermediate != true
+                && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if hasFinalReplyStreaming {
+            return AvatarActivitySummary(icon: "text.bubble.fill", text: "正在回复", opensBrowser: false)
+        }
+        if let recentTool = runToolsList.last {
+            let mapped = Self.summaryForTool(recentTool)
+            if mapped.opensBrowser {
+                return AvatarActivitySummary(icon: "safari", text: "正在查看浏览器", opensBrowser: true)
+            }
+            return AvatarActivitySummary(icon: "sparkles", text: "正在整理结果", opensBrowser: false)
+        }
+        return AvatarActivitySummary(icon: "sparkles", text: "正在工作", opensBrowser: false)
+    }
+
+    private static func summaryForTool(_ tool: ToolCallRecord) -> AvatarActivitySummary {
+        switch tool.name {
+        case "browser_open":
+            return AvatarActivitySummary(icon: "globe", text: "正在查看浏览器", opensBrowser: true)
+        case "browser_act", "browser_screenshot":
+            if case .object(let dict) = tool.args,
+               case .string(let act) = dict["action"] {
+                if act == "read" || act == "snapshot" {
+                    return AvatarActivitySummary(icon: "safari", text: "正在查看浏览器", opensBrowser: true)
+                }
+                if act == "fill" || act == "type" {
+                    return AvatarActivitySummary(icon: "character.cursor.ibeam", text: "正在填写网页", opensBrowser: true)
+                }
+            }
+            return AvatarActivitySummary(icon: "safari", text: "正在操作浏览器", opensBrowser: true)
+        case "browser_close":
+            return AvatarActivitySummary(icon: "safari", text: "正在关闭浏览器", opensBrowser: false)
+        case "send_image":
+            return AvatarActivitySummary(icon: "photo", text: "正在准备图片", opensBrowser: false)
+        case "web_fetch":
+            return AvatarActivitySummary(icon: "doc.text.magnifyingglass", text: "正在读取文章", opensBrowser: false)
+        case "fs_read", "fs_list":
+            return AvatarActivitySummary(icon: "folder", text: "正在查阅文件", opensBrowser: false)
+        case "fs_write":
+            return AvatarActivitySummary(icon: "pencil.line", text: "正在编写文件", opensBrowser: false)
+        case "bash":
+            return AvatarActivitySummary(icon: "terminal", text: "正在执行命令", opensBrowser: false)
+        case "memory_read", "memory_write", "memory_search", "persona_read", "persona_write":
+            return AvatarActivitySummary(icon: "brain.head.profile", text: "正在整理记忆", opensBrowser: false)
+        case "space_upsert", "space_update_data", "space_read", "space_list", "space_rollback", "space_delete":
+            return AvatarActivitySummary(icon: "square.grid.2x2", text: "正在构建空间", opensBrowser: false)
+        case "side_chat_create", "side_chat_list":
+            return AvatarActivitySummary(icon: "bubble.left.and.bubble.right.fill", text: "正在创建旁聊", opensBrowser: false)
+        case "mcp_call", "mcp_list_tools":
+            return AvatarActivitySummary(icon: "powerplug", text: "正在调用连接器", opensBrowser: false)
+        case "spawn_subagents":
+            return AvatarActivitySummary(icon: "person.2.wave.2", text: "正在并行处理", opensBrowser: false)
+        case "resource_create", "resource_update", "resource_read", "resource_list", "resource_delete":
+            return AvatarActivitySummary(icon: "cube.box", text: "正在调配资源", opensBrowser: false)
+        case "schedule_create", "schedule_update", "schedule_list", "schedule_delete":
+            return AvatarActivitySummary(icon: "clock", text: "正在安排定时", opensBrowser: false)
+        case "task_create", "task_update", "task_list":
+            return AvatarActivitySummary(icon: "checklist", text: "正在跟进事务", opensBrowser: false)
+        default:
+            return AvatarActivitySummary(icon: "sparkles", text: "正在工作", opensBrowser: false)
+        }
     }
 
     var pendingApprovals: [TelosApproval] {
@@ -170,6 +428,10 @@ final class TelosStore {
             if $0.phaseRank != $1.phaseRank { return $0.phaseRank < $1.phaseRank }
             return $0.updatedAt > $1.updatedAt
         }
+    }
+
+    var orderedSpaces: [TelosSpaceSummary] {
+        spacesById.values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     var orderedSchedules: [TelosSchedule] {
@@ -191,12 +453,45 @@ final class TelosStore {
         return pendingApprovals.count + runningOrBlocked
     }
 
+    var companionMood: CompanionMood {
+        if let run = activeRunningRun {
+            let hasReplyText = messagesById.values.contains {
+                $0.runId == run.id
+                    && $0.role == "assistant"
+                    && $0.intermediate != true
+                    && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return hasReplyText ? .talking : .thinking
+        }
+        if companionCelebrating {
+            return .happy
+        }
+        if isPaired && !wsConnected {
+            return .sleeping
+        }
+        return .idle
+    }
+
+    func celebrateCompanion(haptic: Bool = true) {
+        if haptic {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        companionCelebrating = true
+        celebrateTask?.cancel()
+        celebrateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5.0))
+            guard let self, !Task.isCancelled else { return }
+            self.companionCelebrating = false
+        }
+    }
+
     // MARK: - Persistence & Instant Cache
 
     private func loadPersistedConnectionPrefs() {
         if let savedName = defaults.string(forKey: Self.kAssistantName), !savedName.isEmpty {
             assistantName = savedName
         }
+        loadCachedCustomAvatar()
         savedNodeId = defaults.string(forKey: Self.kSavedNodeId) ?? ""
         let rawOrigin = defaults.string(forKey: Self.kSavedOrigin) ?? ""
         if let routesText = defaults.string(forKey: Self.kSavedRoutes),
@@ -257,7 +552,8 @@ final class TelosStore {
                 resources: Array(self.resourcesById.values),
                 runs: Array(self.runsById.values),
                 approvals: Array(self.approvalsById.values),
-                schedules: Array(self.schedulesById.values)
+                schedules: Array(self.schedulesById.values),
+                spaces: Array(self.spacesById.values)
             )
             let snap = CachedSnapshot(
                 state: wire,
@@ -266,6 +562,9 @@ final class TelosStore {
                 savedAt: Date().timeIntervalSince1970 * 1000
             )
             TelosDiskCache.save(snap)
+            if self.isPaired {
+                self.standalone.absorbHostWireState(wire, activeSessionId: self.activeSessionId)
+            }
         }
     }
 
@@ -348,9 +647,32 @@ final class TelosStore {
         await verifyAuthAndSync()
     }
 
+    func checkLocalFollowUps() async {
+        guard !isPaired, !authLocked, let main = mainSession else { return }
+        if let message = await standalone.checkFollowUps(main.id, canDeliver: { [weak self] in
+            guard let self else { return false }
+            return !self.isPaired && !self.authLocked && self.mainSession?.id == main.id
+        }) {
+            syncFromStandalone()
+            TelosNotices.shared.standaloneEvent(session: main.id, message: message)
+            TelosNotices.shared.recompute()
+        }
+    }
+
     func onAppBecameActive() async {
         guard isPaired else { return }
         await reprobeAndSwitchIfBetter(forceReconnect: !wsConnected)
+        if let api, !authLocked {
+            let before = wsGeneration
+            if let wire: WireState = try? await api.request(path: "/api/bootstrap", timeout: 8),
+               before == wsGeneration && isPaired && wire.seq >= latestEventSeq {
+                applyWireState(wire, meta: nil, persistToDisk: true)
+                TelosNotices.shared.recompute()
+                TelosNotices.shared.flush()
+                TelosNotices.shared.sync()
+                TelosNotices.shared.route()
+            }
+        }
     }
 
     func reprobeAndSwitchIfBetter(forceReconnect: Bool = false) async {
@@ -404,11 +726,36 @@ final class TelosStore {
     }
 
     func disconnectHost() {
+        flushDeltas()
+        TelosNotices.shared.unlink()
+        // Snapshot up-to-the-millisecond host state into standalone storage BEFORE disconnecting so nothing disappears!
+        let currentWire = WireState(
+            seq: meta != nil ? 1 : 0,
+            sessions: sessions,
+            messages: Array(messagesById.values),
+            tools: Array(toolsById.values),
+            tasks: Array(tasksById.values),
+            resources: Array(resourcesById.values),
+            runs: Array(runsById.values),
+            approvals: Array(approvalsById.values),
+            schedules: Array(schedulesById.values),
+            spaces: Array(spacesById.values)
+        )
+        standalone.absorbHostWireState(currentWire, activeSessionId: activeSessionId, transitionToStandalone: true)
+        if let p = persona {
+            StandalonePersonaDisk.absorbHostPersona(p, preservingDirty: standalone.dirtyPersonaTargets)
+        }
+        standalone.saveNow()
+
         stopWebSocket()
         isPaired = false
         wsConnected = false
         authLocked = false
+        liveBrowser = nil
+        connectedDevices = []
         defaults.set(false, forKey: Self.kAutoConnect)
+        syncFromStandalone()
+        showToast(level: "info", text: "已切回手机本机模式（聊天记录、记忆与模型网关已完整保留）")
     }
 
     // MARK: - Auth & Auxiliary Sync
@@ -455,6 +802,9 @@ final class TelosStore {
         if let synced: RoutesSyncResponse = try? await api.request(path: "/api/network/routes", timeout: 5) {
             if let nid = synced.nodeId, !nid.isEmpty {
                 savedNodeId = nid
+                TelosNotices.shared.recompute()
+                TelosNotices.shared.route()
+                TelosNotices.shared.flush()
             }
             if var routes = synced.routes, !routes.isEmpty {
                 // Preserve local loopback route (e.g. Simulator http://localhost:8787) so it isn't evicted by LAN IP routes
@@ -474,9 +824,64 @@ final class TelosStore {
         }
     }
 
+    private var preferredHostLanIP: String? {
+        if let u = URL(string: activeOrigin), let h = u.host?.lowercased(),
+           h != "localhost", h != "::1", !h.hasPrefix("127."),
+           (activeRoute?.kind == "lan" || activeRoute?.kind == "tailscale") {
+            return h
+        }
+        for r in savedRoutes where (r.kind == "lan" || r.kind == "tailscale") && !r.isLoopback {
+            if let h = URL(string: r.url)?.host, !h.isEmpty {
+                return h
+            }
+        }
+        return nil
+    }
+
+    func syncPortableCredentialsFromHost() async {
+        guard let api else { return }
+        if let bundle: PortableCredentialsBundle = try? await api.request(path: "/api/mobile/portable-credentials", timeout: 8) {
+            standalone.absorbPortableCredentials(bundle, preferredLanHost: preferredHostLanIP)
+        }
+    }
+
+    func pushStandaloneDeltaIfNeeded() async {
+        guard isPaired, let api, let payload = standalone.buildPendingMergePayload() else { return }
+        if let resp: StandaloneDeltaMergeResponse = try? await api.request(
+            path: "/api/mobile/merge-standalone",
+            method: "POST",
+            body: payload,
+            timeout: 15
+        ), resp.ok {
+            standalone.clearDirtyStandaloneDelta()
+            if let nextWire = resp.state {
+                applyWireState(nextWire, meta: meta, persistToDisk: true)
+            }
+        }
+    }
+
     func syncSettingsAndAuxiliaryQuietly() async {
         await syncLatestRoutesQuietly()
+        await pushStandaloneDeltaIfNeeded()
+        if let api, let status: FollowUpStatus = try? await api.request(
+            path: "/api/settings/follow-ups", method: "POST",
+            body: FollowUpChange(zone: TimeZone.current.identifier), timeout: 6
+        ), isPaired {
+            standalone.followUps.configure(FollowUpChange(mode: status.mode))
+        }
         await refreshSettings()
+        await syncPortableCredentialsFromHost()
+        await syncAllSpaceBundlesFromHost()
+        if let api, let snap: PersonaSnapshot = try? await api.request(path: "/api/persona", timeout: 6) {
+            persona = snap
+            StandalonePersonaDisk.absorbHostPersona(snap, preservingDirty: standalone.dirtyPersonaTargets)
+            let clean = snap.assistantName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                assistantName = clean
+                defaults.set(clean, forKey: Self.kAssistantName)
+            }
+            await syncCustomAvatarIfNeeded(serverTimestamp: snap.avatarUpdatedAt)
+        }
     }
 
     // MARK: - Realtime WebSocket Engine (/ws)
@@ -496,6 +901,7 @@ final class TelosStore {
         let session = URLSession(configuration: cfg)
         let task = session.webSocketTask(with: req)
         self.wsSession = session
+        task.maximumMessageSize = 16 * 1024 * 1024
         self.wsTask = task
         task.resume()
 
@@ -504,12 +910,19 @@ final class TelosStore {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(22))
                 guard let self, !Task.isCancelled, self.wsGeneration == gen else { break }
-                try? await task.send(.string("{\"t\":\"ping\"}"))
+                do {
+                    try await task.send(.string("{\"t\":\"ping\"}"))
+                } catch {
+                    guard self.wsGeneration == gen else { break }
+                    task.cancel(with: .goingAway, reason: nil)
+                    break
+                }
             }
         }
     }
 
     func stopWebSocket() {
+        flushDeltas()
         isShuttingDownWS = true
         wsGeneration &+= 1
         reconnectTask?.cancel()
@@ -543,6 +956,7 @@ final class TelosStore {
                     self.listenNextWSFrame(task: task, generation: generation)
 
                 case .failure:
+                    self.flushDeltas()
                     self.wsConnected = false
                     self.scheduleWSReconnect(generation: generation)
                 }
@@ -591,11 +1005,29 @@ final class TelosStore {
         switch env.t {
         case "ready":
             if let wire = env.state {
+                latestEventSeq = wire.seq
                 applyWireState(wire, meta: env.meta, persistToDisk: true)
+                TelosNotices.shared.recompute()
+                TelosNotices.shared.sync()
+                TelosNotices.shared.flush()
+                TelosNotices.shared.route()
             }
         case "event":
             if let ev = env.event {
                 applyHarnessEvent(ev)
+                let n = TelosNotices.shared
+                switch ev.type {
+                case "run.finished", "message.upsert", "session.removed", "approval.requested", "approval.resolved", "notifications.read":
+                    n.recompute()
+                    if ev.type.hasPrefix("approval.") { n.updateBadge() }
+                    n.route()
+                case "schedule.upsert", "schedule.removed":
+                    scheduleDiskCacheSave()
+                    n.rebuild()
+                    n.sync()
+                    n.route()
+                default: break
+                }
             }
         case "kicked":
             stopWebSocket()
@@ -615,6 +1047,8 @@ final class TelosStore {
             }
         }
 
+        // A replacement snapshot supersedes all fragments from the previous state.
+        pendingDeltas.removeAll()
         sessions = wire.sessions.sorted { $0.updatedAt > $1.updatedAt }
         messagesById = Dictionary(uniqueKeysWithValues: wire.messages.map { ($0.id, $0) })
         toolsById = Dictionary(uniqueKeysWithValues: wire.tools.map { ($0.callId, $0) })
@@ -623,11 +1057,26 @@ final class TelosStore {
         runsById = Dictionary(uniqueKeysWithValues: wire.runs.map { ($0.id, $0) })
         approvalsById = Dictionary(uniqueKeysWithValues: wire.approvals.map { ($0.id, $0) })
         schedulesById = Dictionary(uniqueKeysWithValues: (wire.schedules ?? []).map { ($0.id, $0) })
+        if let wireSpaces = wire.spaces {
+            spacesById = Dictionary(uniqueKeysWithValues: wireSpaces.map { ($0.id, $0) })
+        }
 
         if let cur = activeSessionId, sessions.contains(where: { $0.id == cur }) {
             // keep current session
         } else {
             activeSessionId = mainSession?.id ?? sessions.first?.id
+        }
+
+        // Mirror host WireState into standalone continuity storage & preserve any unmerged standalone messages until push completes
+        standalone.absorbHostWireState(wire, activeSessionId: activeSessionId)
+        if standalone.hasDirtyStandaloneDelta {
+            sessions = standalone.sessions
+            messagesById = standalone.messagesById
+            toolsById = standalone.toolsById
+            tasksById = standalone.tasksById
+            resourcesById = standalone.resourcesById
+            spacesById = standalone.spacesById
+            Task { await self.pushStandaloneDeltaIfNeeded() }
         }
 
         if persistToDisk {
@@ -636,9 +1085,25 @@ final class TelosStore {
     }
 
     private func applyHarnessEvent(_ ev: RawHarnessEvent) {
+        latestEventSeq = max(latestEventSeq, ev.seq)
+        if ev.type == "message.delta" {
+            guard case .object(let obj) = ev.payload,
+                  case .string(let mid) = obj["messageId"],
+                  case .string(let delta) = obj["delta"], !delta.isEmpty,
+                  let message = messagesById[mid] else { return }
+            if message.text.isEmpty {
+                messagesById[mid]?.text = delta
+            } else {
+                pendingDeltas[mid, default: ""].append(delta)
+                scheduleStreamRefresh()
+            }
+            return
+        }
+
+        // Preserve event order, especially before a final upsert or run cancellation.
+        flushDeltas()
         guard let payloadData = try? JSONEncoder().encode(ev.payload) else { return }
         let dec = JSONDecoder()
-
         switch ev.type {
         case "session.upsert":
             if let session = try? dec.decode(TelosSession.self, from: payloadData) {
@@ -666,35 +1131,43 @@ final class TelosStore {
                 messagesById[message.id] = message
                 scheduleDiskCacheSave()
             }
-        case "message.delta":
-            if case .object(let obj) = ev.payload,
-               case .string(let mid) = obj["messageId"],
-               case .string(let delta) = obj["delta"],
-               var existing = messagesById[mid] {
-                existing.text += delta
-                messagesById[mid] = existing
-            }
         case "tool.started", "tool.finished":
             if let tool = try? dec.decode(ToolCallRecord.self, from: payloadData) {
                 toolsById[tool.callId] = tool
+                if ev.type == "tool.finished" {
+                    scheduleDiskCacheSave()
+                }
             }
         case "task.upsert":
             if let task = try? dec.decode(TelosTask.self, from: payloadData) {
                 tasksById[task.id] = task
                 scheduleDiskCacheSave()
             }
+        case "task.removed":
+            if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
+                tasksById.removeValue(forKey: id)
+                scheduleDiskCacheSave()
+            }
         case "resource.upsert":
             if let res = try? dec.decode(TelosResource.self, from: payloadData) {
                 resourcesById[res.id] = res
+                scheduleDiskCacheSave()
             }
         case "resource.removed":
             if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
                 resourcesById.removeValue(forKey: id)
+                scheduleDiskCacheSave()
             }
         case "run.started", "run.finished":
             if let run = try? dec.decode(TelosRun.self, from: payloadData) {
+                let wasRunning = runsById[run.id]?.status == "running"
                 runsById[run.id] = run
-                if ev.type == "run.finished" { scheduleDiskCacheSave() }
+                if ev.type == "run.finished" {
+                    if wasRunning && run.agent == "dispatcher" && run.status == "completed" {
+                        celebrateCompanion(haptic: false)
+                    }
+                    scheduleDiskCacheSave()
+                }
             }
         case "approval.requested":
             if let app = try? dec.decode(TelosApproval.self, from: payloadData) {
@@ -713,14 +1186,48 @@ final class TelosStore {
             if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
                 schedulesById.removeValue(forKey: id)
             }
-        case "persona.updated":
-            if case .object(let obj) = ev.payload,
-               case .string(let name) = obj["assistantName"] {
-                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty {
-                    assistantName = clean
-                    defaults.set(clean, forKey: Self.kAssistantName)
+        case "space.upsert":
+            if let sp = try? dec.decode(TelosSpaceSummary.self, from: payloadData) {
+                spacesById[sp.id] = sp
+                standalone.spacesById[sp.id] = sp
+                refreshingSpaceIds.remove(sp.id)
+                scheduleDiskCacheSave()
+                Task { [weak self] in
+                    await self?.mirrorSingleSpaceBundleFromHost(id: sp.id)
                 }
+            }
+        case "space.removed":
+            if case .object(let obj) = ev.payload, case .string(let id) = obj["id"] {
+                spacesById.removeValue(forKey: id)
+                standalone.spacesById.removeValue(forKey: id)
+                SpaceLocalStorage.deleteLocalSpace(id: id)
+                refreshingSpaceIds.remove(id)
+                spaceDataRevision &+= 1
+                scheduleDiskCacheSave()
+            }
+        case "persona.updated":
+            if case .object(let obj) = ev.payload {
+                if case .string(let name) = obj["assistantName"] {
+                    let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty {
+                        assistantName = clean
+                        defaults.set(clean, forKey: Self.kAssistantName)
+                    }
+                }
+                if let avatarField = obj["avatarUpdatedAt"] {
+                    switch avatarField {
+                    case .number(let ts):
+                        Task { await self.syncCustomAvatarIfNeeded(serverTimestamp: ts) }
+                    case .null:
+                        self.clearLocalCustomAvatar()
+                    default:
+                        break
+                    }
+                }
+            }
+        case "notifications.read":
+            if let read = try? dec.decode([String:Int].self, from: payloadData) {
+                for (id, seq) in read { TelosNotices.shared.acceptRead(id, seq) }
             }
         case "notice":
             if case .object(let obj) = ev.payload,
@@ -737,6 +1244,7 @@ final class TelosStore {
     // MARK: - User Actions (Chat, Approvals, Tasks, Schedules, Persona, Settings)
 
     func showToast(level: String = "info", text: String) {
+        guard level == "warn" || level == "error" else { return }
         let banner = ToastBanner(id: UUID().uuidString, level: level, text: text)
         toast = banner
         Task { @MainActor [weak self] in
@@ -762,17 +1270,29 @@ final class TelosStore {
         UISelectionFeedbackGenerator().selectionChanged()
         activeSessionId = id
         showSessionDrawer = false
-        scheduleDiskCacheSave()
+        if isPaired {
+            scheduleDiskCacheSave()
+        } else {
+            standalone.activeSessionId = id
+            standalone.scheduleSave()
+        }
     }
 
-    func createNewSession(title: String = "新对话") async {
+    func createNewSession(title: String = "新旁聊") async {
+        if !isPaired {
+            let created = standalone.createSession(title: title, sourceID: activeSession?.id)
+            activeSessionId = created.id
+            showSessionDrawer = false
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
         guard let api else { return }
-        struct Body: Encodable { let title: String }
+        struct Body: Encodable { let title: String; let sourceID: String? }
         do {
             let created: TelosSession = try await api.request(
                 path: "/api/sessions",
                 method: "POST",
-                body: Body(title: title)
+                body: Body(title: title, sourceID: activeSession?.id)
             )
             if !sessions.contains(where: { $0.id == created.id }) {
                 sessions.insert(created, at: 0)
@@ -786,6 +1306,10 @@ final class TelosStore {
     }
 
     func deleteSession(_ id: String) async {
+        if !isPaired {
+            standalone.deleteSession(id)
+            return
+        }
         guard let api else { return }
         do {
             try await api.requestVoid(path: "/api/sessions/\(id)", method: "DELETE")
@@ -799,10 +1323,16 @@ final class TelosStore {
     }
 
     func sendMessage(text: String, drafts: [PendingAttachmentDraft]) async -> Bool {
-        guard let api else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !drafts.isEmpty else { return false }
 
+        if !isPaired {
+            let sid = activeSession?.id ?? standalone.ensureMainSession().id
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return standalone.sendUserMessage(sessionId: sid, text: trimmed, drafts: drafts)
+        }
+
+        guard let api else { return false }
         // Ensure an active session exists
         if activeSession == nil {
             await createNewSession()
@@ -852,7 +1382,13 @@ final class TelosStore {
     }
 
     func cancelActiveRun() async {
-        guard let api, let run = activeRunningRun else { return }
+        guard let run = activeRunningRun else { return }
+        if !isPaired {
+            standalone.cancelRun(runId: run.id)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            return
+        }
+        guard let api else { return }
         do {
             try await api.requestVoid(path: "/api/runs/\(run.id)/cancel", method: "POST")
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -862,6 +1398,10 @@ final class TelosStore {
     }
 
     func resolveApproval(_ approval: TelosApproval, approved: Bool) async {
+        if !isPaired {
+            standalone.resolveApproval(id: approval.id, approved: approved)
+            return
+        }
         guard let api else { return }
         struct Body: Encodable { let decision: String }
         do {
@@ -881,20 +1421,52 @@ final class TelosStore {
 
     // MARK: - Tasks & Schedules
 
-    func createTask(title: String, objective: String) async -> Bool {
+    func createTask(title: String, objective: String, parentId: String? = nil) async -> Bool {
+        if !isPaired {
+            let sid = activeSession?.id ?? standalone.ensureMainSession().id
+            _ = standalone.createTask(sessionId: sid, title: title, objective: objective, parentId: parentId)
+            return true
+        }
         guard let api else { return false }
         struct Body: Encodable {
             let title: String
             let objective: String
             let sessionId: String?
+            let parentId: String?
         }
         do {
             let created: TelosTask = try await api.request(
                 path: "/api/tasks",
                 method: "POST",
-                body: Body(title: title, objective: objective, sessionId: activeSession?.id)
+                body: Body(title: title, objective: objective, sessionId: activeSession?.id, parentId: parentId)
             )
             tasksById[created.id] = created
+            scheduleDiskCacheSave()
+            return true
+        } catch {
+            handleAPIError(error)
+            return false
+        }
+    }
+
+    func patchTask(_ task: TelosTask, title: String? = nil, objective: String? = nil, phase: String? = nil) async -> Bool {
+        if !isPaired {
+            return standalone.patchTask(id: task.id, title: title, objective: objective, phase: phase) != nil
+        }
+        guard let api else { return false }
+        struct Body: Encodable {
+            let title: String?
+            let objective: String?
+            let phase: String?
+        }
+        do {
+            let updated: TelosTask = try await api.request(
+                path: "/api/tasks/\(task.id)",
+                method: "PATCH",
+                body: Body(title: title, objective: objective, phase: phase)
+            )
+            tasksById[updated.id] = updated
+            scheduleDiskCacheSave()
             return true
         } catch {
             handleAPIError(error)
@@ -903,36 +1475,96 @@ final class TelosStore {
     }
 
     func updateTaskPhase(_ task: TelosTask, phase: String) async {
+        _ = await patchTask(task, phase: phase)
+    }
+
+    func deleteTask(_ task: TelosTask) async {
+        if !isPaired {
+            standalone.deleteTask(id: task.id)
+            return
+        }
         guard let api else { return }
-        struct Body: Encodable { let phase: String }
         do {
-            let updated: TelosTask = try await api.request(
-                path: "/api/tasks/\(task.id)",
-                method: "PATCH",
-                body: Body(phase: phase)
-            )
-            tasksById[updated.id] = updated
+            try await api.requestVoid(path: "/api/tasks/\(task.id)", method: "DELETE")
+            for child in tasksById.values where child.parentId == task.id {
+                tasksById.removeValue(forKey: child.id)
+            }
+            tasksById.removeValue(forKey: task.id)
+            scheduleDiskCacheSave()
+        } catch let apiErr as TelosAPIError {
+            if case .serverError(let status, _) = apiErr, status == 404 {
+                _ = await patchTask(task, phase: "cancelled")
+                tasksById.removeValue(forKey: task.id)
+                scheduleDiskCacheSave()
+                return
+            }
+            handleAPIError(apiErr)
         } catch {
             handleAPIError(error)
         }
     }
 
-    func createSchedule(name: String, prompt: String, cron: String, budgetPreset: BudgetPreset?) async -> Bool {
-        guard let api else { return false }
-        struct Body: Encodable {
-            let name: String
-            let prompt: String
-            let cron: String
-            let enabled: Bool
-            let budgetPreset: BudgetPreset?
+    func discussTask(_ task: TelosTask) {
+        if sessions.contains(where: { $0.id == task.sessionId }) {
+            activeSessionId = task.sessionId
         }
+        draftInjectionText = "关于事务「\(task.title)」："
+        selectedTab = .chat
+    }
+
+    func createSchedule(name: String, prompt: String, cron: String) async -> Bool {
+        guard isPaired else { return false }
+        return TelosNotices.shared.submit(name: name, prompt: prompt, cron: cron)
+    }
+
+    func toggleSchedule(_ schedule: TelosSchedule, enabled: Bool) async {
+        guard isPaired else { showToast(level: "warn", text: "请连接电脑后修改任务"); return }
+        TelosNotices.shared.edit(schedule, enabled: enabled)
+    }
+
+    func runScheduleNow(_ schedule: TelosSchedule) async {
+        if !isPaired {
+            let sid = activeSession?.id ?? standalone.ensureMainSession().id
+            _ = standalone.sendUserMessage(sessionId: sid, text: schedule.prompt, drafts: [])
+            showToast(level: "info", text: "已在手机本机触发任务：\(schedule.name)")
+            return
+        }
+        guard let api else { return }
         do {
-            let created: TelosSchedule = try await api.request(
-                path: "/api/schedules",
-                method: "POST",
-                body: Body(name: name, prompt: prompt, cron: cron, enabled: true, budgetPreset: budgetPreset)
+            try await api.requestVoid(path: "/api/schedules/\(schedule.id)/run", method: "POST")
+            showToast(level: "info", text: "已在后台运行「\(schedule.name)」，完成后将汇报至主聊")
+        } catch {
+            handleAPIError(error)
+        }
+    }
+
+    func deleteSchedule(_ schedule: TelosSchedule) async {
+        guard isPaired else { showToast(level: "warn", text: "请连接电脑后删除任务"); return }
+        TelosNotices.shared.edit(schedule)
+    }
+
+    // MARK: - Resources & Persona
+
+    func patchResource(_ resource: TelosResource, online: Bool? = nil, needsApproval: Bool? = nil) async {
+        _ = await updateResource(
+            resource,
+            payload: PatchResourcePayload(online: online, needsApproval: needsApproval)
+        )
+    }
+
+    func updateResource(_ resource: TelosResource, payload: PatchResourcePayload) async -> Bool {
+        if !isPaired {
+            return standalone.updateResource(id: resource.id, payload: payload) != nil
+        }
+        guard let api else { return false }
+        do {
+            let updated: TelosResource = try await api.request(
+                path: "/api/resources/\(resource.id)",
+                method: "PATCH",
+                body: payload
             )
-            schedulesById[created.id] = created
+            resourcesById[updated.id] = updated
+            scheduleDiskCacheSave()
             return true
         } catch {
             handleAPIError(error)
@@ -940,74 +1572,165 @@ final class TelosStore {
         }
     }
 
-    func toggleSchedule(_ schedule: TelosSchedule, enabled: Bool) async {
+    func deleteResource(_ resource: TelosResource) async {
+        if !isPaired {
+            standalone.deleteResource(id: resource.id)
+            showToast(level: "info", text: "已删除资源：\(resource.name)")
+            return
+        }
         guard let api else { return }
-        struct Body: Encodable { let enabled: Bool }
         do {
-            let updated: TelosSchedule = try await api.request(
-                path: "/api/schedules/\(schedule.id)",
-                method: "PATCH",
-                body: Body(enabled: enabled)
+            try await api.requestVoid(path: "/api/resources/\(resource.id)", method: "DELETE")
+            resourcesById.removeValue(forKey: resource.id)
+            scheduleDiskCacheSave()
+            showToast(level: "info", text: "已删除资源：\(resource.name)")
+        } catch {
+            handleAPIError(error)
+        }
+    }
+
+    private static var localCustomAvatarURL: URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("TelosCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("custom_avatar.jpg")
+    }
+
+    private func loadCachedCustomAvatar() {
+        guard let url = Self.localCustomAvatarURL,
+              let data = try? Data(contentsOf: url),
+              let img = UIImage(data: data) else {
+            return
+        }
+        customAvatarImage = img
+    }
+
+    private func clearLocalCustomAvatar() {
+        customAvatarImage = nil
+        defaults.removeObject(forKey: Self.kAvatarUpdatedAt)
+        if let url = Self.localCustomAvatarURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func syncCustomAvatarIfNeeded(serverTimestamp: Double?) async {
+        guard let serverTimestamp else { return }
+        let localTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+        if customAvatarImage != nil && abs(serverTimestamp - localTs) < 1 {
+            return
+        }
+        guard let api else { return }
+        if let data = try? await api.fetchAuthorizedData(pathOrURL: "/api/persona/avatar", timeout: 12),
+           let img = UIImage(data: data) {
+            customAvatarImage = img
+            defaults.set(serverTimestamp, forKey: Self.kAvatarUpdatedAt)
+            if let url = Self.localCustomAvatarURL {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    func updateAssistantAvatar(_ pickedImage: UIImage) async {
+        let cropped = Self.squareCroppedJPEG(from: pickedImage, targetDimension: 512)
+        guard let jpegData = cropped.data, let preview = UIImage(data: jpegData) else {
+            showToast(level: "error", text: "无法处理所选图片")
+            return
+        }
+
+        // Update UI and local cache immediately
+        customAvatarImage = preview
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        defaults.set(nowMs, forKey: Self.kAvatarUpdatedAt)
+        if let url = Self.localCustomAvatarURL {
+            try? jpegData.write(to: url, options: .atomic)
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+
+        if !isPaired {
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: nowMs)
+            showToast(level: "info", text: "已更新助手形象")
+            return
+        }
+        guard let api else { return }
+        struct Body: Encodable { let dataBase64: String }
+        struct Resp: Decodable { let ok: Bool; let avatarUpdatedAt: Double? }
+        do {
+            let res: Resp = try await api.request(
+                path: "/api/persona/avatar",
+                method: "POST",
+                body: Body(dataBase64: jpegData.base64EncodedString()),
+                timeout: 30
             )
-            schedulesById[updated.id] = updated
+            if let ts = res.avatarUpdatedAt {
+                defaults.set(ts, forKey: Self.kAvatarUpdatedAt)
+            }
+            showToast(level: "info", text: "已更新助手形象")
         } catch {
-            handleAPIError(error)
+            showToast(level: "info", text: "已更新本机助手形象")
         }
     }
 
-    func runScheduleNow(_ schedule: TelosSchedule) async {
-        guard let api else { return }
-        do {
-            try await api.requestVoid(path: "/api/schedules/\(schedule.id)/run", method: "POST")
-            showToast(level: "info", text: "已触发定时任务：\(schedule.name)")
-        } catch {
-            handleAPIError(error)
-        }
-    }
-
-    func deleteSchedule(_ schedule: TelosSchedule) async {
-        guard let api else { return }
-        do {
-            try await api.requestVoid(path: "/api/schedules/\(schedule.id)", method: "DELETE")
-            schedulesById.removeValue(forKey: schedule.id)
-        } catch {
-            handleAPIError(error)
-        }
-    }
-
-    // MARK: - Resources & Persona
-
-    func patchResource(_ resource: TelosResource, online: Bool? = nil, needsApproval: Bool? = nil) async {
-        guard let api else { return }
-        struct Body: Encodable {
-            let online: Bool?
-            let needsApproval: Bool?
-        }
-        do {
-            let updated: TelosResource = try await api.request(
-                path: "/api/resources/\(resource.id)",
-                method: "PATCH",
-                body: Body(online: online, needsApproval: needsApproval)
+    private static func squareCroppedJPEG(from source: UIImage, targetDimension: CGFloat) -> (image: UIImage, data: Data?) {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let size = CGSize(width: targetDimension, height: targetDimension)
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let rendered = renderer.image { _ in
+            let srcW = max(1, source.size.width)
+            let srcH = max(1, source.size.height)
+            let scale = max(targetDimension / srcW, targetDimension / srcH)
+            let drawW = srcW * scale
+            let drawH = srcH * scale
+            let rect = CGRect(
+                x: (targetDimension - drawW) / 2,
+                y: (targetDimension - drawH) / 2,
+                width: drawW,
+                height: drawH
             )
-            resourcesById[updated.id] = updated
-        } catch {
-            handleAPIError(error)
+            source.draw(in: rect)
         }
+        return (rendered, rendered.jpegData(compressionQuality: 0.86))
     }
 
     func refreshPersona() async {
+        if !isPaired {
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            let snap = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            persona = snap
+            if !snap.assistantName.isEmpty {
+                assistantName = snap.assistantName
+            }
+            return
+        }
         guard let api else { return }
         do {
-            persona = try await api.request(path: "/api/persona")
-            if let name = persona?.assistantName, !name.isEmpty {
-                assistantName = name
+            let snap: PersonaSnapshot = try await api.request(path: "/api/persona")
+            persona = snap
+            if !snap.assistantName.isEmpty {
+                assistantName = snap.assistantName
             }
+            await syncCustomAvatarIfNeeded(serverTimestamp: snap.avatarUpdatedAt)
         } catch {
             handleAPIError(error)
         }
     }
 
     func savePersonaTarget(target: String, content: String) async -> Bool {
+        if !isPaired {
+            guard let res = StandalonePersonaDisk.writeTarget(target, content: content, mode: "replace") else {
+                showToast(level: "error", text: "无法保存档案")
+                return false
+            }
+            standalone.markPersonaDirty(res.canonical)
+            assistantName = res.assistantName
+            defaults.set(res.assistantName, forKey: Self.kAssistantName)
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            showToast(level: "info", text: "已保存档案")
+            return true
+        }
         guard let api else { return false }
         struct Body: Encodable {
             let target: String
@@ -1021,6 +1744,7 @@ final class TelosStore {
                 body: Body(target: target, content: content, mode: "replace")
             )
             persona = snap
+            StandalonePersonaDisk.absorbHostPersona(snap, preservingDirty: standalone.dirtyPersonaTargets)
             showToast(level: "info", text: "已保存档案")
             return true
         } catch {
@@ -1030,6 +1754,16 @@ final class TelosStore {
     }
 
     func updateAssistantName(_ name: String) async -> Bool {
+        if !isPaired {
+            let nextName = StandalonePersonaDisk.setAssistantName(name)
+            standalone.markPersonaDirty("IDENTITY.md")
+            assistantName = nextName
+            defaults.set(nextName, forKey: Self.kAssistantName)
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            showToast(level: "info", text: "已更新助手昵称")
+            return true
+        }
         guard let api else { return false }
         struct Body: Encodable { let name: String }
         struct Resp: Decodable { let ok: Bool; let assistantName: String }
@@ -1046,6 +1780,12 @@ final class TelosStore {
     }
 
     func deleteRelationship(target: String) async {
+        if !isPaired {
+            _ = StandalonePersonaDisk.deleteRelationship(target)
+            let avTs = defaults.double(forKey: Self.kAvatarUpdatedAt)
+            persona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: avTs > 0 ? avTs : nil)
+            return
+        }
         guard let api else { return }
         let encoded = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
         do {
@@ -1056,9 +1796,13 @@ final class TelosStore {
         }
     }
 
-    // MARK: - Settings, Models, Devices & Live Browser
+    // MARK: - Settings, Models, Connectors, Sync & Live Browser
 
     func refreshSettings() async {
+        if !isPaired {
+            settings = standalone.buildSettingsState()
+            return
+        }
         guard let api else { return }
         do {
             let s: SettingsState = try await api.request(path: "/api/settings")
@@ -1069,12 +1813,16 @@ final class TelosStore {
     }
 
     func applySettingsPatch(_ patch: SettingsPatch) async -> Bool {
+        if !isPaired {
+            standalone.applySettingsPatch(patch)
+            return true
+        }
         guard let api else { return false }
         do {
             let next: SettingsState = try await api.request(path: "/api/settings", method: "POST", body: patch)
             settings = next
+            await syncPortableCredentialsFromHost()
             if var m = meta {
-                m.budgetPreset = next.budgetPreset
                 m.approval = next.approval
                 meta = m
             }
@@ -1103,7 +1851,416 @@ final class TelosStore {
         }
     }
 
-    func performBrowserAction(_ payload: LiveBrowserActionPayload) async {
+    func discoverModelOptions(protocolType: String, baseUrl: String, apiKey: String?, endpointId: String?) async -> ModelDiscoverResult {
+        if !isPaired {
+            return await standalone.discoverModels(protocolType: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId)
+        }
+        guard let api else {
+            return ModelDiscoverResult(ok: false, latencyMs: 0, models: [], gatewayCount: 0, mcpCount: 0, warnings: nil, error: "未连接电脑端")
+        }
+        struct Body: Encodable {
+            let `protocol`: String
+            let baseUrl: String
+            let apiKey: String?
+            let endpointId: String?
+        }
+        do {
+            return try await api.request(
+                path: "/api/settings/models/discover",
+                method: "POST",
+                body: Body(protocol: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId)
+            )
+        } catch {
+            return ModelDiscoverResult(ok: false, latencyMs: 0, models: [], gatewayCount: 0, mcpCount: 0, warnings: nil, error: error.localizedDescription)
+        }
+    }
+
+    func testModelEndpoint(protocolType: String, baseUrl: String, apiKey: String?, endpointId: String?, model: String) async -> ModelTestResult {
+        if !isPaired {
+            return await standalone.testModel(protocolType: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId, model: model)
+        }
+        guard let api else {
+            return ModelTestResult(ok: false, latencyMs: 0, reply: nil, error: "未连接电脑端")
+        }
+        struct Body: Encodable {
+            let `protocol`: String
+            let baseUrl: String
+            let apiKey: String?
+            let endpointId: String?
+            let model: String
+        }
+        do {
+            return try await api.request(
+                path: "/api/settings/models/test",
+                method: "POST",
+                body: Body(protocol: protocolType, baseUrl: baseUrl, apiKey: apiKey, endpointId: endpointId, model: model)
+            )
+        } catch {
+            return ModelTestResult(ok: false, latencyMs: 0, reply: nil, error: error.localizedDescription)
+        }
+    }
+
+    func probeExternalConnector(serverId: String?, url: String, bearerToken: String?) async -> ExternalServerProbeResult {
+        if !isPaired {
+            return await standalone.probeExternalServer(serverId: serverId, url: url, bearerToken: bearerToken)
+        }
+        guard let api else {
+            return ExternalServerProbeResult(ok: false, latencyMs: 0, tools: [], error: "未连接电脑端")
+        }
+        struct Body: Encodable {
+            let serverId: String?
+            let url: String
+            let bearerToken: String?
+        }
+        do {
+            return try await api.request(
+                path: "/api/settings/external/probe",
+                method: "POST",
+                body: Body(serverId: serverId, url: url, bearerToken: bearerToken),
+                timeout: 20
+            )
+        } catch {
+            return ExternalServerProbeResult(ok: false, latencyMs: 0, tools: [], error: error.localizedDescription)
+        }
+    }
+
+    func syncStandaloneDataToHost() async {
+        await pushStandaloneDeltaIfNeeded()
+        guard isPaired, let api else { return }
+        struct CreateResBody: Encodable {
+            let kind: String
+            let categoryLabel: String?
+            let icon: String?
+            let fields: [String: String]?
+            let name: String
+            let description: String
+            let content: String?
+            let envName: String?
+            let secret: String?
+            let tags: [String]
+            let needsApproval: Bool
+        }
+        struct PersonaPutBody: Encodable {
+            let target: String
+            let content: String
+            let mode: String
+        }
+        var syncedCount = 0
+        let hostExistingNames = Set(resourcesById.values.map { "\($0.kind)|\($0.name)" })
+        for res in standalone.resourcesById.values where !res.id.hasPrefix("mcp-") {
+            if hostExistingNames.contains("\(res.kind)|\(res.name)") { continue }
+            let sec = StandaloneVault.load(scope: "res", id: res.id)
+            if let created: TelosResource = try? await api.request(
+                path: "/api/resources",
+                method: "POST",
+                body: CreateResBody(
+                    kind: res.kind,
+                    categoryLabel: res.categoryLabel,
+                    icon: res.icon,
+                    fields: res.fields,
+                    name: res.name,
+                    description: res.description,
+                    content: res.content,
+                    envName: res.envName,
+                    secret: sec,
+                    tags: res.tags,
+                    needsApproval: res.needsApproval
+                )
+            ) {
+                resourcesById[created.id] = created
+                syncedCount += 1
+            }
+        }
+        let localPersona = StandalonePersonaDisk.snapshot(avatarUpdatedAt: nil)
+        for rel in localPersona.relationships {
+            let _: PersonaSnapshot? = try? await api.request(
+                path: "/api/persona",
+                method: "PUT",
+                body: PersonaPutBody(target: rel.target, content: rel.content, mode: "replace")
+            )
+            syncedCount += 1
+        }
+        await refreshPersona()
+        showToast(level: "info", text: syncedCount > 0 ? "已同步 \(syncedCount) 项手机单机数据到主电脑" : "手机单机暂无新增资源或关系档案需合并")
+    }
+
+    // MARK: - AI-Generated Spaces (Mini-Apps)
+
+    func openSpace(_ id: String) {
+        selectedTab = .spaces
+        activeSpaceIdToOpen = id
+    }
+
+    func openChatFromSpace(space: TelosSpaceSummary, prompt: String, autoSend: Bool) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let main = mainSession {
+            activeSessionId = main.id
+        }
+        selectedTab = .chat
+        if autoSend {
+            Task {
+                _ = await sendMessage(text: trimmed, drafts: [])
+            }
+        } else {
+            draftInjectionText = trimmed
+        }
+    }
+
+    func syncAllSpaceBundlesFromHost() async {
+        guard isPaired, let api else { return }
+        if let bundles: [TelosSpaceBundle] = try? await api.request(path: "/api/spaces/bundles", timeout: 15) {
+            var hostIds = Set<String>()
+            for bundle in bundles {
+                hostIds.insert(bundle.space.id)
+                SpaceLocalStorage.saveMirroredBundle(bundle)
+                spacesById[bundle.space.id] = bundle.space
+                standalone.spacesById[bundle.space.id] = bundle.space
+            }
+            SpaceLocalStorage.pruneToHostIds(hostIds, preservingDirty: standalone.dirtySpaceIds)
+            spaceDataRevision &+= 1
+        }
+    }
+
+    func mirrorSingleSpaceBundleFromHost(id: String) async {
+        guard isPaired, let api else { return }
+        if let bundle: TelosSpaceBundle = try? await api.request(path: "/api/spaces/\(id)", timeout: 10) {
+            SpaceLocalStorage.saveMirroredBundle(bundle)
+            spacesById[bundle.space.id] = bundle.space
+            standalone.spacesById[bundle.space.id] = bundle.space
+            spaceDataRevision &+= 1
+        }
+    }
+
+    func loadSpaceBundle(id: String, preferNetwork: Bool = true) async -> TelosSpaceBundle? {
+        if preferNetwork, isPaired, let api {
+            if let remote: TelosSpaceBundle = try? await api.request(path: "/api/spaces/\(id)", timeout: 10) {
+                SpaceLocalStorage.saveMirroredBundle(remote)
+                spacesById[remote.space.id] = remote.space
+                standalone.spacesById[remote.space.id] = remote.space
+                return remote
+            }
+        }
+        return SpaceLocalStorage.readBundle(id: id)
+    }
+
+    func updateSpaceData(
+        id: String,
+        data: [String: JSONValue],
+        mode: String = "merge",
+        summary: String? = nil,
+        badge: String? = nil
+    ) async -> TelosSpaceBundle? {
+        if isPaired, let api {
+            do {
+                let updated: TelosSpaceBundle = try await api.request(
+                    path: "/api/spaces/\(id)/data",
+                    method: "PATCH",
+                    body: UpdateSpaceDataPayload(data: data, mode: mode, summary: summary, badge: badge)
+                )
+                SpaceLocalStorage.saveMirroredBundle(updated)
+                spacesById[updated.space.id] = updated.space
+                standalone.spacesById[updated.space.id] = updated.space
+                spaceDataRevision &+= 1
+                return updated
+            } catch {
+                // Fall back to local offline update & mark dirty for reconnect merge
+            }
+        }
+        if let updated = try? standalone.updateSpaceData(id: id, data: data, mode: mode, summary: summary, badge: badge) {
+            spacesById[updated.space.id] = updated.space
+            spaceDataRevision &+= 1
+            return updated
+        }
+        return nil
+    }
+
+    func triggerSpaceAction(
+        id: String,
+        action: String = "refresh",
+        payload: [String: JSONValue]? = nil
+    ) async -> (ok: Bool, message: String) {
+        refreshingSpaceIds.insert(id)
+        if isPaired, let api {
+            do {
+                let resp: SpaceActionResponse = try await api.request(
+                    path: "/api/spaces/\(id)/action",
+                    method: "POST",
+                    body: SpaceActionPayload(action: action, payload: payload),
+                    timeout: 15
+                )
+                let msg = resp.message ?? "正在后台刷新数据…"
+                showToast(level: "info", text: msg)
+                // Auto-clear spinner fallback after 30s if WS event missed
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(30))
+                    self?.refreshingSpaceIds.remove(id)
+                }
+                return (resp.ok, msg)
+            } catch {
+                refreshingSpaceIds.remove(id)
+                handleAPIError(error)
+                return (false, error.localizedDescription)
+            }
+        } else {
+            // Standalone mode: silent background worker refresh without polluting main chat bubbles or space cards
+            let spName = spacesById[id]?.name ?? id
+            let started = standalone.runSpaceActionInBackground(spaceId: id, action: action, payload: payload)
+            if started {
+                showToast(level: "info", text: "正在后台刷新「\(spName)」…")
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(18))
+                    self?.refreshingSpaceIds.remove(id)
+                }
+                return (true, "正在后台刷新「\(spName)」")
+            }
+            refreshingSpaceIds.remove(id)
+            return (false, "请先在「设置 → 模型接口」配置可用模型密钥")
+        }
+    }
+
+    func rollbackSpace(id: String, version: Int? = nil) async -> TelosSpaceBundle? {
+        if isPaired, let api {
+            do {
+                let restored: TelosSpaceBundle = try await api.request(
+                    path: "/api/spaces/\(id)/rollback",
+                    method: "POST",
+                    body: SpaceRollbackPayload(version: version)
+                )
+                SpaceLocalStorage.saveMirroredBundle(restored)
+                spacesById[restored.space.id] = restored.space
+                standalone.spacesById[restored.space.id] = restored.space
+                spaceDataRevision &+= 1
+                showToast(level: "info", text: "已回滚「\(restored.space.name)」至 v\(restored.space.version)")
+                return restored
+            } catch {
+                handleAPIError(error)
+                return nil
+            }
+        } else {
+            do {
+                let restored = try standalone.rollbackSpace(id: id, targetVersion: version)
+                spacesById[restored.space.id] = restored.space
+                spaceDataRevision &+= 1
+                showToast(level: "info", text: "已回滚「\(restored.space.name)」至 v\(restored.space.version)")
+                return restored
+            } catch {
+                showToast(level: "error", text: error.localizedDescription)
+                return nil
+            }
+        }
+    }
+
+    func deleteSpace(id: String) async {
+        let name = spacesById[id]?.name ?? "该空间"
+        if isPaired, let api {
+            do {
+                try await api.requestVoid(path: "/api/spaces/\(id)", method: "DELETE")
+                spacesById.removeValue(forKey: id)
+                standalone.spacesById.removeValue(forKey: id)
+                SpaceLocalStorage.deleteLocalSpace(id: id)
+                spaceDataRevision &+= 1
+                showToast(level: "info", text: "已删除空间：\(name)")
+            } catch {
+                handleAPIError(error)
+            }
+        } else {
+            standalone.deleteSpace(id: id)
+            spacesById.removeValue(forKey: id)
+            spaceDataRevision &+= 1
+            showToast(level: "info", text: "已删除空间：\(name)")
+        }
+    }
+
+    /// Returns a strictly secret-free context dictionary for `window.telos.queryContext(scope)`.
+    /// Never leaks plaintext API keys, vault secrets, envName, or secret-like fields.
+    func querySanitizedSpaceContext(scope: String) async -> [String: Any] {
+        let clean = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let includeAll = clean.isEmpty || clean == "all"
+        let secretKeyRegex = try? NSRegularExpression(
+            pattern: "(secret|token|password|passwd|apikey|api_key|private_key|credential)",
+            options: [.caseInsensitive]
+        )
+
+        var out: [String: Any] = [:]
+
+        if includeAll || clean == "resources" {
+            out["resources"] = orderedResources.map { r -> [String: Any] in
+                var item: [String: Any] = [
+                    "id": r.id,
+                    "kind": r.kind,
+                    "categoryLabel": r.kindLabel,
+                    "name": r.name,
+                    "description": r.description,
+                    "tags": r.tags,
+                    "online": r.online,
+                    "updatedAt": r.updatedAt,
+                ]
+                if let icon = r.icon { item["icon"] = icon }
+                if let fields = r.fields, r.kind != "api_key" {
+                    var safeFields: [String: String] = [:]
+                    for (k, v) in fields {
+                        let range = NSRange(location: 0, length: k.utf16.count)
+                        if secretKeyRegex?.firstMatch(in: k, range: range) != nil { continue }
+                        safeFields[k] = v
+                    }
+                    if !safeFields.isEmpty { item["fields"] = safeFields }
+                }
+                return item
+            }
+        }
+
+        if includeAll || clean == "tasks" {
+            out["tasks"] = orderedTasks.map { t -> [String: Any] in
+                [
+                    "id": t.id,
+                    "title": t.title,
+                    "objective": t.objective,
+                    "phase": t.phase,
+                    "updatedAt": t.updatedAt,
+                ]
+            }
+        }
+
+        if includeAll || clean == "schedules" {
+            out["schedules"] = orderedSchedules.map { sc -> [String: Any] in
+                var item: [String: Any] = [
+                    "id": sc.id,
+                    "name": sc.name,
+                    "cron": sc.cron,
+                    "enabled": sc.enabled,
+                    "lastStatus": sc.lastStatus,
+                ]
+                if let last = sc.lastRunAt { item["lastRunAt"] = last }
+                if let next = sc.nextRunAt { item["nextRunAt"] = next }
+                return item
+            }
+        }
+
+        if includeAll || clean == "spaces" {
+            out["spaces"] = orderedSpaces.map { sp -> [String: Any] in
+                var item: [String: Any] = [
+                    "id": sp.id,
+                    "name": sp.name,
+                    "description": sp.description,
+                    "icon": sp.icon,
+                    "version": sp.version,
+                    "updatedAt": sp.updatedAt,
+                    "dataUpdatedAt": sp.dataUpdatedAt,
+                ]
+                if let summary = sp.summary { item["summary"] = summary }
+                if let badge = sp.badge { item["badge"] = badge }
+                if let cron = sp.autoRefreshCron { item["autoRefreshCron"] = cron }
+                return item
+            }
+        }
+
+        return out
+    }
+
+    func performBrowserAction(_ input: LiveBrowserActionPayload) async {
+        var payload = input
+        payload.taskId = payload.taskId ?? liveBrowser?.taskId
         guard let api else { return }
         do {
             let state: LiveBrowserState = try await api.request(

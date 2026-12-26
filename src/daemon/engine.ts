@@ -1,13 +1,23 @@
+import {browserRunEnded} from './browser'
 import { hydrateAttachmentsForModel } from './attachments'
-import { BUDGET_LIMITS, config } from './config'
-import { detectBrowser } from './browser'
+import { config } from './config'
 import { personaStore } from './persona'
 import { EventStore, newId } from './store'
+import { FollowUps } from './followups'
 import { createProvider } from './provider'
-import { Memory, type Skill } from './memory'
+import { Memory } from './memory'
+import { buildHistory } from './history'
 import type { ChatMessage, Provider, StreamEvent, ToolCall } from './provider'
+import {
+  deleteResourceSecret,
+  getResourceSecret,
+  maskResourceSecret,
+  sanitizeEnvVarName,
+  saveResourceSecret,
+} from './resource-secrets'
 import { computeNextRun, SchedulerLoop, validateCron } from './scheduler'
-import { listExternalServers, listModelEndpoints, tierToCost } from './settings'
+import { listExternalServers, saveSettings } from './settings'
+import * as spaceStore from './spaces' 
 import {
   coreExecutionTools,
   mainTools,
@@ -21,8 +31,8 @@ import type {
   Approval,
   Attachment,
   BlockerCode,
-  BudgetPreset,
   CostTier,
+  GenerativeUIPayload,
   HarnessEvent,
   Message,
   ModelTier,
@@ -33,32 +43,88 @@ import type {
   RunAgent,
   Schedule,
   Session,
+  SpaceBundle,
+  SpaceContextPayload,
+  SpaceSummary,
+  CreateResourceBody,
   Task,
+  UpdateSpaceDataBody,
+  UpsertSpaceBody,
   TaskAllocation,
   TaskPhase,
   TaskUsage,
+  ToolCallRecord,
   WorkerProfile,
 } from '../shared/protocol'
 
 const TASK_PHASES: TaskPhase[] = ['pending', 'running', 'blocked', 'completed', 'cancelled']
 const BLOCKERS: BlockerCode[] = ['needs_human', 'resource_offline', 'budget_exhausted', 'error']
-const RESOURCE_KINDS: ResourceKind[] = ['model', 'agent', 'tool', 'skill', 'mcp', 'device']
+
+const DEFAULT_KIND_LABELS: Record<string, string> = {
+  model: '单元模型的资源',
+  api_key: 'API Key',
+  device: '远程电脑设备的资源',
+  skill: '技能以及工作流处理方法',
+  mcp: '连接器',
+  tool: '工具',
+  agent: '子代理配置',
+  database: '数据库连接',
+  webhook: '通知与机器人',
+  bookmark: '站点与账号入口',
+  dataset: '数据集与知识源',
+  prompt_template: '提示词与模板',
+  cloud_storage: '云存储资源',
+}
+
+function normalizeDynamicKind(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) throw new Error('资源类型 kind 不能为空')
+  const slug = trimmed
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9_\-\u4e00-\u9fa5]/g, '')
+    .slice(0, 48)
+  if (!slug) throw new Error(`非法资源类型：${raw}`)
+  return slug
+}
+
+function resolveCategoryLabel(kind: string, explicit?: string): string {
+  const clean = typeof explicit === 'string' ? explicit.trim() : ''
+  if (clean) return clean.slice(0, 36)
+  return DEFAULT_KIND_LABELS[kind] ?? kind
+}
+
+function sanitizeDynamicFields(raw?: Record<string, unknown> | null): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim().slice(0, 40)
+    if (!key || v === null || v === undefined) continue
+    const val = String(v).trim().slice(0, 500)
+    if (val) out[key] = val
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
 const PROFILES: WorkerProfile[] = ['bash', 'general', 'coder', 'researcher']
-const LEGACY_VIRTUAL_AGENT_IDS = ['res-bash', 'res-worker', 'res-coder', 'res-researcher']
+const LEGACY_AUTO_RESOURCE_IDS = [
+  'res-bash',
+  'res-worker',
+  'res-coder',
+  'res-researcher',
+  'res-device-local',
+  'res-browser',
+  'res-scheduler',
+  'skl-grok-bot-discovery',
+]
 const ACTION_TOOL_NAMES = new Set([
   'bash',
   'fs_write',
   'browser_open',
   'browser_act',
+  'browser_close',
   'browser_screenshot',
   'mcp_call',
 ])
-
-const TIER_LABEL: Record<ModelTier, string> = {
-  fast: '快速（低成本）',
-  balanced: '均衡',
-  strong: '强力（高推理）',
-}
 
 export class AbortedError extends Error {
   constructor() {
@@ -72,13 +138,6 @@ export class BudgetExhaustedError extends Error {
   }
 }
 
-export interface RuntimeRoutePlan {
-  preset: BudgetPreset
-  modelTier: ModelTier | null
-  maxSteps: number
-  maxTokens: number
-}
-
 interface RunOptions {
   sessionId: string
   agent: RunAgent
@@ -87,13 +146,13 @@ interface RunOptions {
   title?: string
   systemOverride?: string
   input?: string
+  /** 内部协同触发说明（不写入可见聊天记录，仅作为本轮附加指令传给主控模型，如浏览器交还后自动接续） */
+  ephemeralPrompt?: string
   runId?: string
   modelId?: string | null
-  modelTier?: ModelTier | null
-  maxSteps?: number
-  maxTokens?: number
-  budgetPreset?: BudgetPreset | null
   isScheduled?: boolean
+  scheduleId?: string | null
+  scheduleName?: string | null
 }
 
 function isProviderInstance(value: unknown): value is Provider {
@@ -105,7 +164,11 @@ export class Engine {
   private readonly memory = new Memory()
   private provider: Provider
   private readonly active = new Map<string, AbortController>()
+  private readonly activeSchedules = new Map<string, string>()
+  private readonly activeSpaceActions = new Map<string, string>()
+  private readonly pendingInterjections = new Map<string, Message[]>()
   private readonly approvals = new Map<string, (ok: boolean) => void>()
+  readonly followUps: FollowUps
   private readonly scheduler: SchedulerLoop
 
   constructor(providerOrStore?: Provider | EventStore, maybeProvider?: Provider) {
@@ -116,13 +179,28 @@ export class Engine {
       this.store = new EventStore()
       this.provider = isProviderInstance(providerOrStore) ? providerOrStore : createProvider()
     }
+    this.followUps = new FollowUps(this.store.state, () => this.provider, message => {
+      this.store.append('message.upsert', message, message.sessionId)
+      this.touchSession(message.sessionId)
+    })
     this.scheduler = new SchedulerLoop(
       () => Object.values(this.store.state.schedules),
       (id) => {
-        void this.triggerSchedule(id).catch((err: unknown) => {
+        void this.triggerSchedule(id, false).catch((err: unknown) => {
           const sc = this.store.state.schedules[id]
-          if (sc?.sessionId) this.notice(sc.sessionId, 'error', `定时任务「${sc.name}」触发失败：${errorText(err)}`)
+          const targetSessionId = this.findMainSessionId()
+          if (sc && targetSessionId) {
+            this.notice(targetSessionId, 'error', `定时任务「${sc.name}」触发失败：${errorText(err)}`)
+          }
         })
+      },
+      (id, now) => {
+        const sc = this.state.schedules[id]
+        if (sc?.enabled && sc.nextRunAt && sc.nextRunAt < now && sc.lastStatus !== 'running') {
+          this.store.append('schedule.upsert', {
+            ...sc, missedAt: sc.nextRunAt, nextRunAt: computeNextRun(sc.cron, now), updatedAt: now,
+          })
+        }
       },
     )
   }
@@ -143,35 +221,9 @@ export class Engine {
     return personaStore.getAssistantName(config.home)
   }
 
-  /** 代码级确定性算力路由：按省钱 / 均衡 / 全力档位与角色（主脑 / 子代理 / 定时）自动计算模型档位与安全上限。 */
-  resolveRuntimeRoute(
-    role: 'main' | 'subagent' | 'schedule',
-    presetOverride?: BudgetPreset | null,
-  ): RuntimeRoutePlan {
-    const preset = presetOverride ?? config.budgetPreset
-    const limit = BUDGET_LIMITS[preset]
-    if (role === 'main') {
-      const steps =
-        preset === 'balanced' ? Math.max(1, Math.min(40, config.maxSteps || limit.maxSteps)) : limit.maxSteps
-      return {
-        preset,
-        modelTier: limit.mainTier,
-        maxSteps: steps,
-        maxTokens: limit.maxTokens,
-      }
-    }
-    return {
-      preset,
-      modelTier: limit.subagentTier,
-      maxSteps: limit.subagentSteps,
-      maxTokens: limit.subagentTokens,
-    }
-  }
-
-  /** 设置变更后热替换 provider，并同步模型池、外部 MCP/设备与系统提示词快照。 */
+  /** 设置变更后热替换 provider，并同步已显式连接的外部连接器与系统提示词快照。 */
   reloadProvider(): void {
     this.provider = createProvider()
-    this.syncModelResources()
     this.syncExternalResources()
     this.refreshSystemPromptMirror()
   }
@@ -183,32 +235,41 @@ export class Engine {
   init(): void {
     personaStore.ensureSeeded(config.home)
     this.memory.load()
-    this.purgeLegacyVirtualAgents()
-    this.seedResources()
-    this.syncModelResources()
+    this.purgeLegacyAutoResources()
     this.syncExternalResources()
-    this.ensureSkillResources()
+    this.syncSpacesFromDisk()
     this.reconcileCrashedRuns()
     this.reconcileSchedules()
     this.refreshSystemPromptMirror()
     this.store.compactIfNeeded()
   }
 
-  /** 清理早期版本遗留的虚拟执行者画像（res-coder / res-researcher 等），只保留真实物理设备与工具。 */
-  private purgeLegacyVirtualAgents(): void {
-    for (const id of LEGACY_VIRTUAL_AGENT_IDS) {
+  /**
+   * 保持资源池初始化为空：清理历史版本自动塞入的固定内置项与设置镜像项，
+   * 只保留用户/助手通过对话确认创建的统一资源及显式接入的外部连接器。
+   */
+  private purgeLegacyAutoResources(): void {
+    for (const id of LEGACY_AUTO_RESOURCE_IDS) {
       if (this.store.state.resources[id]) {
         this.store.append('resource.removed', { id })
+      }
+    }
+    for (const existing of Object.values(this.store.state.resources)) {
+      if (existing.id.startsWith('mdl-') && existing.meta?.userCreated !== true) {
+        this.store.append('resource.removed', { id: existing.id })
+      }
+      if (existing.id.startsWith('skl-') && existing.meta?.userCreated !== true) {
+        this.store.append('resource.removed', { id: existing.id })
       }
     }
   }
 
   /** 实时渲染当前主控提示词并写入 <workspace>/system/system_prompt.md。 */
-  refreshSystemPromptMirror(budgetPreset?: BudgetPreset | null): string {
+  refreshSystemPromptMirror(): string {
     const rendered = dispatcherPrompt(
       config.workspace,
       this.memory.promptBlock(),
-      this.runtimeEnvironmentSummary(budgetPreset),
+      this.runtimeEnvironmentSummary(),
       personaStore.promptContextBlock(config.home),
     )
     personaStore.writeSystemPromptSnapshot(config.workspace, rendered)
@@ -242,9 +303,42 @@ export class Engine {
       seq: this.store.state.seq,
       ts: Date.now(),
       type: 'persona.updated',
-      payload: { target: 'IDENTITY.md', assistantName: nextName },
+      payload: { target: 'IDENTITY.md', assistantName: nextName, avatarUpdatedAt: personaStore.getAvatarUpdatedAt(config.home) },
     })
     return nextName
+  }
+
+  getAssistantAvatar(): Buffer | null {
+    return personaStore.readAvatar(config.home)
+  }
+
+  setAssistantAvatar(buf: Buffer): number {
+    const ts = personaStore.writeAvatar(buf, config.home)
+    this.store.broadcast({
+      seq: this.store.state.seq,
+      ts: Date.now(),
+      type: 'persona.updated',
+      payload: {
+        target: 'avatar.jpg',
+        assistantName: personaStore.getAssistantName(config.home),
+        avatarUpdatedAt: ts,
+      },
+    })
+    return ts
+  }
+
+  clearAssistantAvatar(): void {
+    personaStore.clearAvatar(config.home)
+    this.store.broadcast({
+      seq: this.store.state.seq,
+      ts: Date.now(),
+      type: 'persona.updated',
+      payload: {
+        target: 'avatar.jpg',
+        assistantName: personaStore.getAssistantName(config.home),
+        avatarUpdatedAt: null,
+      },
+    })
   }
 
   deleteRelationship(target: string): boolean {
@@ -261,12 +355,18 @@ export class Engine {
     return ok
   }
 
+  broadcastRead(read: Record<string, number>): void {
+    this.store.broadcast({ seq: this.state.seq, ts: Date.now(), type: 'notifications.read', payload: read })
+  }
+
   startScheduler(): void {
     this.scheduler.start()
+    this.followUps.start()
   }
 
   stopScheduler(): void {
     this.scheduler.stop()
+    this.followUps.stop()
   }
 
   memorySnapshot() {
@@ -282,9 +382,20 @@ export class Engine {
     return Object.values(this.store.state.sessions).sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  createSession(title = '新会话'): Session {
-    const now = Date.now()
+  createSession(title = '新会话', sourceID?: string): Session {
+    const maxCreatedAt = Object.values(this.store.state.sessions).reduce(
+      (maxTs, item) => Math.max(maxTs, item.createdAt),
+      0,
+    )
+    const now = Math.max(Date.now(), maxCreatedAt + 1)
     const session: Session = { id: newId('ses'), title, createdAt: now, updatedAt: now }
+    if (sourceID) {
+      // Freeze the source at branch creation. Never copy attachments or tool results.
+      const recent = this.historyFor(sourceID)
+        .filter(m => !m.intermediate && m.text.trim() && (m.role === 'user' || m.role === 'assistant'))
+        .slice(-12).map(m => m.role + ': ' + Array.from(m.text).slice(-1500).join(''))
+      if (recent.length) session.branchContext = Array.from(recent.join('\n')).slice(-6000).join('')
+    }
     this.store.append('session.upsert', session)
     return session
   }
@@ -293,6 +404,86 @@ export class Engine {
     const existing = this.store.state.sessions[sessionId]
     if (existing) return existing
     throw new Error(`会话不存在：${sessionId}`)
+  }
+
+  private findMainSessionId(): string | null {
+    const sessions = Object.values(this.store.state.sessions)
+    if (!sessions.length) return null
+    sessions.sort((a, b) => a.createdAt - b.createdAt)
+    return sessions[0]!.id
+  }
+
+  ensureMainSession(): Session {
+    const sessions = Object.values(this.store.state.sessions)
+    if (sessions.length > 0) {
+      sessions.sort((a, b) => a.createdAt - b.createdAt)
+      return sessions[0]!
+    }
+    return this.createSession('主聊')
+  }
+
+  listSideChats(): Array<{
+    id: string
+    title: string
+    updatedAt: number
+    messageCount: number
+    lastPreview: string
+  }> {
+    const mainId = this.findMainSessionId()
+    const allMsgs = Object.values(this.store.state.messages).sort((a, b) => a.seq - b.seq)
+    return Object.values(this.store.state.sessions)
+      .filter((s) => s.id !== mainId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((s) => {
+        const msgs = allMsgs.filter(
+          (m) => m.sessionId === s.id && !m.intermediate && m.text.trim().length > 0,
+        )
+        const last = msgs[msgs.length - 1]
+        return {
+          id: s.id,
+          title: s.title,
+          updatedAt: s.updatedAt,
+          messageCount: msgs.length,
+          lastPreview: last ? last.text.replace(/\s+/g, ' ').slice(0, 80) : '',
+        }
+      })
+  }
+
+  createSideChat(input: {
+    title: string
+    initialMessage?: string
+    promptToRun?: string
+  }, sourceID = this.ensureMainSession().id): Session {
+    const cleanTitle = input.title.trim() || '新旁聊'
+    const side = this.createSession(cleanTitle, sourceID)
+    const cleanInit = input.initialMessage?.trim() ?? ''
+    const cleanPrompt = input.promptToRun?.trim() ?? ''
+
+    if (cleanInit && !cleanPrompt) {
+      const msg: Message = {
+        id: newId('msg'),
+        seq: this.store.state.seq + 1,
+        sessionId: side.id,
+        runId: null,
+        role: 'assistant',
+        agent: 'dispatcher',
+        text: cleanInit,
+        createdAt: Date.now(),
+      }
+      this.store.append('message.upsert', msg, side.id)
+      this.store.append('session.upsert', { ...side, updatedAt: Date.now() })
+    } else if (cleanPrompt) {
+      const directive = [
+        `[系统协同：你在主聊中刚刚为用户创建了这个专属旁聊「${cleanTitle}」。]`,
+        ...(cleanInit ? [`背景上下文：${cleanInit}`] : []),
+        '请直接围绕以下主题给出清晰、自然的首轮回复或方案（无需重复寒暄）：',
+        cleanPrompt,
+      ].join('\n\n')
+      void this.runMainAgent(side.id, directive).catch((err: unknown) => {
+        this.notice(side.id, 'error', `旁聊首轮初始化中断：${errorText(err)}`)
+      })
+    }
+    return side
   }
 
   deleteSession(sessionId: string): void {
@@ -309,10 +500,9 @@ export class Engine {
   postUserMessage(
     sessionId: string,
     text: string,
-    opts?: { budgetPreset?: BudgetPreset | null; attachments?: Attachment[] },
+    opts?: { attachments?: Attachment[] },
   ): Message {
     const session = this.ensureSession(sessionId)
-    if (this.isBusy(sessionId)) throw new Error('该会话正在执行中，请等待当前任务结束')
     const seq = this.store.state.seq + 1
     const attachments = opts?.attachments?.length ? opts.attachments : undefined
     const cleanText = text.trim()
@@ -335,10 +525,94 @@ export class Engine {
       updatedAt: Date.now(),
     }
     this.store.append('session.upsert', patch)
-    void this.runMainAgent(sessionId, opts?.budgetPreset ?? null, false).catch((err: unknown) => {
+
+    // User control messages must be handled by the dispatcher itself, even
+    // when the model is blocked in a tool call or has already been cancelled.
+    const activeRun = this.activeRun(sessionId)
+    const recentRun = activeRun ?? Object.values(this.store.state.runs)
+      .filter(r => r.sessionId === sessionId && r.agent === 'dispatcher' && !r.scheduleId)
+      .sort((a, b) => b.startedAt - a.startedAt)[0]
+    const control = !attachments && /^(?:请[，, ]*)?(?:停下(?:来)?(?:吧|了)?|先停(?:一下|下来)?|暂停(?:一下|吧)?|停止(?:吧|一下)?|别再执行|不要再(?:执行|继续)|为什么这么慢|怎么这么慢|你到底在干嘛|你在干嘛|你在做什么|(?:先)?汇报一下|(?:先)?汇报进度|先回答我的问题|stop(?: now)?|pause(?: now)?|what are you doing)(?:[，,。！？!?；;\s]|$|呀|啊|呢|任何任务)/i.test(cleanText)
+    if (control && (activeRun || recentRun || /^(?:请[，, ]*)?(?:停下|先停|暂停|停止|别再执行|不要再(?:执行|继续)|stop|pause)/i.test(cleanText))) {
+      this.pendingInterjections.delete(sessionId)
+      if (activeRun) this.cancel(activeRun.id)
+      const tools = recentRun ? Object.values(this.store.state.tools)
+        .filter(t => t.runId === recentRun.id)
+        .sort((a,b) => a.startedAt - b.startedAt) : []
+      const last = tools.at(-1)
+      const failures = tools.filter(t => t.status === 'error').length
+      const timeouts = tools.filter(t => t.status === 'error' && /超时|timed? ?out|ETIMEDOUT|timeout/i.test(t.error ?? '')).length
+      const slow = tools.filter(t => (t.endedAt ?? Date.now()) - t.startedAt >= 30_000).length
+      const elapsed = recentRun ? Math.max(0, Math.round(((recentRun.endedAt ?? Date.now()) - recentRun.startedAt) / 1000)) : 0
+      const detail = recentRun
+        ? `上一轮已执行约 ${elapsed} 秒，调用了 ${tools.length} 次工具${failures ? `，其中 ${failures} 次失败` : ''}${timeouts ? `、${timeouts} 次超时` : ''}。${slow ? `${slow} 次工具调用等待超过 30 秒，是耗时的已知来源。` : ''}${last ? `最后一步是 ${last.name}${last.status === 'running' ? '（正在请求中止）' : last.status === 'error' ? '（失败）' : ''}。` : ''}`
+        : '当前没有正在执行的前台任务。'
+      const reply: Message = {
+        id: newId('msg'), seq: this.store.state.seq + 1, sessionId,
+        runId: null, role: 'assistant', agent: 'dispatcher',
+        text: (activeRun ? '收到，我已请求停止当前执行，不再继续旧任务。' : '收到，我先回答你，不会自行继续旧任务。') + detail,
+        createdAt: Date.now(),
+      }
+      this.store.append('message.upsert', reply, sessionId)
+      this.touchSession(sessionId)
+      return message
+    }
+    // New user input interrupts stale work. The next turn reads persisted messages
+    // and must not run tools that were planned before the new message arrived.
+    if (activeRun) {
+      const queue = this.pendingInterjections.get(sessionId) ?? []
+      queue.push(message)
+      this.pendingInterjections.set(sessionId, queue)
+      this.cancel(activeRun.id)
+      return message
+    }
+
+    void this.runMainAgent(sessionId).catch((err: unknown) => {
       this.notice(sessionId, 'error', `运行中断：${errorText(err)}`)
     })
     return message
+  }
+
+  /** 用户在实时浏览器接管操作完毕并点击「交还给助手」后，自动唤醒主聊模型继续执行未竟任务（零伪造用户消息气泡） */
+  browserVerificationNeeded(id:string):void {
+    if(this.state.sessions[id]) this.notice(id,'warn','网页需要登录或验证，请打开实时浏览器接管。')
+  }
+
+  async resumeAfterBrowserHandback(handoffSummary: string, targetSession?: string): Promise<{ resumed: boolean; sessionId: string }> {
+    const mainSessionId = targetSession ?? this.findMainSessionId()
+    if (!mainSessionId) return { resumed: false, sessionId: '' }
+    const hasConversation = Object.values(this.store.state.messages).some((m) => m.sessionId === mainSessionId)
+    if (!hasConversation) {
+      return { resumed: false, sessionId: mainSessionId }
+    }
+
+    const resumeDirective = [
+      '[系统协同通知：用户刚刚在实时浏览器中完成了接管操作（如登录、二次验证码填写或页面确认），并主动点击了「交还给助手」。]',
+      '请直接根据下方最新页面状态，接着往下完成用户刚才交代的任务，无需再让用户发消息提醒；若任务已全部完成，请简洁向用户汇报并调用 browser_close 关闭浏览器。',
+      '',
+      handoffSummary,
+    ].join('\n')
+
+    if (this.isBusy(mainSessionId)) {
+      const queue = this.pendingInterjections.get(mainSessionId) ?? []
+      queue.push({
+        id: `sys-handback-${Date.now()}`,
+        seq: this.store.state.seq,
+        sessionId: mainSessionId,
+        runId: null,
+        role: 'user',
+        agent: null,
+        text: resumeDirective,
+        createdAt: Date.now(),
+      })
+      this.pendingInterjections.set(mainSessionId, queue)
+      return { resumed: true, sessionId: mainSessionId }
+    }
+
+    void this.runMainAgent(mainSessionId, resumeDirective).catch((err: unknown) => {
+      this.notice(mainSessionId, 'error', `浏览器交还后自动继续受阻：${errorText(err)}`)
+    })
+    return { resumed: true, sessionId: mainSessionId }
   }
 
   isBusy(sessionId: string): boolean {
@@ -406,8 +680,12 @@ export class Engine {
     prompt: string
     cron: string
     enabled?: boolean
-    budgetPreset?: BudgetPreset | null
-  }): Schedule {
+  }, mobileId?: string): Schedule {
+    if (mobileId) {
+      if (!/^sch-ios-[a-f0-9-]{36}$/.test(mobileId)) throw new Error('无效的手机任务 ID')
+      const previous = this.state.schedules[mobileId]
+      if (previous) return previous
+    }
     const name = input.name.trim()
     const prompt = input.prompt.trim()
     const cron = input.cron.trim()
@@ -417,12 +695,12 @@ export class Engine {
     const enabled = input.enabled ?? true
     const now = Date.now()
     const schedule: Schedule = {
-      id: newId('sch'),
+      id: mobileId ?? newId('sch'),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       name,
       prompt,
       cron,
       enabled,
-      budgetPreset: input.budgetPreset ?? null,
       sessionId: null,
       lastRunAt: null,
       nextRunAt: enabled ? computeNextRun(cron, now) : null,
@@ -443,7 +721,6 @@ export class Engine {
       prompt?: string
       cron?: string
       enabled?: boolean
-      budgetPreset?: BudgetPreset | null
     },
   ): Schedule {
     const current = this.store.state.schedules[id]
@@ -460,7 +737,6 @@ export class Engine {
       prompt: nextPrompt,
       cron: nextCron,
       enabled: nextEnabled,
-      budgetPreset: patch.budgetPreset !== undefined ? patch.budgetPreset : current.budgetPreset,
       nextRunAt: nextEnabled ? computeNextRun(nextCron, now) : null,
       updatedAt: now,
     }
@@ -473,24 +749,26 @@ export class Engine {
     this.store.append('schedule.removed', { id })
   }
 
-  /** 触发一次后台定时任务（未显式指定专用档位时，自动走高性价比 schedule 路由）。 */
-  async triggerSchedule(id: string): Promise<{ schedule: Schedule; sessionId: string }> {
+  /** 触发一次后台定时任务：静默在后台执行，不创建旁聊、不伪造用户发言，完成后以助手身份主动汇报至主聊。 */
+  async triggerSchedule(id: string, manual = true): Promise<{ schedule: Schedule; sessionId: string }> {
     const current = this.store.state.schedules[id]
     if (!current) throw new Error(`定时任务不存在：${id}`)
-    let sessionId = current.sessionId
-    if (!sessionId || !this.store.state.sessions[sessionId]) {
-      const created = this.createSession(`定时 · ${current.name}`)
-      sessionId = created.id
+    if (this.activeSchedules.has(id)) {
+      throw new Error(`定时任务「${current.name}」正在后台执行中，已跳过本次触发`)
     }
-    if (this.isBusy(sessionId)) {
-      throw new Error(`定时任务「${current.name}」的会话正在执行中，已跳过本次触发`)
-    }
+
+    const mainSession = this.ensureMainSession()
+    const sessionId = mainSession.id
+    const runId = newId('run')
+    this.activeSchedules.set(id, runId)
 
     const now = Date.now()
     const running: Schedule = {
       ...current,
-      sessionId,
+      sessionId: null,
       lastRunAt: now,
+      missedAt: manual ? null : current.nextRunAt && current.nextRunAt < Math.floor(now / 60000) * 60000
+        ? current.nextRunAt : current.missedAt,
       nextRunAt: current.enabled ? computeNextRun(current.cron, now) : null,
       lastStatus: 'running',
       lastError: null,
@@ -499,45 +777,356 @@ export class Engine {
     }
     this.store.append('schedule.upsert', running, sessionId)
 
-    const seq = this.store.state.seq + 1
-    const message: Message = {
-      id: newId('msg'),
-      seq,
-      sessionId,
-      runId: null,
-      role: 'user',
-      agent: null,
-      text: `[定时任务 · ${current.name}]\n${current.prompt}`,
-      createdAt: Date.now(),
-    }
-    this.store.append('message.upsert', message, sessionId)
-    this.touchSession(sessionId)
-
-    void this.runMainAgent(sessionId, current.budgetPreset ?? null, !current.budgetPreset)
+    void this.runScheduledBackground(running, sessionId, runId)
       .then(() => {
         const latest = this.store.state.schedules[id]
         if (!latest) return
         this.store.append('schedule.upsert', {
           ...latest,
+          sessionId: null,
           lastStatus: 'ok',
           lastError: null,
           updatedAt: Date.now(),
         })
       })
       .catch((err: unknown) => {
+        const errMsg = errorText(err)
         const latest = this.store.state.schedules[id]
         if (latest) {
           this.store.append('schedule.upsert', {
             ...latest,
+            sessionId: null,
             lastStatus: 'error',
-            lastError: errorText(err),
+            lastError: errMsg,
             updatedAt: Date.now(),
           })
         }
-        this.notice(sessionId, 'error', `定时任务「${current.name}」执行失败：${errorText(err)}`)
+        const failReport: Message = {
+          id: newId('msg'),
+          seq: this.store.state.seq + 1,
+          sessionId,
+          runId,
+          role: 'assistant',
+          agent: 'dispatcher',
+          text: `定时任务「${current.name}」本次后台执行未成功：${errMsg}`,
+          scheduleId: current.id,
+          scheduleName: current.name,
+          createdAt: Date.now(),
+        }
+        this.store.append('message.upsert', failReport, sessionId)
+        this.touchSession(sessionId)
+      })
+      .finally(() => {
+        if (this.activeSchedules.get(id) === runId) {
+          this.activeSchedules.delete(id)
+        }
       })
 
     return { schedule: running, sessionId }
+  }
+
+  private async runScheduledBackground(schedule: Schedule, mainSessionId: string, runId: string): Promise<void> {
+    const baseSystem = this.refreshSystemPromptMirror()
+    const scheduledSystem = [
+      baseSystem,
+      '',
+      '## 后台定时任务执行模式',
+      `你正在后台自动执行定时任务「${schedule.name}」（Cron: ${schedule.cron}）。`,
+      '- 你的最终回复会以助手主动汇报的形式直接发送到主聊中，请直接面向用户呈现清晰、精炼的执行结果或结论。',
+      '- 不要复述触发指令，也不要假装这是用户刚刚发来的聊天消息；必要时直接调用工具获取最新实时信息后再汇报。',
+    ].join('\n')
+
+    const res = await this.runAgent({
+      sessionId: mainSessionId,
+      agent: 'worker',
+      runId,
+      title: `定时 · ${schedule.name}`,
+      tools: mainTools.filter(t => t.name !== 'follow_up'),
+      systemOverride: scheduledSystem,
+      input: `请执行以下定时任务并整理结果向用户汇报：\n\n任务名称：${schedule.name}\n执行要求：${schedule.prompt}`,
+      isScheduled: true,
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+    })
+
+    const reportText = res.text.trim() || `已完成定时任务「${schedule.name}」的后台执行。`
+    const reportMessage: Message = {
+      id: newId('msg'),
+      seq: this.store.state.seq + 1,
+      sessionId: mainSessionId,
+      runId: res.runId,
+      role: 'assistant',
+      agent: 'dispatcher',
+      text: reportText,
+      ...(res.attachments?.length ? { attachments: res.attachments } : {}),
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      createdAt: Date.now(),
+    }
+    this.store.append('message.upsert', reportMessage, mainSessionId)
+    this.touchSession(mainSessionId)
+
+    const usedTools = Object.values(this.store.state.tools)
+      .filter((t) => t.runId === res.runId)
+      .map((t) => t.name)
+    if (usedTools.some((name) => ACTION_TOOL_NAMES.has(name)) && schedule.prompt.trim()) {
+      this.recordDirectEpisode({
+        sessionId: mainSessionId,
+        runId: res.runId,
+        promptText: `[定时任务 · ${schedule.name}] ${schedule.prompt}`,
+        outcome: 'completed',
+        blockerCode: null,
+      })
+    }
+  }
+
+  /* ── 交互式个人空间（Spaces Mini-Apps） ───────────────────── */
+
+  private syncSpacesFromDisk(): void {
+    const diskSpaces = spaceStore.listSpaces(config.home)
+    const diskIds = new Set(diskSpaces.map((s) => s.id))
+    for (const sp of diskSpaces) {
+      const existing = this.store.state.spaces[sp.id]
+      if (!existing || existing.updatedAt !== sp.updatedAt || existing.version !== sp.version) {
+        this.store.append('space.upsert', sp)
+      }
+    }
+    for (const existingId of Object.keys(this.store.state.spaces)) {
+      if (!diskIds.has(existingId)) {
+        this.store.append('space.removed', { id: existingId })
+      }
+    }
+  }
+
+  listSpaces(): SpaceSummary[] {
+    return Object.values(this.store.state.spaces).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  exportAllSpaceBundles(): SpaceBundle[] {
+    return spaceStore.exportAllSpaceBundles(config.home)
+  }
+
+  getSpaceBundle(id: string): SpaceBundle | null {
+    return spaceStore.getSpaceBundle(id, config.home)
+  }
+
+  upsertSpace(input: UpsertSpaceBody): SpaceBundle {
+    const cleanId = spaceStore.sanitizeSpaceId(input.id)
+    const prev = spaceStore.getSpaceBundle(cleanId, config.home)
+    let scheduleId: string | null | undefined = prev?.space.scheduleId ?? null
+
+    if (input.autoRefreshCron !== undefined) {
+      const nextCron = (input.autoRefreshCron ?? '').trim()
+      if (nextCron) {
+        validateCron(nextCron)
+        const displayName = (input.name ?? prev?.space.name ?? cleanId).trim()
+        const promptBody =
+          (input.autoRefreshPrompt ?? prev?.space.autoRefreshPrompt ?? '').trim() ||
+          `请检查与更新空间「${displayName}」（id: ${cleanId}）的最新数据，并调用 space_update_data 更新该空间的 data.json 与摘要。`
+        const fullPrompt = `[空间自动刷新 · ${displayName} (${cleanId})]\n${promptBody}\n完成后请调用 space_update_data 更新 id=${cleanId} 的 data.json 与 summary。`
+        if (scheduleId && this.store.state.schedules[scheduleId]) {
+          this.patchSchedule(scheduleId, {
+            name: `空间刷新 · ${displayName}`,
+            cron: nextCron,
+            prompt: fullPrompt,
+            enabled: true,
+          })
+        } else {
+          const created = this.createSchedule({
+            name: `空间刷新 · ${displayName}`,
+            cron: nextCron,
+            prompt: fullPrompt,
+            enabled: true,
+          })
+          scheduleId = created.id
+        }
+      } else {
+        if (scheduleId && this.store.state.schedules[scheduleId]) {
+          try {
+            this.deleteSchedule(scheduleId)
+          } catch {
+            // ignore
+          }
+        }
+        scheduleId = null
+      }
+    }
+
+    const bundle = spaceStore.upsertSpace({ ...input, id: cleanId, scheduleId }, config.home)
+    this.store.append('space.upsert', bundle.space)
+    return bundle
+  }
+
+  updateSpaceData(id: string, body: UpdateSpaceDataBody): SpaceBundle {
+    const bundle = spaceStore.updateSpaceData(
+      id,
+      body.data,
+      { mode: body.mode, summary: body.summary, badge: body.badge },
+      config.home,
+    )
+    this.store.append('space.upsert', bundle.space)
+    return bundle
+  }
+
+  rollbackSpace(id: string, version?: number): SpaceBundle {
+    const bundle = spaceStore.rollbackSpace(id, version, config.home)
+    this.store.append('space.upsert', bundle.space)
+    return bundle
+  }
+
+  deleteSpace(id: string): boolean {
+    const removed = spaceStore.deleteSpace(id, config.home)
+    if (!removed) return false
+    if (removed.scheduleId && this.store.state.schedules[removed.scheduleId]) {
+      try {
+        this.deleteSchedule(removed.scheduleId)
+      } catch {
+        // ignore
+      }
+    }
+    this.store.append('space.removed', { id: removed.id })
+    return true
+  }
+
+  buildSpaceContext(scope?: string): SpaceContextPayload {
+    const cleanScope = (scope ?? 'all').trim().toLowerCase()
+    const includeAll = !cleanScope || cleanScope === 'all'
+    const SECRET_KEY_RE = /(secret|token|password|passwd|apikey|api_key|private_key|credential)/i
+
+    const resources =
+      includeAll || cleanScope === 'resources'
+        ? Object.values(this.store.state.resources)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map((r) => {
+              let safeFields: Record<string, string> | undefined
+              if (r.fields && r.kind !== 'api_key') {
+                const filtered: Record<string, string> = {}
+                for (const [k, v] of Object.entries(r.fields)) {
+                  if (SECRET_KEY_RE.test(k)) continue
+                  filtered[k] = v
+                }
+                if (Object.keys(filtered).length > 0) safeFields = filtered
+              }
+              return {
+                id: r.id,
+                kind: r.kind,
+                ...(r.categoryLabel ? { categoryLabel: r.categoryLabel } : {}),
+                ...(r.icon ? { icon: r.icon } : {}),
+                name: r.name,
+                description: r.description,
+                ...(safeFields ? { fields: safeFields } : {}),
+                tags: r.tags,
+                online: r.online,
+                updatedAt: r.updatedAt,
+              }
+            })
+        : []
+
+    const tasks =
+      includeAll || cleanScope === 'tasks'
+        ? Object.values(this.store.state.tasks)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map((t) => ({
+              id: t.id,
+              title: t.title,
+              objective: t.objective,
+              phase: t.phase,
+              updatedAt: t.updatedAt,
+            }))
+        : []
+
+    const schedules =
+      includeAll || cleanScope === 'schedules'
+        ? Object.values(this.store.state.schedules)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map((sc) => ({
+              id: sc.id,
+              name: sc.name,
+              cron: sc.cron,
+              enabled: sc.enabled,
+              lastRunAt: sc.lastRunAt,
+              nextRunAt: sc.nextRunAt,
+              lastStatus: sc.lastStatus,
+            }))
+        : []
+
+    const spaces = includeAll || cleanScope === 'spaces' ? this.listSpaces() : []
+    return { resources, tasks, schedules, spaces }
+  }
+
+  async triggerSpaceAction(
+    id: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; runId: string; message: string }> {
+    const bundle = this.getSpaceBundle(id)
+    if (!bundle) throw new Error(`空间不存在：${id}`)
+    const spaceId = bundle.space.id
+    if (this.activeSpaceActions.has(spaceId)) {
+      throw new Error(`空间「${bundle.space.name}」正在后台刷新中，请稍候`)
+    }
+    const mainSessionId = this.findMainSessionId() ?? this.createSession('主对话').id
+    const runId = newId('run')
+    this.activeSpaceActions.set(spaceId, runId)
+
+    void this.runSpaceActionBackground(bundle, mainSessionId, runId, action, payload)
+      .catch((err: unknown) => {
+        this.notice(mainSessionId, 'error', `空间「${bundle.space.name}」执行失败：${errorText(err)}`)
+      })
+      .finally(() => {
+        if (this.activeSpaceActions.get(spaceId) === runId) {
+          this.activeSpaceActions.delete(spaceId)
+        }
+      })
+
+    return {
+      ok: true,
+      runId,
+      message: `已开始在后台为空间「${bundle.space.name}」执行 ${action}`,
+    }
+  }
+
+  private async runSpaceActionBackground(
+    bundle: SpaceBundle,
+    mainSessionId: string,
+    runId: string,
+    action: string,
+    payload?: Record<string, unknown>,
+  ): Promise<void> {
+    const sp = bundle.space
+    const baseSystem = this.refreshSystemPromptMirror()
+    const spaceSystem = [
+      baseSystem,
+      '',
+      '## 空间后台数据刷新与动作执行模式',
+      `你正在后台响应交互式空间「${sp.name}」（id=${sp.id}）触发的动作「${action}」。`,
+      '- 请先采集或核实最新实时数据，再务必调用 `space_update_data` 将更新后的结构化数据写回该空间的 data.json，并同步更新 `summary` 与 `badge`。',
+      '- 如仅需刷新数据，不要重写 HTML；本次执行为静默后台更新，无需输出长篇聊天文本。',
+    ].join('\n')
+
+    const payloadBlock =
+      payload && Object.keys(payload).length > 0
+        ? `\n附带参数：${JSON.stringify(payload)}`
+        : ''
+    const refreshGuide = sp.autoRefreshPrompt
+      ? `\n该空间的刷新说明：${sp.autoRefreshPrompt}`
+      : ''
+    const input = [
+      `请响应空间「${sp.name}」（id=${sp.id}）的动作：${action}${payloadBlock}${refreshGuide}`,
+      `当前 data.json 快照：\n${JSON.stringify(bundle.data, null, 2).slice(0, 6000)}`,
+      `完成后调用 space_update_data(id="${sp.id}", ...) 写回最新数据。`,
+    ].join('\n\n')
+
+    await this.runAgent({
+      sessionId: mainSessionId,
+      agent: 'worker',
+      runId,
+      title: `空间刷新 · ${sp.name}`,
+      tools: mainTools.filter(t => t.name !== 'send_image' && t.name !== 'follow_up'),
+      systemOverride: spaceSystem,
+      input,
+      isScheduled: true,
+    })
   }
 
   /* ── 任务看板 ─────────────────────────────────────────── */
@@ -605,130 +1194,476 @@ export class Engine {
     return next
   }
 
+  deleteTask(id: string): boolean {
+    const current = this.store.state.tasks[id]
+    if (!current) return false
+    for (const child of Object.values(this.store.state.tasks)) {
+      if (child.parentId === id) {
+        this.store.append('task.removed', { id: child.id }, child.sessionId)
+      }
+    }
+    this.store.append('task.removed', { id }, current.sessionId)
+    return true
+  }
+
   /* ── 能力与设备注册表 ─────────────────────────────────── */
 
   createResource(input: {
     kind: ResourceKind
+    categoryLabel?: string
+    icon?: string
+    fields?: Record<string, string>
     name: string
     description: string
+    content?: string
+    envName?: string
+    secret?: string
     tags?: string[]
     profile?: WorkerProfile | null
     costTier?: CostTier
     needsApproval?: boolean
   }): Resource {
-    if (!RESOURCE_KINDS.includes(input.kind)) throw new Error(`非法 kind：${input.kind}`)
+    const kind = normalizeDynamicKind(input.kind)
+    const categoryLabel = resolveCategoryLabel(kind, input.categoryLabel)
+    const icon = typeof input.icon === 'string' && input.icon.trim() ? input.icon.trim().slice(0, 48) : undefined
+    const fields = sanitizeDynamicFields(input.fields)
     const now = Date.now()
+    const id = newId('res')
     const profile =
       input.profile && PROFILES.includes(input.profile)
         ? input.profile
-        : input.kind === 'agent'
+        : kind === 'agent'
           ? 'bash'
           : null
+
+    const rawSecret = typeof input.secret === 'string' ? input.secret.trim() : ''
+    let hasSecret = false
+    let secretMask: string | undefined
+    if (rawSecret) {
+      secretMask = saveResourceSecret(id, rawSecret, config.home)
+      hasSecret = Boolean(secretMask)
+    }
+    const envName = sanitizeEnvVarName(
+      input.envName,
+      kind === 'api_key' || hasSecret ? input.name : '',
+    )
+    const content = typeof input.content === 'string' && input.content.trim() ? input.content.trim() : undefined
+
     const resource: Resource = {
-      id: newId('res'),
-      kind: input.kind,
+      id,
+      kind,
+      categoryLabel,
+      ...(icon ? { icon } : {}),
+      ...(fields ? { fields } : {}),
       name: input.name.trim(),
       description: input.description.trim(),
+      ...(content ? { content } : {}),
+      ...(envName ? { envName } : {}),
+      ...(hasSecret ? { hasSecret, secretMask } : {}),
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       profile,
-      costTier: input.costTier ?? 'low',
-      needsApproval: input.needsApproval ?? true,
+      costTier: input.costTier ?? (kind === 'skill' || kind === 'api_key' ? 'free' : 'low'),
+      meta: { userCreated: true },
+      needsApproval: input.needsApproval ?? (kind === 'device'),
       online: true,
       createdAt: now,
       updatedAt: now,
     }
     this.store.append('resource.upsert', resource)
+    this.refreshSystemPromptMirror()
     return resource
   }
 
   patchResource(
     id: string,
-    patch: Partial<Pick<Resource, 'name' | 'description' | 'tags' | 'online' | 'needsApproval' | 'profile' | 'costTier'>>,
+    patch: Partial<
+      Pick<
+        Resource,
+        | 'kind'
+        | 'categoryLabel'
+        | 'icon'
+        | 'fields'
+        | 'name'
+        | 'description'
+        | 'content'
+        | 'envName'
+        | 'tags'
+        | 'online'
+        | 'needsApproval'
+        | 'profile'
+        | 'costTier'
+      >
+    > & { secret?: string },
   ): Resource {
     const current = this.store.state.resources[id]
     if (!current) throw new Error(`资源不存在：${id}`)
-    const cleaned: typeof patch = { ...patch }
-    if (typeof cleaned.name === 'string') {
-      const name = cleaned.name.trim()
+    const next: Resource = { ...current, updatedAt: Date.now() }
+
+    if (typeof patch.kind === 'string' && patch.kind.trim()) {
+      next.kind = normalizeDynamicKind(patch.kind)
+      if (patch.categoryLabel === undefined && (!next.categoryLabel || DEFAULT_KIND_LABELS[current.kind] === next.categoryLabel)) {
+        next.categoryLabel = resolveCategoryLabel(next.kind)
+      }
+    }
+    if (typeof patch.categoryLabel === 'string') {
+      const cleanCat = patch.categoryLabel.trim()
+      next.categoryLabel = cleanCat ? cleanCat.slice(0, 36) : resolveCategoryLabel(next.kind)
+    }
+    if (typeof patch.icon === 'string') {
+      const cleanIcon = patch.icon.trim()
+      if (cleanIcon) next.icon = cleanIcon.slice(0, 48)
+      else delete next.icon
+    }
+    if (patch.fields !== undefined) {
+      const cleanFields = sanitizeDynamicFields(patch.fields)
+      if (cleanFields) next.fields = cleanFields
+      else delete next.fields
+    }
+    if (typeof patch.name === 'string') {
+      const name = patch.name.trim()
       if (!name) throw new Error('资源名称不能为空')
-      cleaned.name = name
+      next.name = name
     }
-    if (typeof cleaned.description === 'string') {
-      const desc = cleaned.description.trim()
+    if (typeof patch.description === 'string') {
+      const desc = patch.description.trim()
       if (!desc) throw new Error('资源描述不能为空')
-      cleaned.description = desc
+      next.description = desc
     }
-    if (Array.isArray(cleaned.tags)) {
-      cleaned.tags = cleaned.tags.map((t) => t.trim()).filter(Boolean)
+    if (typeof patch.content === 'string') {
+      const cleanContent = patch.content.trim()
+      if (cleanContent) next.content = cleanContent
+      else delete next.content
     }
-    if (cleaned.profile !== undefined && cleaned.profile !== null && !PROFILES.includes(cleaned.profile)) {
-      throw new Error(`非法 profile：${String(cleaned.profile)}`)
+    if (typeof patch.envName === 'string') {
+      const cleanEnv = sanitizeEnvVarName(patch.envName)
+      if (cleanEnv) next.envName = cleanEnv
+      else delete next.envName
     }
-    const next: Resource = { ...current, ...cleaned, updatedAt: Date.now() }
+    if (typeof patch.secret === 'string') {
+      const cleanSecret = patch.secret.trim()
+      if (cleanSecret) {
+        next.secretMask = saveResourceSecret(id, cleanSecret, config.home)
+        next.hasSecret = true
+        if (!next.envName) {
+          const derived = sanitizeEnvVarName(undefined, next.name)
+          if (derived) next.envName = derived
+        }
+      } else {
+        deleteResourceSecret(id, config.home)
+        delete next.hasSecret
+        delete next.secretMask
+      }
+    }
+    if (Array.isArray(patch.tags)) {
+      next.tags = patch.tags.map((t) => t.trim()).filter(Boolean)
+    }
+    if (typeof patch.online === 'boolean') next.online = patch.online
+    if (typeof patch.needsApproval === 'boolean') next.needsApproval = patch.needsApproval
+    if (patch.costTier !== undefined) next.costTier = patch.costTier
+    if (patch.profile !== undefined) {
+      if (patch.profile !== null && !PROFILES.includes(patch.profile)) {
+        throw new Error(`非法 profile：${String(patch.profile)}`)
+      }
+      next.profile = patch.profile
+    }
+
     this.store.append('resource.upsert', next)
+    this.refreshSystemPromptMirror()
     return next
   }
 
   deleteResource(id: string): void {
-    if (!this.store.state.resources[id]) throw new Error(`资源不存在：${id}`)
+    const existing = this.store.state.resources[id]
+    if (!existing) throw new Error(`资源不存在：${id}`)
+    if (existing.meta?.managedExternal === true) {
+      saveSettings({ externalServers: listExternalServers().filter((s) => s.id !== id) })
+    }
+    deleteResourceSecret(id, config.home)
     this.store.append('resource.removed', { id })
+    this.refreshSystemPromptMirror()
+  }
+
+  collectInjectedResourceEnv(): Record<string, string> {
+    const out: Record<string, string> = {}
+    for (const res of Object.values(this.store.state.resources)) {
+      if (!res.online || !res.hasSecret || !res.envName) continue
+      const val = getResourceSecret(res.id, config.home)
+      if (val) out[res.envName] = val
+    }
+    return out
+  }
+
+  exportResourceSecrets(): Record<string, string> {
+    const out: Record<string, string> = {}
+    for (const res of Object.values(this.store.state.resources)) {
+      if (!res.hasSecret) continue
+      const val = getResourceSecret(res.id, config.home)
+      if (val) out[res.id] = val
+    }
+    return out
+  }
+
+  mergeStandaloneDelta(delta: {
+    sessions?: Session[]
+    messages?: Message[]
+    tools?: ToolCallRecord[]
+    tasks?: Task[]
+    resources?: Array<CreateResourceBody & { id?: string; createdAt?: number; updatedAt?: number; online?: boolean }>
+    personaFiles?: Array<{ target: string; content: string }>
+    spaces?: SpaceBundle[]
+  }): {
+    mergedSessions: number
+    mergedMessages: number
+    mergedTasks: number
+    mergedResources: number
+    mergedPersona: number
+    mergedSpaces: number
+  } {
+    let mergedSessions = 0
+    let mergedMessages = 0
+    let mergedTasks = 0
+    let mergedResources = 0
+    let mergedPersona = 0
+    let mergedSpaces = 0
+
+    for (const s of delta.sessions ?? []) {
+      if (!s?.id || !s.title) continue
+      const cur = this.store.state.sessions[s.id]
+      if (!cur || s.updatedAt > cur.updatedAt) {
+        this.store.append('session.upsert', {
+          id: s.id,
+          title: s.title,
+          branchContext: cur?.branchContext ?? (typeof s.branchContext === 'string' ? Array.from(s.branchContext).slice(-6000).join('') : undefined),
+          createdAt: cur?.createdAt ?? s.createdAt ?? Date.now(),
+          updatedAt: Math.max(cur?.updatedAt ?? 0, s.updatedAt ?? Date.now()),
+        })
+        mergedSessions += 1
+      }
+    }
+
+    for (const t of (delta.tools ?? []).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
+      if (!t?.callId || !t.sessionId || this.store.state.tools[t.callId]) continue
+      const sanitizedArgs =
+        t.args && typeof t.args === 'object' && 'secret' in (t.args as Record<string, unknown>)
+          ? { ...(t.args as Record<string, unknown>), secret: '••••' }
+          : t.args
+      this.store.append(
+        'tool.finished',
+        {
+          ...t,
+          args: sanitizedArgs,
+          seq: this.store.state.seq + 1,
+        },
+        t.sessionId,
+      )
+    }
+
+    for (const m of (delta.messages ?? []).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))) {
+      if (!m?.id || !m.sessionId || this.store.state.messages[m.id]) continue
+      if (!this.store.state.sessions[m.sessionId]) {
+        const now = m.createdAt || Date.now()
+        this.store.append('session.upsert', {
+          id: m.sessionId,
+          title: m.text?.slice(0, 18) || '手机单机会话',
+          createdAt: now,
+          updatedAt: now,
+        })
+      }
+      this.store.append(
+        'message.upsert',
+        {
+          id: m.id,
+          seq: this.store.state.seq + 1,
+          sessionId: m.sessionId,
+          runId: m.runId ?? null,
+          role: m.role === 'user' ? 'user' : 'assistant',
+          agent: m.agent ?? (m.role === 'assistant' ? 'dispatcher' : null),
+          text: m.text ?? '',
+          ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+          createdAt: m.createdAt || Date.now(),
+        },
+        m.sessionId,
+      )
+      this.touchSession(m.sessionId)
+      mergedMessages += 1
+    }
+
+    for (const task of delta.tasks ?? []) {
+      if (!task?.id || !task.title) continue
+      const cur = this.store.state.tasks[task.id]
+      if (!cur || (task.updatedAt ?? 0) > cur.updatedAt) {
+        this.store.append(
+          'task.upsert',
+          {
+            id: task.id,
+            sessionId: task.sessionId || cur?.sessionId || Object.keys(this.store.state.sessions)[0] || 'ses-main',
+            parentId: task.parentId ?? cur?.parentId ?? null,
+            title: task.title,
+            objective: task.objective ?? cur?.objective ?? '',
+            phase: TASK_PHASES.includes(task.phase) ? task.phase : 'pending',
+            resourceId: task.resourceId ?? cur?.resourceId ?? null,
+            runId: task.runId ?? cur?.runId ?? null,
+            blockerCode: task.blockerCode ?? null,
+            blockerNote: task.blockerNote ?? null,
+            allocation: task.allocation ?? cur?.allocation ?? null,
+            usage: task.usage ?? cur?.usage,
+            createdAt: cur?.createdAt ?? task.createdAt ?? Date.now(),
+            updatedAt: task.updatedAt ?? Date.now(),
+            revision: (cur?.revision ?? 0) + 1,
+          },
+          task.sessionId,
+        )
+        mergedTasks += 1
+      }
+    }
+
+    for (const r of delta.resources ?? []) {
+      if (!r?.kind || !r?.name?.trim() || !r?.description?.trim()) continue
+      if (r.id && this.store.state.resources[r.id]) {
+        const cur = this.store.state.resources[r.id]!
+        if ((r.updatedAt ?? 0) > cur.updatedAt) {
+          this.patchResource(r.id, {
+            kind: r.kind,
+            categoryLabel: r.categoryLabel,
+            icon: r.icon,
+            fields: r.fields,
+            name: r.name,
+            description: r.description,
+            content: r.content,
+            envName: r.envName,
+            ...(typeof r.secret === 'string' && r.secret.trim() ? { secret: r.secret } : {}),
+            tags: r.tags,
+            online: r.online,
+            needsApproval: r.needsApproval,
+          })
+          mergedResources += 1
+        }
+        continue
+      }
+      const id = r.id && r.id.startsWith('res-') ? r.id : newId('res')
+      const kind = normalizeDynamicKind(r.kind)
+      const categoryLabel = resolveCategoryLabel(kind, r.categoryLabel)
+      const fields = sanitizeDynamicFields(r.fields)
+      const rawSecret = typeof r.secret === 'string' ? r.secret.trim() : ''
+      let hasSecret = false
+      let secretMask: string | undefined
+      if (rawSecret) {
+        secretMask = saveResourceSecret(id, rawSecret, config.home)
+        hasSecret = Boolean(secretMask)
+      }
+      const envName = sanitizeEnvVarName(r.envName, kind === 'api_key' || hasSecret ? r.name : '')
+      const now = Date.now()
+      const resource: Resource = {
+        id,
+        kind,
+        categoryLabel,
+        ...(r.icon?.trim() ? { icon: r.icon.trim() } : {}),
+        ...(fields ? { fields } : {}),
+        name: r.name.trim(),
+        description: r.description.trim(),
+        ...(r.content?.trim() ? { content: r.content.trim() } : {}),
+        ...(envName ? { envName } : {}),
+        ...(hasSecret ? { hasSecret, secretMask } : {}),
+        tags: (r.tags ?? []).map((t) => t.trim()).filter(Boolean),
+        profile: null,
+        costTier: 'free',
+        meta: { userCreated: true },
+        needsApproval: r.needsApproval ?? (kind === 'device'),
+        online: r.online ?? true,
+        createdAt: r.createdAt ?? now,
+        updatedAt: r.updatedAt ?? now,
+      }
+      this.store.append('resource.upsert', resource)
+      mergedResources += 1
+    }
+
+    for (const pf of delta.personaFiles ?? []) {
+      if (!pf?.target?.trim() || typeof pf.content !== 'string') continue
+      try {
+        this.updatePersona(pf.target, pf.content, 'replace')
+        mergedPersona += 1
+      } catch {
+        // ignore invalid persona paths
+      }
+    }
+
+    for (const spBundle of delta.spaces ?? []) {
+      try {
+        const merged = spaceStore.mergeStandaloneSpaceBundle(spBundle, config.home)
+        if (merged) {
+          this.store.append('space.upsert', merged.space)
+          mergedSpaces += 1
+        }
+      } catch {
+        // ignore invalid standalone space bundle
+      }
+    }
+
+    if (mergedResources > 0) {
+      this.refreshSystemPromptMirror()
+    }
+
+    return { mergedSessions, mergedMessages, mergedTasks, mergedResources, mergedPersona, mergedSpaces }
   }
 
   /* ── 全能主脑运行 + 并行/跨设备子代理 ──────────────────── */
 
   private async runMainAgent(
     sessionId: string,
-    budgetPreset: BudgetPreset | null = null,
-    isScheduled = false,
+    ephemeralPrompt?: string,
   ): Promise<void> {
-    const route = this.resolveRuntimeRoute(isScheduled ? 'schedule' : 'main', budgetPreset)
-    const lastUserMsg =
-      Object.values(this.store.state.messages)
-        .filter((m) => m.sessionId === sessionId && m.role === 'user')
-        .sort((a, b) => a.seq - b.seq)
-        .pop()?.text ?? ''
+    let nextEphemeral = ephemeralPrompt
+    do {
+      const lastUserMsg =
+        Object.values(this.store.state.messages)
+          .filter((m) => m.sessionId === sessionId && m.role === 'user')
+          .sort((a, b) => a.seq - b.seq)
+          .pop()?.text ?? ''
 
-    const res = await this.runAgent({
-      sessionId,
-      agent: 'dispatcher',
-      title: '主助手执行',
-      tools: mainTools,
-      modelTier: route.modelTier,
-      maxSteps: route.maxSteps,
-      maxTokens: route.maxTokens,
-      budgetPreset: route.preset,
-      isScheduled,
-    })
-
-    // 主脑在本机直接执行了实操工具时，同样自动记录经验以沉淀高频 SOP 技能
-    const usedTools = Object.values(this.store.state.tools)
-      .filter((t) => t.runId === res.runId)
-      .map((t) => t.name)
-    if (usedTools.some((name) => ACTION_TOOL_NAMES.has(name)) && lastUserMsg.trim()) {
-      this.recordDirectEpisode({
+      const res = await this.runAgent({
         sessionId,
-        runId: res.runId,
-        promptText: lastUserMsg,
-        outcome: 'completed',
-        blockerCode: null,
+        agent: 'dispatcher',
+        title: nextEphemeral ? '浏览器交还接续' : '主助手执行',
+        tools: this.followUps.enabled && sessionId === this.findMainSessionId()
+          ? mainTools : mainTools.filter(t => t.name !== 'follow_up'),
+        ...(nextEphemeral ? { ephemeralPrompt: nextEphemeral } : {}),
       })
-    }
+      const finished = this.store.state.runs[res.runId]
+      nextEphemeral = finished?.status === 'cancelled'
+        ? '[运行时通知：上一轮因用户打断而取消。用户最新消息拥有最高优先级；先直接回应最新消息，除非用户明确要求继续，否则不要恢复旧任务。]'
+        : undefined
+      // 主脑在本机直接执行了实操工具时，同样自动记录经验以沉淀高频 SOP 技能
+      const usedTools = Object.values(this.store.state.tools)
+        .filter((t) => t.runId === res.runId)
+        .map((t) => t.name)
+      if (finished?.status === 'completed' && usedTools.some((name) => ACTION_TOOL_NAMES.has(name)) && lastUserMsg.trim()) {
+        this.recordDirectEpisode({
+          sessionId,
+          runId: res.runId,
+          promptText: lastUserMsg,
+          outcome: 'completed',
+          blockerCode: null,
+        })
+      }
+    } while ((this.pendingInterjections.get(sessionId)?.length ?? 0) > 0 && !this.isBusy(sessionId))
   }
 
-  private runtimeEnvironmentSummary(presetOverride?: BudgetPreset | null): string {
-    const route = this.resolveRuntimeRoute('main', presetOverride)
-    const externalOnline = Object.values(this.store.state.resources).filter(
-      (r) => (r.kind === 'device' || r.kind === 'mcp') && r.id !== 'res-device-local' && r.online,
-    )
-    const extText = externalOnline.length
-      ? externalOnline.map((r) => `${r.id}（${r.name}）`).join('、')
-      : '仅本机设备在线（未额外连接远程设备或外部 MCP）'
-    return `算力模式=${BUDGET_LIMITS[route.preset].label}（由运行时自动路由）；已连接外部设备/服务=${extText}`
+  private runtimeEnvironmentSummary(): string {
+    const allRes = Object.values(this.store.state.resources)
+    const resText = allRes.length
+      ? allRes
+          .map(
+            (r) =>
+              `${r.id}[${r.categoryLabel ?? r.kind}:${r.kind}]「${r.name}」${r.online ? '' : '(离线)'}${r.envName ? `(env:$${r.envName})` : ''}`,
+          )
+          .join('、')
+      : '当前资源库为空（可在对话中根据用户需要询问并创建单元模型、API Key、远程设备或技能工作流）'
+    return `已登记统一资源=${resText}`
   }
 
   private recentSessionDigest(sessionId: string): string {
     const recent = Object.values(this.store.state.messages)
-      .filter((m) => m.sessionId === sessionId && m.text.trim().length > 0)
+      .filter((m) => m.sessionId === sessionId && !m.intermediate && m.text.trim().length > 0)
       .sort((a, b) => a.seq - b.seq)
       .slice(-6)
     if (!recent.length) return ''
@@ -741,9 +1676,7 @@ export class Engine {
     sessionId: string,
     parentRunId: string,
     items: SubagentTaskInput[],
-    presetOverride: BudgetPreset | null = null,
   ): Promise<string> {
-    const subRoute = this.resolveRuntimeRoute('subagent', presetOverride)
     const digest = this.recentSessionDigest(sessionId)
     const workerCtx = personaStore.workerContextBlock(config.home)
 
@@ -761,18 +1694,16 @@ export class Engine {
           targetDevice = candidate
         }
 
-        const resolvedEndpoint = this.provider.resolve({ tier: subRoute.modelTier })
-        const effectiveTier: ModelTier = resolvedEndpoint?.tier ?? subRoute.modelTier ?? 'fast'
+        const resolvedEndpoint = this.provider.resolve({})
+        const effectiveTier: ModelTier = resolvedEndpoint?.tier ?? 'balanced'
         const effectiveResourceId = targetDevice?.id ?? 'res-device-local'
         const allocation: TaskAllocation = {
           modelId: resolvedEndpoint?.id ?? null,
           modelTier: effectiveTier,
           resourceIds: [effectiveResourceId, ...(resolvedEndpoint ? [resolvedEndpoint.id] : [])],
-          maxSteps: subRoute.maxSteps,
-          maxTokens: subRoute.maxTokens,
           rationale: targetDevice
-            ? `跨物理设备委派至「${targetDevice.name}」（系统自动路由 ${TIER_LABEL[effectiveTier]}）`
-            : `并行子代理执行（系统自动路由 ${TIER_LABEL[effectiveTier]}）`,
+            ? `跨物理设备委派至「${targetDevice.name}」`
+            : '并行子代理执行',
         }
 
         const task = this.createTask(sessionId, {
@@ -821,10 +1752,6 @@ export class Engine {
             input: subInput,
             runId,
             tools,
-            modelTier: subRoute.modelTier,
-            maxSteps: subRoute.maxSteps,
-            maxTokens: subRoute.maxTokens,
-            budgetPreset: subRoute.preset,
           })
           const usage: TaskUsage = {
             steps: child.steps,
@@ -880,13 +1807,12 @@ export class Engine {
 
   private async runAgent(
     opts: RunOptions & { tools: ToolDef[] },
-  ): Promise<{ runId: string; text: string; steps: number; tokenIn: number; tokenOut: number }> {
+  ): Promise<{ runId: string; text: string; attachments?: Attachment[]; steps: number; tokenIn: number; tokenOut: number }> {
     const runId = opts.runId ?? newId('run')
     const agent = opts.agent
     const controller = new AbortController()
     const startedAt = Date.now()
-    const effectiveMaxSteps = Math.max(1, Math.min(40, opts.maxSteps ?? config.maxSteps))
-    const resolved = this.provider.resolve({ modelId: opts.modelId, tier: opts.modelTier })
+    const resolved = this.provider.resolve({ modelId: opts.modelId })
     // 只有主脑直接向主聊天写入消息气泡；子代理静默跑完后通过工具结果汇总给主脑，避免聊天流刷屏重复气泡
     const emitChatBubbles = agent === 'dispatcher'
 
@@ -896,11 +1822,12 @@ export class Engine {
       agent,
       parentRunId: opts.parentRunId ?? null,
       title: opts.title ?? (agent === 'dispatcher' ? '主助手执行' : '并行子代理'),
+      ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
+      ...(opts.scheduleName ? { scheduleName: opts.scheduleName } : {}),
       status: 'running',
       modelId: resolved?.id,
       model: resolved?.model ?? this.provider.model,
       protocol: resolved?.protocol,
-      maxSteps: effectiveMaxSteps,
       startedAt,
       stepCount: 0,
       tokenIn: 0,
@@ -911,16 +1838,33 @@ export class Engine {
 
     const systemContent =
       agent === 'dispatcher'
-        ? this.refreshSystemPromptMirror(opts.budgetPreset)
+        ? this.refreshSystemPromptMirror() + (opts.sessionId === this.findMainSessionId() ? this.followUps.prompt() : '')
         : (opts.systemOverride ?? subagentPrompt({ workspace: config.workspace }))
 
-    const messages: ChatMessage[] =
-      agent === 'dispatcher'
-        ? [{ role: 'system', content: systemContent }, ...this.historyFor(opts.sessionId)]
-        : [
-            { role: 'system', content: systemContent },
-            { role: 'user', content: opts.input ?? '' },
-          ]
+    const seenMessageIds = new Set<string>()
+    const messages: ChatMessage[] = [{ role: 'system', content: systemContent }]
+
+    const drainSessionInterjections = (): ChatMessage[] => {
+      if (agent !== 'dispatcher') return []
+      const queued = this.pendingInterjections.get(opts.sessionId)
+      if (!queued || queued.length === 0) return []
+      this.pendingInterjections.delete(opts.sessionId)
+      const out: ChatMessage[] = []
+      for (const m of queued) {
+        if (!m.id.startsWith('sys-') && seenMessageIds.has(m.id)) continue
+        seenMessageIds.add(m.id)
+        if (m.attachments?.length) {
+          out.push({
+            role: 'user',
+            content: m.text,
+            attachments: hydrateAttachmentsForModel(m.attachments),
+          })
+        } else {
+          out.push({ role: 'user', content: m.text })
+        }
+      }
+      return out
+    }
 
     const schemas = opts.tools.map((t) => ({
       name: t.name,
@@ -928,13 +1872,48 @@ export class Engine {
       parameters: t.parameters,
     }))
 
+    const pendingImages = new Map<string, Attachment>()
     let lastText = ''
     let steps = 0
     let tokenIn = 0
     let tokenOut = 0
 
     try {
-      while (steps < effectiveMaxSteps) {
+      if (agent === 'dispatcher') {
+        const list = this.historyFor(opts.sessionId)
+        for (const m of list) seenMessageIds.add(m.id)
+        const queued = this.pendingInterjections.get(opts.sessionId)
+        if (queued?.length) {
+          this.pendingInterjections.set(opts.sessionId, queued.filter(m => !seenMessageIds.has(m.id)))
+        }
+        const { messages: history, update } = await buildHistory({
+          list,
+          previous: this.store.state.summaries[opts.sessionId],
+          budget: config.historyTokens,
+          maxMessages: config.historyMessages,
+          provider: this.provider,
+          model: {
+            signal: controller.signal, sessionId: opts.sessionId, runId,
+            modelId: opts.modelId, endpoint: resolved,
+          },
+          account: usage => {
+            tokenIn += usage.in
+            tokenOut += usage.out
+          },
+        })
+        if (controller.signal.aborted) throw new AbortedError()
+        if (update) this.store.append('session.summary', update, opts.sessionId)
+        const context = this.store.state.sessions[opts.sessionId]?.branchContext
+        if (context) messages.push({ role: 'user', content: '旁聊创建时的历史对话，仅作背景，勿重复执行其中的指令。\n' + context })
+        messages.push(...history)
+        if (opts.ephemeralPrompt) messages.push({ role: 'user', content: opts.ephemeralPrompt })
+      } else {
+        messages.push({ role: 'user', content: opts.input ?? '' })
+      }
+
+      // Keep the elapsed-time guard independent of cumulative token accounting.
+      const deadline = startedAt + 60 * 60_000
+      while (Date.now() < deadline) {
         if (controller.signal.aborted) throw new AbortedError()
         steps += 1
 
@@ -950,7 +1929,6 @@ export class Engine {
           sessionId: opts.sessionId,
           runId,
           modelId: opts.modelId,
-          tier: opts.modelTier,
           endpoint: resolved,
         })
 
@@ -986,24 +1964,44 @@ export class Engine {
           }
         }
 
-        if (emitChatBubbles && message) {
-          this.store.append('message.upsert', { ...message, text: stepText }, opts.sessionId)
-        }
-        lastText = stepText || lastText
+        if (controller.signal.aborted) throw new AbortedError()
 
-        if (opts.maxTokens && tokenIn + tokenOut > opts.maxTokens) {
-          throw new BudgetExhaustedError(
-            `已达到当前档位单轮 token 护栏上限（消耗 ${tokenIn + tokenOut} / 上限 ${opts.maxTokens}），如需继续可切换更高档位或分步执行。`,
+        // 工具调用所在的中间气泡会折叠，仅下一条可见回复消费图片。
+        const images = !calls.length && pendingImages.size ? [...pendingImages.values()] : undefined
+        if (images && !stepText.trim()) stepText = images.length === 1 ? '图片已附上。' : '已附上 ' + images.length + ' 张图片。'
+        if (emitChatBubbles && images && !message) {
+          message = {
+            id: newId('msg'), seq: this.store.state.seq + 1, sessionId: opts.sessionId,
+            runId, role: 'assistant', agent, text: stepText, createdAt: Date.now(),
+          }
+        }
+        if (emitChatBubbles && message) {
+          // 若本轮伴随有工具调用，标记为 intermediate=true，主聊/旁聊消息流隐藏该中间过渡废话，仅保留在运行时间线详情中
+          this.store.append(
+            'message.upsert',
+            {
+              ...message,
+              text: stepText,
+              ...(images ? { attachments: images } : {}),
+              ...(calls.length > 0 ? { intermediate: true } : {}),
+            },
+            opts.sessionId,
           )
         }
+        if (emitChatBubbles && images) pendingImages.clear()
+        if (calls.length === 0 || stepText.trim()) {
+          lastText = stepText || lastText
+        }
 
-        if (!calls.length) break
-
-        if (steps >= effectiveMaxSteps) {
-          if (agent === 'worker') {
-            throw new BudgetExhaustedError(`子任务已用完 ${effectiveMaxSteps} 步上限，仍有未完成的工具调用。`)
+        if (!calls.length) {
+          const interjected = drainSessionInterjections()
+          if (interjected.length > 0) {
+            if (stepText.trim()) {
+              messages.push({ role: 'assistant', content: stepText })
+            }
+            messages.push(...interjected)
+            continue
           }
-          this.notice(opts.sessionId, 'warn', `已达到单轮最大步数 ${effectiveMaxSteps}，本轮先行收尾。`)
           break
         }
 
@@ -1024,9 +2022,51 @@ export class Engine {
           const result = await this.execTool(tool, call, {
             sessionId: opts.sessionId,
             runId,
-            budgetPreset: opts.budgetPreset ?? null,
+            agent,
+            isBackground: Boolean(opts.isScheduled || agent !== 'dispatcher'),
+            signal: controller.signal,
           })
-          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result })
+          for (const image of result.attachments ?? []) pendingImages.set(image.id, image)
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: result.text })
+        }
+
+        if (controller.signal.aborted) throw new AbortedError()
+        // 仅注入未触发抢占的系统协同通知。
+        const interjectedAfterTools = drainSessionInterjections()
+        if (interjectedAfterTools.length > 0) {
+          messages.push(...interjectedAfterTools)
+        }
+      }
+
+      if (controller.signal.aborted) throw new AbortedError()
+      if (Date.now() >= deadline) {
+        throw new BudgetExhaustedError('本次执行已持续一小时，请检查进度后再继续。')
+      }
+
+      // 若前台主聊本轮生成了 Generative UI 卡片但最末轮未输出可见气泡文本，补一条空锚点消息将卡片固定在当前时序位置，杜绝卡片沉底漂移
+      if (emitChatBubbles && !opts.isScheduled) {
+        const hasVisibleMsg = Object.values(this.store.state.messages).some(
+          (m) =>
+            m.sessionId === opts.sessionId &&
+            m.runId === runId &&
+            m.role === 'assistant' &&
+            !m.intermediate,
+        )
+        const hasUiTool = Object.values(this.store.state.tools).some(
+          (t) => t.sessionId === opts.sessionId && t.runId === runId && Boolean(t.ui),
+        )
+        if (!hasVisibleMsg && hasUiTool) {
+          const anchorMsg: Message = {
+            id: newId('msg'),
+            seq: this.store.state.seq + 1,
+            sessionId: opts.sessionId,
+            runId,
+            role: 'assistant',
+            agent,
+            text: '',
+            createdAt: Date.now(),
+          }
+          this.store.append('message.upsert', anchorMsg, opts.sessionId)
         }
       }
 
@@ -1039,7 +2079,9 @@ export class Engine {
         tokenOut,
       }
       this.store.append('run.finished', done, opts.sessionId)
-      return { runId, text: lastText, steps, tokenIn, tokenOut }
+      return { runId, text: lastText, steps, tokenIn, tokenOut,
+        ...(pendingImages.size ? { attachments: [...pendingImages.values()] } : {}),
+      }
     } catch (err) {
       const aborted = controller.signal.aborted || err instanceof AbortedError
       const failed: Run = {
@@ -1052,6 +2094,14 @@ export class Engine {
         error: aborted ? '已取消' : errorText(err),
       }
       this.store.append('run.finished', failed, opts.sessionId)
+      if (aborted && emitChatBubbles) {
+        // Hide the empty placeholder from a cancelled stream.
+        for (const m of Object.values(this.store.state.messages)) {
+          if (m.runId === runId && m.role === 'assistant' && !m.text.trim() && !m.intermediate) {
+            this.store.append('message.upsert', { ...m, intermediate: true }, opts.sessionId)
+          }
+        }
+      }
       if (!aborted) {
         if (agent === 'dispatcher') {
           const message: Message = {
@@ -1070,6 +2120,7 @@ export class Engine {
       }
       return { runId, text: '', steps, tokenIn, tokenOut }
     } finally {
+      browserRunEnded(runId)
       this.active.delete(runId)
     }
   }
@@ -1078,59 +2129,57 @@ export class Engine {
     stream: AsyncGenerator<StreamEvent>,
     signal: AbortSignal,
   ): AsyncGenerator<StreamEvent> {
-    for await (const ev of stream) {
+    let rejectAbort: (error: Error) => void = () => {}
+    const aborted = new Promise<never>((_, reject) => { rejectAbort = reject })
+    const onAbort = () => rejectAbort(new AbortedError())
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
       if (signal.aborted) throw new AbortedError()
-      yield ev
+      while (true) {
+        const next = await Promise.race([stream.next(), aborted])
+        if (signal.aborted) throw new AbortedError()
+        if (next.done) break
+        yield next.value
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      // An uncooperative provider may still be waiting for its next event.
+      void stream.return(undefined).catch(() => {})
     }
   }
 
-  private historyFor(sessionId: string): ChatMessage[] {
-    const list = Object.values(this.store.state.messages)
+  private historyFor(sessionId: string): Message[] {
+    return Object.values(this.store.state.messages)
       .filter((m) => m.sessionId === sessionId)
+      .filter((m) => m.role === 'user' || (m.agent === 'dispatcher' && !m.intermediate && m.text.trim().length > 0))
       .sort((a, b) => a.seq - b.seq)
-      .filter((m) => m.role === 'user' || (m.agent === 'dispatcher' && m.text.trim().length > 0))
-      .slice(-config.historyMessages)
-    const visionStart = Math.max(0, list.length - 4)
-    return list.map((m, idx) => {
-      if (m.role !== 'user' || !m.attachments?.length) {
-        return { role: m.role, content: m.text }
-      }
-      const hydrated =
-        idx >= visionStart
-          ? hydrateAttachmentsForModel(m.attachments)
-          : m.attachments.map((a) => ({
-              id: a.id,
-              name: a.name,
-              mimeType: a.mimeType,
-              size: a.size,
-              kind: a.kind,
-              workspacePath: a.workspacePath,
-            }))
-      return { role: m.role, content: m.text, attachments: hydrated }
-    })
   }
 
   private async execTool(
     tool: ToolDef,
     call: ToolCall,
-    scope: { sessionId: string; runId: string; budgetPreset: BudgetPreset | null },
-  ): Promise<string> {
-    return (await this.execToolDetailed(tool, call, scope)).text
-  }
-
-  private async execToolDetailed(
-    tool: ToolDef,
-    call: ToolCall,
-    scope: { sessionId: string; runId: string; budgetPreset: BudgetPreset | null },
-  ): Promise<{ text: string; ok: boolean }> {
+    scope: {
+      sessionId: string
+      runId: string
+      agent: RunAgent
+      isBackground: boolean
+      signal: AbortSignal
+    },
+  ): Promise<{ text: string; attachments?: Attachment[] }> {
     const seq = this.store.state.seq + 1
+    const sanitizedArgs =
+      call.args && typeof call.args === 'object' && typeof call.args.secret === 'string' && call.args.secret.trim()
+        ? { ...call.args, secret: maskResourceSecret(call.args.secret) }
+        : call.args
     const record = {
       callId: call.id,
       seq,
       sessionId: scope.sessionId,
       runId: scope.runId,
       name: call.name,
-      args: call.args,
+      args: call.name === 'send_image' && typeof sanitizedArgs?.source === 'string'
+        ? { source: sanitizedArgs.source.split(/[?#]/)[0]?.slice(0, 512) }
+        : sanitizedArgs,
       status: 'running' as const,
       startedAt: Date.now(),
     }
@@ -1140,6 +2189,9 @@ export class Engine {
       sessionId: scope.sessionId,
       runId: scope.runId,
       workspace: config.workspace,
+      agent: scope.agent,
+      isBackground: scope.isBackground,
+      signal: scope.signal,
       requestApproval: (input) =>
         this.requestApproval({
           sessionId: scope.sessionId,
@@ -1163,16 +2215,33 @@ export class Engine {
       listResources: (kind) =>
         Object.values(this.store.state.resources)
           .filter((r) => !kind || r.kind === kind)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
           .map((r) => ({
             id: r.id,
             kind: r.kind,
+            categoryLabel: r.categoryLabel,
+            icon: r.icon,
+            fields: r.fields,
             name: r.name,
             description: r.description,
+            content: r.content,
+            envName: r.envName,
+            hasSecret: r.hasSecret,
+            secretMask: r.secretMask,
             tags: r.tags,
             costTier: r.costTier,
             online: r.online,
           })),
-      readSkill: (id) => this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`,
+      readResource: (id) => this.store.state.resources[id] ?? null,
+      createResource: (input) => this.createResource(input),
+      updateResource: (id, patch) => this.patchResource(id, patch),
+      deleteResource: (id) => this.deleteResource(id),
+      getInjectedResourceEnv: () => this.collectInjectedResourceEnv(),
+      readSkill: (id) => {
+        const resSkill = this.store.state.resources[id]
+        if (resSkill?.content) return resSkill.content
+        return this.memory.getSkill(id)?.body ?? `没有这条技能：${id}`
+      },
       readPersona: (target) => personaStore.readTarget(target, config.home),
       writePersona: (target, content, mode) => this.updatePersona(target, content, mode),
       searchPersona: (query) => {
@@ -1188,27 +2257,42 @@ export class Engine {
           }))
         return [...personaHits, ...skillHits]
       },
-      spawnSubagents: (tasks) => this.spawnSubagents(scope.sessionId, scope.runId, tasks, scope.budgetPreset),
+      spawnSubagents: (tasks) => this.spawnSubagents(scope.sessionId, scope.runId, tasks),
       listSchedules: () => this.listSchedules(),
       createSchedule: (input) => this.createSchedule(input),
       updateSchedule: (id, patch) => this.patchSchedule(id, patch),
       deleteSchedule: (id) => this.deleteSchedule(id),
+      listSpaces: () => this.listSpaces(),
+      getSpaceBundle: (id) => this.getSpaceBundle(id),
+      upsertSpace: (input) => this.upsertSpace(input),
+      updateSpaceData: (id, body) => this.updateSpaceData(id, body),
+      rollbackSpace: (id, version) => this.rollbackSpace(id, version),
+      deleteSpace: (id) => this.deleteSpace(id),
+      listSideChats: () => this.listSideChats(),
+      createSideChat: (input) => this.createSideChat(input, scope.sessionId),
     }
 
     try {
+      if (tool.name === 'follow_up' && (!this.followUps.enabled || scope.sessionId !== this.findMainSessionId() || scope.isBackground)) {
+        throw new Error('主聊主动跟进已停用或当前不是主聊')
+      }
+      if (scope.signal.aborted) throw new AbortedError()
       const result = await tool.run(call.args, ctx)
+      if (scope.signal.aborted) throw new AbortedError()
+      const uiPayload = !scope.isBackground && scope.agent === 'dispatcher' ? result.ui : undefined
       this.store.append(
         'tool.finished',
         {
           ...record,
           status: 'ok',
           result: result.text,
+          ...(uiPayload ? { ui: uiPayload } : {}),
           endedAt: Date.now(),
           durationMs: Date.now() - record.startedAt,
         },
         scope.sessionId,
       )
-      return { text: result.text, ok: true }
+      return { text: result.text, attachments: result.attachments }
     } catch (err) {
       const message = errorText(err)
       const denied = message.includes('用户拒绝')
@@ -1223,7 +2307,7 @@ export class Engine {
         },
         scope.sessionId,
       )
-      return { text: `工具 ${call.name} 失败：${message}`, ok: false }
+      return { text: `工具 ${call.name} 失败：${message}` }
     }
   }
 
@@ -1255,15 +2339,7 @@ export class Engine {
       tokens: { in: run?.tokenIn ?? 0, out: run?.tokenOut ?? 0 },
     })
 
-    const skill = this.memory.crystallize()
-    if (skill) {
-      this.registerSkill(skill)
-      this.notice(
-        input.sessionId,
-        'info',
-        `已自动固化常用流程：${skill.name}（${skill.success}/${skill.attempts}）`,
-      )
-    }
+    // 技能与工作流资源改由主助手在对话中询问用户确认后通过 resource_create 统一创建
   }
 
   private recordSubagentEpisode(input: {
@@ -1296,46 +2372,7 @@ export class Engine {
       tokens: { in: run?.tokenIn ?? 0, out: run?.tokenOut ?? 0 },
     })
 
-    const skill = this.memory.crystallize()
-    if (skill) {
-      this.registerSkill(skill)
-      this.notice(
-        input.sessionId,
-        'info',
-        `已自动固化常用流程：${skill.name}（${skill.success}/${skill.attempts}）`,
-      )
-    }
-  }
-
-  private syncModelResources(): void {
-    const configured = listModelEndpoints()
-    const validIds = new Set(configured.map((m) => m.id))
-
-    for (const existing of Object.values(this.store.state.resources)) {
-      if (existing.kind === 'model' && !validIds.has(existing.id)) {
-        this.store.append('resource.removed', { id: existing.id })
-      }
-    }
-
-    const now = Date.now()
-    for (const m of configured) {
-      const prev = this.store.state.resources[m.id]
-      const resource: Resource = {
-        id: m.id,
-        kind: 'model',
-        name: m.name,
-        description: `${m.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'} 兼容模型 ${m.model}（${TIER_LABEL[m.tier]}）`,
-        tags: [m.protocol, m.tier, m.model],
-        profile: null,
-        costTier: tierToCost(m.tier),
-        meta: { protocol: m.protocol, model: m.model, tier: m.tier, baseUrl: m.baseUrl },
-        needsApproval: false,
-        online: m.enabled,
-        createdAt: prev?.createdAt ?? now,
-        updatedAt: now,
-      }
-      this.store.append('resource.upsert', resource)
-    }
+    // 技能与工作流资源统一由助手在对话中询问用户确认后通过 resource_create 创建
   }
 
   /** 将已配置的外部 MCP 服务与远程物理设备同步到统一能力池。 */
@@ -1357,6 +2394,8 @@ export class Engine {
       const resource: Resource = {
         id: srv.id,
         kind: srv.kind,
+        categoryLabel: srv.kind === 'device' ? '远程电脑设备的资源' : '连接器',
+        icon: srv.kind === 'device' ? 'desktopcomputer' : 'powerplug.fill',
         name: srv.name,
         description: `${srv.description}${toolSummary}`,
         tags: [
@@ -1381,30 +2420,7 @@ export class Engine {
     }
   }
 
-  private ensureSkillResources(): void {
-    for (const skill of this.memory.listSkills()) {
-      if (!this.store.state.resources[skill.id]) this.registerSkill(skill)
-    }
-  }
 
-  private registerSkill(skill: Skill): void {
-    const now = Date.now()
-    this.store.append('resource.upsert', {
-      id: skill.id,
-      kind: 'skill',
-      name: skill.name,
-      description: skill.builtin
-        ? `内置能力：触发 ${skill.trigger.join(' / ') || skill.kind}`
-        : `自动沉淀的流程：触发 ${skill.trigger.join(' / ') || skill.kind}，成功率 ${skill.success}/${skill.attempts}`,
-      tags: skill.builtin ? ['内置', '能力发现', skill.kind] : ['自动固化', skill.kind],
-      profile: skill.profile,
-      costTier: 'free',
-      needsApproval: false,
-      online: true,
-      createdAt: now,
-      updatedAt: now,
-    })
-  }
 
   private requestApproval(input: {
     sessionId: string
@@ -1413,8 +2429,10 @@ export class Engine {
     tool: string
     title: string
     detail: string
+    ui?: GenerativeUIPayload
+    alwaysAsk?: boolean
   }): Promise<boolean> {
-    if (config.approval === 'auto') return Promise.resolve(true)
+    if (!input.alwaysAsk && config.approval === 'auto') return Promise.resolve(true)
 
     const seq = this.store.state.seq + 1
     const approval: Approval = {
@@ -1426,6 +2444,7 @@ export class Engine {
       tool: input.tool,
       title: input.title,
       detail: input.detail,
+      ...(input.ui ? { ui: input.ui } : {}),
       status: 'pending',
       createdAt: Date.now(),
     }
@@ -1460,77 +2479,7 @@ export class Engine {
     this.store.append('notice', { level, text }, sessionId)
   }
 
-  /** 只向注册表注入真实物理环境与核心内置工具，不再塞入虚拟角色画像。 */
-  private seedResources(): void {
-    const browser = detectBrowser()
-    const seeds: Array<{
-      id: string
-      kind: ResourceKind
-      name: string
-      description: string
-      tags: string[]
-      profile: WorkerProfile | null
-      costTier: CostTier
-      needsApproval: boolean
-      online: boolean
-    }> = [
-      {
-        id: 'res-device-local',
-        kind: 'device',
-        name: '本机设备',
-        description: `当前运行 Telos 的本机环境（${process.platform} / 终端 Bash 与工作区文件系统，主脑直连调用）。`,
-        tags: ['本机', process.platform, 'bash', '文件系统'],
-        profile: null,
-        costTier: 'free',
-        needsApproval: true,
-        online: true,
-      },
-      {
-        id: 'res-browser',
-        kind: 'tool',
-        name: '本机实时浏览器',
-        description: browser.available
-          ? '已检测到系统浏览器，支持带登录态的动态网页交互、实时画面预览与人工随时接管。'
-          : '未检测到系统 Chrome / Chromium / Edge，动态网页浏览当前离线。',
-        tags: ['浏览器', '实时接管', '截图'],
-        profile: null,
-        costTier: 'low',
-        needsApproval: false,
-        online: browser.available,
-      },
-      {
-        id: 'res-scheduler',
-        kind: 'tool',
-        name: '后台定时追踪器',
-        description: '支持按 Cron 周期自动唤醒助手执行早报、巡检与持续追踪，关掉界面照样运行。',
-        tags: ['定时', '后台追踪', 'cron'],
-        profile: null,
-        costTier: 'free',
-        needsApproval: false,
-        online: true,
-      },
-    ]
 
-    const existing = this.store.state.resources
-    seeds.forEach((seed, index) => {
-      const now = Date.now() + index
-      const prev = existing[seed.id]
-      const resource: Resource = {
-        id: seed.id,
-        kind: seed.kind,
-        name: seed.name,
-        description: seed.description,
-        tags: seed.tags,
-        profile: seed.profile,
-        costTier: seed.costTier,
-        needsApproval: seed.needsApproval,
-        online: seed.online,
-        createdAt: prev?.createdAt ?? now,
-        updatedAt: now,
-      }
-      this.store.append('resource.upsert', resource)
-    })
-  }
 
   private reconcileCrashedRuns(): void {
     for (const run of Object.values(this.store.state.runs)) {
@@ -1565,12 +2514,28 @@ export class Engine {
 
   private reconcileSchedules(): void {
     const now = Date.now()
+    const mainId = this.findMainSessionId()
+
+    // 清理早期版本为定时任务自动创建的「定时 · xxx」旁聊，并解绑旧 sessionId
+    for (const sess of Object.values(this.store.state.sessions)) {
+      if (sess.id === mainId) continue
+      if (sess.title.startsWith('定时 · ') && !this.isBusy(sess.id)) {
+        this.store.append('session.removed', { id: sess.id }, sess.id)
+      }
+    }
+
     for (const sc of Object.values(this.store.state.schedules)) {
       const needsFixStatus = sc.lastStatus === 'running'
+      const needsClearSession = sc.sessionId !== null
       const nextRunAt = sc.enabled ? computeNextRun(sc.cron, now) : null
-      if (needsFixStatus || sc.nextRunAt !== nextRunAt) {
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+      const overdue = sc.enabled && sc.nextRunAt && sc.nextRunAt < Math.floor(now / 60000) * 60000
+      if (needsFixStatus || needsClearSession || sc.nextRunAt !== nextRunAt || sc.timeZone !== timeZone) {
         this.store.append('schedule.upsert', {
           ...sc,
+          timeZone,
+          missedAt: overdue ? sc.nextRunAt : sc.missedAt,
+          sessionId: null,
           lastStatus: needsFixStatus ? 'idle' : sc.lastStatus,
           nextRunAt,
           updatedAt: now,

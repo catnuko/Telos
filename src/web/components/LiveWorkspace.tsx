@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LiveBrowserActionBody, LiveBrowserState, ToolCallRecord } from '../../shared/protocol'
 import { api, clock } from '../api'
 import { useStore } from '../store'
-import { IconTerminal, IconX } from './Icons'
+import { IconHand, IconRefresh, IconTerminal, IconX } from './Icons'
 
 const LOCAL_TOOLS = new Set(['bash', 'shell_exec', 'fs_write', 'fs_read', 'fs_list'])
 
@@ -16,15 +16,17 @@ export function LiveWorkspace() {
   const setLiveBrowser = useStore((s) => s.setLiveBrowser)
   const sessionId = useStore((s) => s.activeSessionId)
   const tools = useStore((s) => s.tools)
-  const runs = useStore((s) => s.runs)
   const notify = useStore((s) => s.notify)
 
   const [urlInput, setUrlInput] = useState('')
   const [typeInput, setTypeInput] = useState('')
+  const [smartFieldInput, setSmartFieldInput] = useState('')
+  const [zoom, setZoom] = useState(1)
   const [busy, setBusy] = useState(false)
   const [clickSpot, setClickSpot] = useState<{ x: number; y: number; id: number } | null>(null)
-  const [pollTick, setPollTick] = useState(0)
+  const [frame, setFrame] = useState<{ id: string; src: string }>()
   const canvasRef = useRef<HTMLDivElement>(null)
+  const smartInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (browser?.url && browser.url !== 'about:blank') {
@@ -32,8 +34,23 @@ export function LiveWorkspace() {
     }
   }, [browser?.url])
 
+  // Sync focused remote web input value & auto-focus smart bar just like iOS LiveBrowserSheet
   useEffect(() => {
-    if (!open) return
+    const fi = browser?.focusedInput
+    if (!fi || browser?.controlMode !== 'user') return
+    if (fi.inputType !== 'password' && typeof fi.value === 'string') {
+      setSmartFieldInput(fi.value)
+    } else {
+      setSmartFieldInput('')
+    }
+    window.requestAnimationFrame(() => smartInputRef.current?.focus())
+  }, [browser?.focusedInput, browser?.controlMode])
+
+  useEffect(() => {
+    if (!open) {
+      setZoom(1)
+      return
+    }
     void api<LiveBrowserState>('/api/live/browser')
       .then(setLiveBrowser)
       .catch(() => undefined)
@@ -48,19 +65,48 @@ export function LiveWorkspace() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, setOpen])
 
-  const hasActiveRun = useMemo(
-    () => Object.values(runs).some((r) => r.sessionId === sessionId && r.status === 'running'),
-    [runs, sessionId],
-  )
-
   useEffect(() => {
-    if (!open || tab !== 'browser' || !browser?.active) return
-    if (!browser.loading && browser.controlMode !== 'user' && !hasActiveRun) return
-    const timer = window.setInterval(() => {
-      setPollTick((n) => n + 1)
-    }, 1500)
-    return () => window.clearInterval(timer)
-  }, [open, tab, browser?.active, browser?.loading, browser?.controlMode, hasActiveRun])
+    const id = browser?.taskId
+    setFrame(undefined)
+    setTypeInput('')
+    if (!open || tab !== 'browser' || !id || browser?.macControl) return
+    let url = '',
+      seq = -1,
+      lastChange = -Infinity,
+      timer = 0
+    const abort = new AbortController()
+    async function poll() {
+      try {
+        if (!document.hidden) {
+          const res = await fetch('/api/live/browser/frame?taskId=' + id + '&clientSeq=' + seq, {
+            signal: abort.signal,
+            cache: 'no-store',
+          })
+          if (res.status === 200) {
+            const blob = await res.blob()
+            if (abort.signal.aborted) return
+            URL.revokeObjectURL(url)
+            url = URL.createObjectURL(blob)
+            seq = Number(res.headers.get('X-Telos-Frame-Seq'))
+            lastChange = performance.now()
+            setFrame({ id: id!, src: url })
+          }
+        }
+      } catch {
+        // ignore transient poll failures
+      } finally {
+        const moving = performance.now() - lastChange < 900
+        const delay = browser?.controlMode === 'user' ? (moving ? 120 : 280) : moving ? 180 : 520
+        if (!abort.signal.aborted) timer = window.setTimeout(poll, delay)
+      }
+    }
+    void poll()
+    return () => {
+      abort.abort()
+      clearTimeout(timer)
+      URL.revokeObjectURL(url)
+    }
+  }, [open, tab, browser?.taskId, browser?.macControl, browser?.controlMode])
 
   const terminalLogs = useMemo<ToolCallRecord[]>(() => {
     return Object.values(tools)
@@ -71,20 +117,23 @@ export function LiveWorkspace() {
 
   if (!open) return null
 
-  const isUserControl = browser?.controlMode === 'user'
+  const isUserControl = browser?.controlMode === 'user' && !browser.macControl
   const isBrowserActive = Boolean(browser?.active)
-  const frameSrc = isBrowserActive
-    ? `/api/live/browser/frame?seq=${browser?.frameSeq ?? 0}&t=${pollTick}${pollTick > 0 ? '&refresh=1' : ''}`
-    : ''
+  const focusedInput = isUserControl ? (browser?.focusedInput ?? null) : null
+  const frameSrc =
+    frame && frame.id === browser?.taskId && !browser.macControl && !browser.error ? frame.src : undefined
 
   async function dispatchAction(body: LiveBrowserActionBody) {
     setBusy(true)
     try {
       const next = await api<LiveBrowserState>('/api/live/browser/action', {
         method: 'POST',
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, taskId: browser?.taskId }),
       })
       setLiveBrowser(next)
+      if (body.action === 'handback') {
+        notify('info', '已交还给助手，正在自动继续处理…')
+      }
       return next
     } catch (err) {
       notify('error', err instanceof Error ? err.message : '浏览器操作失败')
@@ -96,24 +145,30 @@ export function LiveWorkspace() {
 
   async function handleOpenUrl() {
     const target = urlInput.trim()
-    if (!target) return
+    if (!target || !browser?.available || browser.macControl) return
     await dispatchAction({ action: 'open', url: target })
   }
 
   async function handleCanvasClick(e: React.MouseEvent<HTMLDivElement>) {
-    if (!isBrowserActive || busy) return
+    if (!isBrowserActive || busy || !frameSrc) return
     if (!isUserControl) {
-      notify('info', '请先点击右上角「接管操作」，即可直接点击与输入网页')
+      notify('info', '当前为只读观察模式，请点下方「接管操作」')
       return
     }
-    const el = canvasRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
+    const imgEl = canvasRef.current?.querySelector('.live-frame-img') as HTMLElement | null
+    const targetEl = imgEl ?? canvasRef.current
+    if (!targetEl) return
+    const rect = targetEl.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return
     const xRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
     const yRatio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
     setClickSpot({ x: xRatio * 100, y: yRatio * 100, id: Date.now() })
     await dispatchAction({ action: 'click', xRatio, yRatio })
+  }
+
+  async function handleFillFocusedInput(submit: boolean) {
+    await dispatchAction({ action: 'fill_active', text: smartFieldInput, submit })
+    if (submit) setSmartFieldInput('')
   }
 
   async function handleSendText(submit: boolean) {
@@ -123,12 +178,20 @@ export function LiveWorkspace() {
     await dispatchAction({ action: 'type', text, submit })
   }
 
+  function stepZoom(delta: number) {
+    setZoom((prev) => Math.min(4, Math.max(1, Number((prev + delta).toFixed(2)))))
+  }
+
+  const focusedHint = focusedInput
+    ? focusedInput.label || focusedInput.placeholder || (focusedInput.inputType === 'password' ? '密码' : focusedInput.inputType === 'otp' ? '验证码' : '网页输入框')
+    : ''
+
   return (
     <div className="live-ws-mask" onClick={() => setOpen(false)}>
       <aside
-        className="live-workspace live-workspace-modal"
+        className="live-workspace live-workspace-modal ios-live-browser-sheet"
         onClick={(e) => e.stopPropagation()}
-        aria-label="本机实时浏览器与终端"
+        aria-label="实时浏览器视窗与终端"
       >
         <div className="sheet-grip mobile-only-grip" aria-hidden="true" />
         <header className="live-ws-head">
@@ -136,7 +199,7 @@ export function LiveWorkspace() {
             <button
               type="button"
               className="btn-ghost"
-              style={{ padding: '4px 10px', borderRadius: 999, fontSize: 12 }}
+              style={{ padding: '5px 11px', borderRadius: 999, fontSize: 12.5 }}
               onClick={() => {
                 setOpen(false)
                 openAssistantSheet('browser')
@@ -152,7 +215,7 @@ export function LiveWorkspace() {
                 onClick={() => setTab('browser')}
               >
                 <span className={`live-ws-dot${isBrowserActive ? (isUserControl ? ' is-user' : ' is-on') : ''}`} />
-                <span>实时浏览器</span>
+                <span>{browser?.title && tab === 'browser' ? browser.title.slice(0, 22) : '实时浏览器视窗'}</span>
               </button>
               <button
                 role="tab"
@@ -166,43 +229,54 @@ export function LiveWorkspace() {
               </button>
             </div>
           </div>
-          <button className="muse-circle-btn is-sm" onClick={() => setOpen(false)} title="关闭视窗" aria-label="关闭视窗">
-            <IconX size={15} />
-          </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {(browser?.tasks?.length ?? 0) > 1 && tab === 'browser' && (
+              <select
+                className="od-select is-compact"
+                value={browser?.taskId}
+                onChange={(e) =>
+                  void api<LiveBrowserState>('/api/live/browser/select', {
+                    method: 'POST',
+                    body: JSON.stringify({ id: e.target.value }),
+                  })
+                    .then(setLiveBrowser)
+                    .catch(() => notify('error', '切换任务失败'))
+                }
+              >
+                {browser?.tasks?.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title} · {t.id.slice(0, 6)}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              className="glass-circle-btn is-34"
+              onClick={() => setOpen(false)}
+              title="收起视窗"
+              aria-label="收起视窗"
+            >
+              <IconX size={16} />
+            </button>
+          </div>
         </header>
 
         {tab === 'browser' ? (
           <div className="live-browser-body">
-            <div className={`live-control-bar${isUserControl ? ' is-user' : ''}`}>
-              <div className="live-control-status">
-                <strong>{isUserControl ? '🖐 你已接管浏览器' : '🤖 助手自动操作模式'}</strong>
-                <span>
-                  {isUserControl
-                    ? '助手已暂停等待，你可直接点击下方网页、登录账号或过验证码，完成后点「交还给助手」'
-                    : browser?.lastAction || '当助手调用浏览器时，操作画面会在这里实时同步，你可随时接管'}
-                </span>
+            {browser?.macControl && (
+              <div className="live-alert-banner">主机正在操作，请在主机浏览器中交还</div>
+            )}
+            {browser?.needsVerification && (
+              <div className="live-alert-banner is-warn">网站需要登录或验证，请接管当前任务</div>
+            )}
+            {browser?.error && (
+              <div className="live-alert-banner is-error" role="alert">
+                {browser.error}
               </div>
-              {isUserControl ? (
-                <button
-                  type="button"
-                  className="btn-primary live-takeover-btn is-handback"
-                  onClick={() => void dispatchAction({ action: 'handback' })}
-                  disabled={busy}
-                >
-                  交还给助手
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-ghost live-takeover-btn"
-                  onClick={() => void dispatchAction({ action: 'takeover' })}
-                  disabled={busy || !browser?.available}
-                >
-                  接管操作
-                </button>
-              )}
-            </div>
+            )}
 
+            {/* 地址栏 */}
             <div className="live-nav-bar">
               <div className="live-nav-btns">
                 <button
@@ -219,7 +293,7 @@ export function LiveWorkspace() {
                   className="live-icon-btn"
                   onClick={() => void dispatchAction({ action: 'forward' })}
                   disabled={!isBrowserActive || busy}
-                  title="前进"
+                  title="前进一页"
                 >
                   →
                 </button>
@@ -230,7 +304,7 @@ export function LiveWorkspace() {
                   disabled={!isBrowserActive || busy}
                   title="刷新页面"
                 >
-                  ↻
+                  <IconRefresh size={14} />
                 </button>
               </div>
               <form
@@ -244,28 +318,46 @@ export function LiveWorkspace() {
                   className="mono"
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
-                  placeholder="输入网址打开实时浏览器，例如 https://news.ycombinator.com"
+                  placeholder="输入网址打开页面…"
                 />
-                <button type="submit" className="btn-ghost" disabled={busy || !urlInput.trim()}>
+                <button
+                  type="submit"
+                  className="btn-ghost"
+                  disabled={busy || !browser?.available || !!browser.macControl || !urlInput.trim()}
+                >
                   {busy && browser?.loading ? '加载中…' : '前往'}
                 </button>
               </form>
               {isBrowserActive && (
                 <button
                   type="button"
-                  className="live-icon-btn"
+                  className="live-icon-btn is-danger-hover"
                   onClick={() => void dispatchAction({ action: 'close' })}
                   disabled={busy}
-                  title="关闭浏览器会话"
+                  title="结束当前浏览器任务"
                 >
                   ×
                 </button>
               )}
             </div>
 
+            {/* 状态指示条（1:1 对齐 iOS Status Strip） */}
+            <div className={`ios-browser-status-strip${isUserControl ? ' is-takeover' : ''}`}>
+              <span className={`status-strip-dot ${!isBrowserActive ? 'is-idle' : isUserControl ? 'is-orange' : 'is-green'}`} />
+              <span className="status-strip-text">
+                {!isBrowserActive
+                  ? '浏览器待命'
+                  : isUserControl
+                    ? '已接管 · 点击网页输入框即可直接填写账号、密码或验证码'
+                    : '只读观察中 · 点击下方「接管操作」即可登录或操作页面'}
+              </span>
+              {browser?.lastAction && <span className="status-strip-action od-truncate">{browser.lastAction}</span>}
+            </div>
+
+            {/* 交互画布 + 缩放胶囊 */}
             <div
               ref={canvasRef}
-              className={`live-canvas${isUserControl ? ' is-interactive' : ''}${browser?.loading ? ' is-loading' : ''}`}
+              className={`live-canvas${isUserControl ? ' is-interactive is-takeover-frame' : ''}${browser?.loading ? ' is-loading' : ''}`}
               onClick={(e) => void handleCanvasClick(e)}
               onWheel={(e) => {
                 if (!isBrowserActive || !isUserControl || busy) return
@@ -275,13 +367,13 @@ export function LiveWorkspace() {
             >
               {!browser?.available ? (
                 <div className="live-empty">
-                  <strong>未检测到 Chrome / Edge 浏览器</strong>
-                  <p>在运行 Telos 的电脑上安装 Google Chrome 或 Microsoft Edge 后，即可开启可视化实时浏览与人工接管。</p>
+                  <strong>当前主机的实时浏览器不可用</strong>
+                  <p>请在「设置 → 浏览器」中切换内置浏览器或 Ego Lite。</p>
                 </div>
               ) : !isBrowserActive ? (
                 <div className="live-empty">
                   <strong>实时浏览器待命中</strong>
-                  <p>让助手帮你浏览动态网页，或在上方地址栏输入任意网址立即开启实时画面。</p>
+                  <p>让助手帮你访问网页，或在上方地址栏输入网址立即开启画面。</p>
                   <div className="live-quick-links">
                     {[
                       { label: 'GitHub Trending', url: 'https://github.com/trending' },
@@ -304,13 +396,21 @@ export function LiveWorkspace() {
                   </div>
                 </div>
               ) : (
-                <>
-                  <img
-                    src={frameSrc}
-                    alt={browser?.title || browser?.url || '实时浏览器画面'}
-                    className="live-frame-img"
-                    draggable={false}
-                  />
+                <div
+                  className="live-zoom-inner"
+                  style={{
+                    transform: `scale(${zoom})`,
+                    transformOrigin: 'center center',
+                  }}
+                >
+                  {frameSrc && (
+                    <img
+                      src={frameSrc}
+                      alt={browser?.title || browser?.url || '实时浏览器画面'}
+                      className="live-frame-img"
+                      draggable={false}
+                    />
+                  )}
                   {clickSpot && (
                     <span
                       key={clickSpot.id}
@@ -318,49 +418,155 @@ export function LiveWorkspace() {
                       style={{ left: `${clickSpot.x}%`, top: `${clickSpot.y}%` }}
                     />
                   )}
-                  {browser?.loading && <div className="live-loading-bar" />}
-                </>
+                </div>
+              )}
+
+              {browser?.loading && <div className="live-loading-bar" />}
+
+              {isBrowserActive && frameSrc && (
+                <div className="browser-zoom-pill" onClick={(e) => e.stopPropagation()}>
+                  <button type="button" onClick={() => stepZoom(-0.25)} disabled={zoom <= 1}>
+                    −
+                  </button>
+                  <button type="button" className="mono" onClick={() => setZoom(1)}>
+                    {Math.round(zoom * 100)}%
+                  </button>
+                  <button type="button" onClick={() => stepZoom(0.25)} disabled={zoom >= 4}>
+                    +
+                  </button>
+                </div>
               )}
             </div>
 
-            {isBrowserActive && (
-              <div className="live-foot-controls">
-                <div className="live-page-meta">
-                  <strong title={browser?.title || browser?.url}>{browser?.title || '无标题页面'}</strong>
-                  <span className="mono">{browser?.url}</span>
-                </div>
-                {isUserControl && (
-                  <div className="live-input-bar">
-                    <input
-                      value={typeInput}
-                      onChange={(e) => setTypeInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                          e.preventDefault()
-                          void handleSendText(true)
-                        }
-                      }}
-                      placeholder="先点击网页输入框，再在此输入文字并回车…"
-                    />
-                    <button type="button" className="btn-ghost" onClick={() => void handleSendText(false)} disabled={busy || !typeInput}>
-                      输入
-                    </button>
-                    <button type="button" className="btn-ghost" onClick={() => void dispatchAction({ action: 'key', key: 'Enter' })} disabled={busy}>
-                      回车
-                    </button>
-                    <button type="button" className="btn-ghost" onClick={() => void dispatchAction({ action: 'key', key: 'Backspace' })} disabled={busy}>
-                      退格
-                    </button>
-                    <button type="button" className="btn-ghost" onClick={() => void dispatchAction({ action: 'scroll', deltaY: -380 })} disabled={busy}>
-                      ↑上滚
-                    </button>
-                    <button type="button" className="btn-ghost" onClick={() => void dispatchAction({ action: 'scroll', deltaY: 380 })} disabled={busy}>
-                      ↓下滚
-                    </button>
-                  </div>
-                )}
+            {/* 智能远程网页输入框（检测到 focusedInput 自动高亮弹出） */}
+            {focusedInput && (
+              <div className="smart-web-input-bar">
+                <span className="smart-input-badge">正在输入：{focusedHint}</span>
+                <input
+                  ref={smartInputRef}
+                  type={focusedInput.inputType === 'password' ? 'password' : 'text'}
+                  inputMode={focusedInput.inputType === 'otp' || focusedInput.inputType === 'number' ? 'numeric' : undefined}
+                  autoComplete={focusedInput.inputType === 'otp' ? 'one-time-code' : undefined}
+                  value={smartFieldInput}
+                  onChange={(e) => setSmartFieldInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      void handleFillFocusedInput(true)
+                    }
+                  }}
+                  placeholder={focusedInput.placeholder || `填入${focusedHint}…`}
+                  className="od-input"
+                />
+                <button
+                  type="button"
+                  className="btn-secondary is-compact"
+                  disabled={busy}
+                  onClick={() => void handleFillFocusedInput(false)}
+                >
+                  填入
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary is-compact"
+                  disabled={busy}
+                  onClick={() => void handleFillFocusedInput(true)}
+                >
+                  提交
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={busy}
+                  onClick={() => void dispatchAction({ action: 'blur_active' })}
+                  title="收起输入框"
+                >
+                  <IconX size={15} />
+                </button>
               </div>
             )}
+
+            {/* 底部控制栏（1:1 对齐 iOS Bottom Control Bar：左「接管操作/交还给助手」，右上下滚动与通用键盘输入） */}
+            <div className="ios-browser-bottom-bar">
+              {isUserControl ? (
+                <button
+                  type="button"
+                  className="btn-primary live-takeover-btn is-handback"
+                  onClick={() => void dispatchAction({ action: 'handback' })}
+                  disabled={busy}
+                >
+                  <IconHand size={15} />
+                  <span>交还给助手</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-primary live-takeover-btn"
+                  onClick={() => void dispatchAction({ action: 'takeover' })}
+                  disabled={busy || !browser?.available || !!browser?.macControl}
+                >
+                  <IconHand size={15} />
+                  <span>接管操作</span>
+                </button>
+              )}
+
+              {isBrowserActive && isUserControl && !focusedInput && (
+                <div className="live-inline-keybar">
+                  <input
+                    value={typeInput}
+                    onChange={(e) => setTypeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        void handleSendText(true)
+                      }
+                    }}
+                    placeholder="向网页直接键入文字并回车…"
+                  />
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => void handleSendText(false)}
+                    disabled={busy || !typeInput}
+                  >
+                    键入
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => void dispatchAction({ action: 'key', key: 'Enter' })}
+                    disabled={busy}
+                  >
+                    回车
+                  </button>
+                </div>
+              )}
+
+              <span className="composer-spacer" />
+
+              {isBrowserActive && (
+                <div className="browser-scroll-cluster">
+                  <button
+                    type="button"
+                    className="glass-circle-btn is-36"
+                    disabled={busy || !isUserControl}
+                    onClick={() => void dispatchAction({ action: 'scroll', deltaY: -400 })}
+                    title="向上滚动"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className="glass-circle-btn is-36"
+                    disabled={busy || !isUserControl}
+                    onClick={() => void dispatchAction({ action: 'scroll', deltaY: 400 })}
+                    title="向下滚动"
+                  >
+                    ↓
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           <div className="live-terminal-body">

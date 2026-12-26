@@ -150,12 +150,14 @@ export class SchedulerLoop {
   private readonly firedMinuteKey = new Map<string, string>()
 
   constructor(
-    private readonly getSchedules: () => Array<{ id: string; cron: string; enabled: boolean }>,
+    private readonly getSchedules: () => Array<{ id: string; cron: string; enabled: boolean; nextRunAt?: number | null; lastRunAt?: number | null }>,
     private readonly onTrigger: (id: string) => void,
+    private readonly onMissed?: (id: string, now: number) => void,
   ) {}
 
   start(): void {
     if (this.timer) return
+    this.tick(new Date())
     this.timer = setInterval(() => this.tick(new Date()), 15_000)
     this.timer.unref?.()
   }
@@ -170,11 +172,15 @@ export class SchedulerLoop {
     const minuteKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()} ${now.getHours()}:${now.getMinutes()}`
     for (const sc of this.getSchedules()) {
       if (!sc.enabled) continue
+      const minuteStart = Math.floor(now.getTime() / 60000) * 60000
+      if (sc.lastRunAt && sc.lastRunAt >= minuteStart && sc.lastRunAt < minuteStart + 60000) continue
       if (this.firedMinuteKey.get(sc.id) === minuteKey) continue
       try {
         if (cronMatchesDate(sc.cron, now)) {
           this.firedMinuteKey.set(sc.id, minuteKey)
           this.onTrigger(sc.id)
+        } else if (sc.nextRunAt && sc.nextRunAt < minuteStart) {
+          this.onMissed?.(sc.id, now.getTime())
         }
       } catch {
         // 忽略非法 cron

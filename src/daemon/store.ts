@@ -9,15 +9,18 @@ import type {
   Run,
   Schedule,
   Session,
+  SpaceSummary,
   Task,
   ToolCallRecord,
   WireState,
 } from '../shared/protocol'
 import { dataFile } from './config'
+import type { SessionSummary } from './history'
 
 export interface State {
   seq: number
   sessions: Record<string, Session>
+  summaries: Record<string, SessionSummary>
   messages: Record<string, Message>
   tools: Record<string, ToolCallRecord>
   tasks: Record<string, Task>
@@ -25,12 +28,14 @@ export interface State {
   runs: Record<string, Run>
   approvals: Record<string, Approval>
   schedules: Record<string, Schedule>
+  spaces: Record<string, SpaceSummary>
 }
 
 export function emptyState(): State {
   return {
     seq: 0,
     sessions: {},
+    summaries: {},
     messages: {},
     tools: {},
     tasks: {},
@@ -38,6 +43,7 @@ export function emptyState(): State {
     runs: {},
     approvals: {},
     schedules: {},
+    spaces: {},
   }
 }
 
@@ -58,9 +64,15 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       state.sessions[s.id] = s
       break
     }
+    case 'session.summary': {
+      const summary = p as SessionSummary
+      state.summaries[summary.sessionId] = summary
+      break
+    }
     case 'session.removed': {
       const { id } = p as { id: string }
       delete state.sessions[id]
+      delete state.summaries[id]
       for (const m of Object.values(state.messages)) if (m.sessionId === id) delete state.messages[m.id]
       for (const t of Object.values(state.tools)) if (t.sessionId === id) delete state.tools[t.callId]
       for (const t of Object.values(state.tasks)) if (t.sessionId === id) delete state.tasks[t.id]
@@ -85,6 +97,11 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
     case 'task.upsert': {
       const t = p as Task
       state.tasks[t.id] = t
+      break
+    }
+    case 'task.removed': {
+      const { id } = p as { id: string }
+      delete state.tasks[id]
       break
     }
     case 'resource.upsert': {
@@ -119,10 +136,21 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       delete state.schedules[id]
       break
     }
+    case 'space.upsert': {
+      const sp = p as SpaceSummary
+      state.spaces[sp.id] = sp
+      break
+    }
+    case 'space.removed': {
+      const { id } = p as { id: string }
+      delete state.spaces[id]
+      break
+    }
     case 'state.snapshot': {
       const snap = p as Partial<Omit<State, 'seq'>>
       Object.assign(state, {
         sessions: snap.sessions ?? {},
+        summaries: snap.summaries ?? {},
         messages: snap.messages ?? {},
         tools: snap.tools ?? {},
         tasks: snap.tasks ?? {},
@@ -130,6 +158,7 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
         runs: snap.runs ?? {},
         approvals: snap.approvals ?? {},
         schedules: snap.schedules ?? {},
+        spaces: snap.spaces ?? {},
       })
       break
     }
@@ -152,6 +181,7 @@ export function toWireState(state: State): WireState {
     runs: Object.values(state.runs).sort((a, b) => a.startedAt - b.startedAt),
     approvals: Object.values(state.approvals).sort((a, b) => a.seq - b.seq),
     schedules: Object.values(state.schedules).sort((a, b) => b.updatedAt - a.updatedAt),
+    spaces: Object.values(state.spaces).sort((a, b) => b.updatedAt - a.updatedAt),
   }
 }
 
@@ -194,6 +224,7 @@ export class EventStore {
     if (this.lines < maxLines) return
     const snap: Omit<State, 'seq'> = {
       sessions: this.state.sessions,
+      summaries: this.state.summaries,
       messages: this.state.messages,
       tools: this.state.tools,
       tasks: this.state.tasks,
@@ -201,6 +232,7 @@ export class EventStore {
       runs: this.state.runs,
       approvals: this.state.approvals,
       schedules: this.state.schedules,
+      spaces: this.state.spaces,
     }
     const ev: HarnessEvent = {
       seq: this.state.seq + 1,
@@ -226,7 +258,8 @@ export class EventStore {
     applyEvent(this.state, ev)
     appendFileSync(this.logPath, `${JSON.stringify(ev)}\n`, 'utf8')
     this.lines += 1
-    this.broadcast(ev)
+    // 摘要是 daemon 内部的派生状态，不向客户端广播。
+    if (type !== 'session.summary') this.broadcast(ev)
     return ev
   }
 

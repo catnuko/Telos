@@ -1,6 +1,12 @@
+import {EgoBrowserSettings} from './EgoBrowserSettings'
+import {
+  AppearanceSettingsPanel,
+  ConnectorsDirectoryPanel,
+  DesktopNotificationsSettingsPanel,
+  ResourcesDirectoryPanel,
+} from './SettingsExtras'
 import { useCallback, useEffect, useState } from 'react'
 import type {
-  BudgetPreset,
   ConnectedClientView,
   CostTier,
   DiscoveredModelOption,
@@ -17,6 +23,7 @@ import type {
   VaultBackend,
 } from '../../shared/protocol'
 import { api } from '../api'
+import { WebPushSettings } from './WebPushSettings'
 import { useStore, type SettingsSubKey } from '../store'
 import { getThemePref, setThemePref, type ThemePref } from '../theme'
 import {
@@ -58,30 +65,15 @@ const VAULT_LABELS: Record<VaultBackend, string> = {
 }
 
 const SUB_TITLE: Record<SettingsSubKey, string> = {
-  models: '大脑与模型',
-  workspace: '预算与审批',
-  external: '外部服务与设备',
-  mobile: '移动端连接',
+  models: '模型接口',
+  workspace: '审批与安全',
+  external: '连接器',
+  mobile: '主机与连接',
   appearance: '外观',
+  browser: '浏览器',
+  notifications: '通知',
+  resources: '已沉淀资源',
   about: '关于',
-}
-
-const PRESETS: Array<{ value: BudgetPreset; label: string; sub: string }> = [
-  { value: 'saver', label: '省钱', sub: '优先快速低成本模型，默认最多 6 步；超额先问你' },
-  { value: 'balanced', label: '均衡', sub: '推荐：日常用均衡档，最多 12 步；申请强力模型前先问你' },
-  { value: 'max', label: '全力', sub: '允许直接动用强力深度推理模型与最多 24 步' },
-]
-
-const TIER_CHIPS: Array<{ value: ModelTier; label: string }> = [
-  { value: 'fast', label: '快档省钱' },
-  { value: 'balanced', label: '日常均衡' },
-  { value: 'strong', label: '强力推理' },
-]
-
-const TIER_LABEL: Record<ModelTier, string> = {
-  fast: '快档',
-  balanced: '均衡档',
-  strong: '强力档',
 }
 
 const QUICK_TEMPLATES: Array<{
@@ -260,7 +252,7 @@ function formatAgo(ts: number): string {
   return `${Math.floor(hr / 24)} 天前`
 }
 
-export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
+export function SettingsSubView({ subKey, embedded = false }: { subKey: SettingsSubKey; embedded?: boolean }) {
   const closeSettingsSub = useStore((s) => s.closeSettingsSub)
   const storeSettings = useStore((s) => s.settings)
   const setStoreSettings = useStore((s) => s.setSettings)
@@ -345,7 +337,6 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
             provider: primary?.protocol ?? 'unconfigured',
             model: primary?.model ?? '未配置',
             approval: next.approval,
-            budgetPreset: next.budgetPreset,
             ready: next.ready,
           },
         })
@@ -585,8 +576,8 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
     }
   }
 
-  // ---------- 2. 预算与审批实时保存 ----------
-  async function patchWorkspacePref(patch: { budgetPreset?: BudgetPreset; approval?: 'ask' | 'auto'; maxSteps?: number }) {
+  // ---------- 2. 操作审批实时保存 ----------
+  async function patchWorkspacePref(patch: { approval: 'ask' | 'auto' }) {
     if (busy) return
     setBusy('pref')
     try {
@@ -898,13 +889,15 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
   }
 
   return (
-    <main className="main space-canvas is-subpage">
+    <main className={`main space-canvas is-subpage${embedded ? ' is-embedded-detail' : ''}`}>
       <header className="navbar">
-        <div className="navbar-lead">
-          <button type="button" className="icon-btn" onClick={closeSettingsSub} aria-label="返回设置">
-            <IconChevronLeft size={22} />
-          </button>
-        </div>
+        {!embedded && (
+          <div className="navbar-lead">
+            <button type="button" className="icon-btn" onClick={closeSettingsSub} aria-label="返回设置">
+              <IconChevronLeft size={22} />
+            </button>
+          </div>
+        )}
         <div className="navbar-main">
           <h1 className="navbar-title">{SUB_TITLE[subKey]}</h1>
         </div>
@@ -926,7 +919,7 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
 
       <div className="space-scroll">
         <div className="space-inner">
-          {!state && subKey !== 'appearance' && (
+          {!state && subKey !== 'appearance' && subKey !== 'notifications' && subKey !== 'resources' && (
             <>
               <div className="skeleton skeleton-card" />
               <div className="skeleton skeleton-card" />
@@ -975,7 +968,7 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
                             {isDefault ? ' · 默认' : ''}
                           </span>
                           <span className="row-sub od-truncate">
-                            {extractHost(m.baseUrl)} · {m.model || '待选模型'} · {TIER_LABEL[m.tier]}
+                            {extractHost(m.baseUrl)} · {m.model || '待选模型'}
                           </span>
                         </span>
                       </button>
@@ -1022,39 +1015,9 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
             </>
           )}
 
-          {/* ========== 2. 预算与审批 ========== */}
+          {/* ========== 2. 操作审批 ========== */}
           {state && subKey === 'workspace' && (
             <>
-              <h3 className="section-label list-top">
-                <span>默认预算档位</span>
-              </h3>
-              <div className="od-group" role="radiogroup" aria-label="默认预算档位">
-                {PRESETS.map((p) => {
-                  const checked = state.budgetPreset === p.value
-                  return (
-                    <button
-                      key={p.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={checked}
-                      className="od-row row-button"
-                      disabled={busy === 'pref'}
-                      onClick={() => void patchWorkspacePref({ budgetPreset: p.value })}
-                    >
-                      <span className="row-main">
-                        <span className="row-title">{p.label}</span>
-                        <span className="row-sub">{p.sub}</span>
-                      </span>
-                      {checked && (
-                        <span className="row-trail is-accent">
-                          <IconCheck size={18} />
-                        </span>
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
-
               <h3 className="section-label">
                 <span>先问你再做</span>
               </h3>
@@ -1062,7 +1025,7 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
                 <div className="od-row row-static">
                   <span className="row-main">
                     <span className="row-title">写文件与高影响操作前先问我</span>
-                    <span className="row-sub">要新建或改动文件、执行高影响命令或超出预算时，先等你点「允许」</span>
+                    <span className="row-sub">要新建或改动文件、执行高影响命令时，先等你点「允许」</span>
                   </span>
                   <span className="row-trail">
                     <button
@@ -1083,32 +1046,9 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
               </div>
 
               <h3 className="section-label">
-                <span>单轮步数与范围</span>
+                <span>工作区</span>
               </h3>
               <div className="od-group kv">
-                <div className="od-row row-static">
-                  <span className="row-main">
-                    <span className="row-title">单轮默认步数上限</span>
-                    <span className="row-sub">超出上限前会自动停下向你汇报进展</span>
-                  </span>
-                  <span className="row-trail">
-                    <div className="step-pills">
-                      {Array.from(new Set([6, 12, 24, 36, state.maxSteps]))
-                        .sort((a, b) => a - b)
-                        .map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            className={`od-chip${state.maxSteps === n ? ' is-on' : ''}`}
-                            disabled={busy === 'pref'}
-                            onClick={() => void patchWorkspacePref({ maxSteps: n })}
-                          >
-                            {n}
-                          </button>
-                        ))}
-                    </div>
-                  </span>
-                </div>
                 <div className="od-row row-static">
                   <span className="kv-label">工作区目录</span>
                   <span className="kv-value mono">{state.workspace}</span>
@@ -1117,120 +1057,46 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
             </>
           )}
 
-          {/* ========== 3. 外部服务与设备 ========== */}
+          {/* ========== 3. 连接器（1:1 对齐 iOS ConnectorsDirectorySubView） ========== */}
           {state && subKey === 'external' && (
-            <>
-              <h3 className="section-label list-top">
-                <span>内置浏览器</span>
-              </h3>
-              <div className="od-group">
-                <div className="od-row row-static">
-                  <span className={`status-ico ${state.browser?.available ? 'is-ok' : ''}`}>
-                    <IconMonitor size={20} />
-                  </span>
-                  <span className="row-main">
-                    <span className="row-title">
-                      实时浏览器{state.browser?.available ? ' · 已就绪' : ' · 未检测到 Chrome / Edge'}
-                    </span>
-                    <span className="row-sub mono od-truncate">{state.browser?.path ?? '安装 Chrome 或 Edge 后自动启用'}</span>
-                  </span>
-                </div>
-              </div>
-
-              <h3 className="section-label">
-                <span>连接与设备</span>
-                <span className="section-count">{externalServers.length}</span>
-              </h3>
-              <div className="od-group">
-                {externalServers.map((s) => {
-                  const enabled = s.enabled !== false
-                  const toolCount = s.tools?.length ?? 0
-                  return (
-                    <div key={s.keyId} className={`od-row row-static${enabled ? '' : ' row-off'}`}>
-                      <button
-                        type="button"
-                        className="row-hit"
-                        onClick={() => {
-                          setEditingExternal({ ...s })
-                          setSheetNote('')
-                        }}
-                      >
-                        <span className="row-lead">
-                          {s.kind === 'device' ? <IconMonitor size={20} /> : <IconPlug size={20} />}
-                        </span>
-                        <span className="row-main">
-                          <span className="row-title od-truncate">{s.name || '未命名连接'}</span>
-                          <span className="row-sub od-truncate">
-                            {s.kind === 'device' ? '远程设备' : 'MCP'} · {extractHost(s.url)}
-                            {toolCount > 0 ? ` · ${toolCount} 个工具` : ''}
-                          </span>
-                        </span>
-                      </button>
-                      <span className="row-trail">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={enabled}
-                          aria-label={`${enabled ? '暂停' : '启用'} ${s.name}`}
-                          className="od-switch"
-                          disabled={busy !== null}
-                          onClick={() => void toggleExternalEnabled(s)}
-                        >
-                          <span className="switch-track">
-                            <span className="switch-knob" />
-                          </span>
-                        </button>
-                      </span>
-                    </div>
-                  )
-                })}
-
-                <button
-                  type="button"
-                  className="od-row row-button"
-                  onClick={() => {
-                    setEditingExternal(createEmptyExternal('mcp'))
-                    setSheetNote('')
-                  }}
-                >
-                  <span className="row-lead is-accent">
-                    <IconPlus size={20} />
-                  </span>
-                  <span className="row-main">
-                    <span className="row-title">添加外部连接（MCP）</span>
-                    <span className="row-sub">接入外部 Streamable HTTP 工具或数据服务</span>
-                  </span>
-                  <span className="row-trail">
-                    <IconChevron size={16} />
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  className="od-row row-button"
-                  onClick={() => {
-                    setEditingExternal(createEmptyExternal('device'))
-                    setSheetNote('')
-                  }}
-                >
-                  <span className="row-lead is-accent">
-                    <IconMonitor size={20} />
-                  </span>
-                  <span className="row-main">
-                    <span className="row-title">添加远程设备</span>
-                    <span className="row-sub">把任务派发到另一台电脑上执行</span>
-                  </span>
-                  <span className="row-trail">
-                    <IconChevron size={16} />
-                  </span>
-                </button>
-              </div>
-            </>
+            <ConnectorsDirectoryPanel
+              state={state}
+              onStateUpdated={syncFromState}
+              onEditServer={(srv) => {
+                const matched = externalServers.find((x) => x.id === srv.id)
+                if (matched) {
+                  setEditingExternal({ ...matched })
+                } else {
+                  setEditingExternal({
+                    keyId: srv.id,
+                    id: srv.id,
+                    kind: srv.kind,
+                    name: srv.name,
+                    description: srv.description,
+                    url: srv.url,
+                    bearerToken: '',
+                    costTier: srv.costTier,
+                    needsApproval: srv.needsApproval,
+                    enabled: srv.enabled,
+                    hasSavedToken: srv.hasToken,
+                    tokenMask: srv.tokenMask,
+                    tools: srv.tools,
+                    lastError: srv.lastError,
+                  })
+                }
+                setSheetNote('')
+              }}
+              onAddCustomServer={() => {
+                setEditingExternal(createEmptyExternal('mcp'))
+                setSheetNote('')
+              }}
+            />
           )}
 
           {/* ========== 4. 移动端连接 ========== */}
           {state && subKey === 'mobile' && (
             <>
+              <WebPushSettings />
               <div className={`mobile-scan-entry${isNativeTelosShell() ? ' is-force-show' : ''}`}>
                 <h3 className="section-label list-top">
                   <span>本机扫码连接</span>
@@ -1564,40 +1430,11 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
             </>
           )}
 
-          {/* ========== 5. 外观 ========== */}
-          {subKey === 'appearance' && (
-            <div className="od-group list-top" role="radiogroup" aria-label="外观">
-              {(
-                [
-                  ['light', '浅色', '纯净清爽的 Apple 白瓷浅灰界面'],
-                  ['dark', '深色', '纯黑高对比的 OLED 护眼深色界面'],
-                  ['auto', '跟随系统', '随这台设备的系统外观自动切换'],
-                ] as const
-              ).map(([key, label, sub]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="radio"
-                  aria-checked={themePref === key}
-                  className="od-row row-button"
-                  onClick={() => {
-                    setThemePref(key)
-                    setThemePrefState(key)
-                  }}
-                >
-                  <span className="row-main">
-                    <span className="row-title">{label}</span>
-                    <span className="row-sub">{sub}</span>
-                  </span>
-                  {themePref === key && (
-                    <span className="row-trail is-accent">
-                      <IconCheck size={18} />
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
+          {/* ========== 5. 浏览器 / 外观 / 通知 / 已沉淀资源 ========== */}
+          {subKey === 'browser' && <EgoBrowserSettings />}
+          {subKey === 'appearance' && <AppearanceSettingsPanel />}
+          {subKey === 'notifications' && <DesktopNotificationsSettingsPanel />}
+          {subKey === 'resources' && <ResourcesDirectoryPanel />}
 
           {/* ========== 6. 关于 ========== */}
           {state && subKey === 'about' && (
@@ -1815,23 +1652,6 @@ export function SettingsSubView({ subKey }: { subKey: SettingsSubKey }) {
                       {busy === 'discover' ? '获取中…' : '获取模型'}
                     </button>
                   </div>
-                </div>
-
-                <div className="field">
-                  <span className="field-label">用于</span>
-                  <div className="chip-row">
-                    {TIER_CHIPS.map((t) => (
-                      <button
-                        key={t.value}
-                        type="button"
-                        className={`od-chip${editingModel.tier === t.value ? ' is-on' : ''}`}
-                        onClick={() => setEditingModel({ ...editingModel, tier: t.value })}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="field-help">快档做日常小事，均衡档负责主力任务，强力推理档处理复杂拆解。</p>
                 </div>
 
                 <div className="od-group">

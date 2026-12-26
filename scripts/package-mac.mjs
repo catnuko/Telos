@@ -7,6 +7,7 @@ if (process.platform !== 'darwin') {
   process.exit(1)
 }
 
+await import('./prepare-moli.mjs')
 const root = process.cwd()
 const architectures = process.argv.slice(2)
 if (architectures.length === 0) architectures.push(process.arch)

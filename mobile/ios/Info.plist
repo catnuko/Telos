@@ -17,7 +17,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.2.0</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -32,7 +32,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -42,6 +42,8 @@
 	<string>扫描电脑端配对二维码或拍摄照片作为对话附件发送给 Telos 助手</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>发现并连接同一局域网下你电脑上的 Telos 个人助手服务</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>将你选择的聊天图片保存到系统相册。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>从相册选择照片作为对话附件发送给电脑端 Telos 助手</string>
 	<key>UILaunchScreen</key>

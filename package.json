@@ -1,6 +1,6 @@
 {
   "name": "telos",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "main": "dist/desktop/main.cjs",
   "type": "module",
@@ -22,6 +22,8 @@
     "dev:daemon": "tsx watch src/daemon/main.ts",
     "dev:web": "vite",
     "build": "pnpm build:web && pnpm build:daemon",
+    "package:server": "node scripts/package-server.mjs",
+    "prepare:moli": "node scripts/prepare-moli.mjs",
     "build:web": "vite build",
     "build:daemon": "node scripts/build-daemon.mjs",
     "dev:desktop": "concurrently -k -n daemon,web,desktop,electron -c yellow,cyan,magenta,green \"pnpm dev:daemon\" \"pnpm dev:web\" \"node scripts/build-desktop.mjs --watch\" \"node scripts/run-electron.mjs\"",
@@ -43,8 +45,10 @@
     "fastify": "^5.12.10",
     "jsqr": "^1.4.0",
     "marked": "^15.0.6",
+    "playwright-core": "1.56.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "web-push": "4.0.0",
     "zustand": "5.0.3"
   },
   "devDependencies": {
