@@ -29,12 +29,12 @@ Screenshots show a development build in the iPhone simulator with sample data in
 
 ## Quick start
 
-The [v0.1.0 release](https://github.com/catnuko/Telos/releases/tag/v0.1.0) includes installers for Android and Apple silicon Macs. Build and sign iOS locally. Mobile features and instructions refer to the [dev branch](https://github.com/catnuko/Telos/tree/dev). The released interfaces may differ.
+[v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) is a source release. Build and sign iOS locally. Prebuilt installers for Android and Apple silicon Macs remain available in [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0); features and interfaces may differ from the latest source.
 
 | Platform | Get started |
 | --- | --- |
-| Android | [Download APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
-| macOS · Apple silicon | [Download DMG](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-arm64.dmg) |
+| Android | [Download v0.1.0 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
+| macOS · Apple silicon | [Download v0.1.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-arm64.dmg) |
 | iPhone | [Build with Xcode](#ios) |
 | Windows · Web · Docker | [Run from source or self-host](#self-hosting) |
 
@@ -46,7 +46,7 @@ On a Mac with Xcode, start an iOS 17 or newer simulator. Install XcodeGen and bu
 
 ```sh
 brew install xcodegen
-git clone --branch dev https://github.com/catnuko/Telos.git
+git clone --branch v0.2.0 https://github.com/catnuko/Telos.git
 cd Telos
 ./mobile/ios/build-install.sh
 ```
@@ -58,7 +58,7 @@ For a physical iPhone, set `DEVELOPMENT_TEAM` and a unique `PRODUCT_BUNDLE_IDENT
 For the web app and host service, use Node.js 22 or later and pnpm. If you already cloned the repository, start at the install step in the project root.
 
 ```sh
-git clone --branch dev https://github.com/catnuko/Telos.git
+git clone --branch v0.2.0 https://github.com/catnuko/Telos.git
 cd Telos
 pnpm install
 pnpm build

@@ -29,12 +29,12 @@
 
 ## 快速开始
 
-当前 [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0) 提供 Android 和 Apple 芯片 Mac 安装包。iOS 需要自行签名构建。本文的移动端功能和构建步骤对应 [dev 分支](https://github.com/catnuko/Telos/tree/dev)，界面细节可能与下载版不同。
+当前 [v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) 为源码发行版，iOS 请自行签名构建。Android 和 Apple 芯片 Mac 的预构建安装包目前仍为 [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0)，功能和界面可能与新版源码不同。
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Android | [下载 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
-| macOS · Apple silicon | [下载 DMG](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-arm64.dmg) |
+| Android | [下载 v0.1.0 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
+| macOS · Apple silicon | [下载 v0.1.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-arm64.dmg) |
 | iPhone | [用 Xcode 构建](#ios) |
 | Windows · Web · Docker | [运行源码或自托管](#自托管) |
 
@@ -46,7 +46,7 @@
 
 ```sh
 brew install xcodegen
-git clone --branch dev https://github.com/catnuko/Telos.git
+git clone --branch v0.2.0 https://github.com/catnuko/Telos.git
 cd Telos
 ./mobile/ios/build-install.sh
 ```
@@ -58,7 +58,7 @@ cd Telos
 从源码启动 Web 和主机服务需要 Node.js 22 或更新版本以及 pnpm。已有仓库的用户可以直接在根目录运行安装和构建命令。
 
 ```sh
-git clone --branch dev https://github.com/catnuko/Telos.git
+git clone --branch v0.2.0 https://github.com/catnuko/Telos.git
 cd Telos
 pnpm install
 pnpm build
