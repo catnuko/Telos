@@ -456,7 +456,7 @@ class LocalStandaloneEngine(
     fun buildMeta(assistantName: String): DaemonMeta {
         val activeModel = resolveEndpoint()
         return DaemonMeta(
-            version = "0.1.0",
+            version = "0.2.0",
             provider = activeModel?.protocolType ?: "standalone",
             model = activeModel?.model ?: "未配置模型",
             approval = approvalPolicy,
@@ -470,7 +470,7 @@ class LocalStandaloneEngine(
     fun buildSettingsState(): SettingsState {
         val ready = resolveEndpoint() != null
         return SettingsState(
-            version = "0.1.0",
+            version = "0.2.0",
             home = "Android 本机存储",
             workspace = "仅手机本机（已保留电脑端对话、记忆与模型网关）",
             models = models.toList(),
@@ -1034,7 +1034,7 @@ class LocalStandaloneEngine(
             val initParams = buildJsonObject {
                 put("protocolVersion", "2024-11-05")
                 putJsonObject("capabilities") {}
-                putJsonObject("clientInfo") { put("name", "TelosAndroid"); put("version", "0.1.0") }
+                putJsonObject("clientInfo") { put("name", "TelosAndroid"); put("version", "0.2.0") }
             }
             val (_, sid) = sendMcpRpc(cleanUrl, tok, "initialize", initParams)
             val (listResp, _) = sendMcpRpc(cleanUrl, tok, "tools/list", JsonObject(emptyMap()), sid)
@@ -2468,7 +2468,7 @@ class LocalStandaloneEngine(
                 val initParams = buildJsonObject {
                     put("protocolVersion", "2024-11-05")
                     putJsonObject("capabilities") {}
-                    putJsonObject("clientInfo") { put("name", "TelosAndroid"); put("version", "0.1.0") }
+                    putJsonObject("clientInfo") { put("name", "TelosAndroid"); put("version", "0.2.0") }
                 }
                 val (_, sid) = sendMcpRpc(srv.url, tok, "initialize", initParams)
                 val callParams = buildJsonObject {

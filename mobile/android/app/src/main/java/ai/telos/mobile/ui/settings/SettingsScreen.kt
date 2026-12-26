@@ -286,7 +286,7 @@ private fun SettingsRootList(store: TelosStore, onNavigate: (SettingsPage) -> Un
         item {
             Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Telos v${store.settings?.version ?: store.meta?.version ?: "0.1.0"}",
+                    "Telos v${store.settings?.version ?: store.meta?.version ?: "0.2.0"}",
                     fontSize = 11.sp,
                     color = tc.textTertiary
                 )

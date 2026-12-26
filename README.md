@@ -29,11 +29,11 @@
 
 ## 快速开始
 
-当前 [v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) 提供 macOS（Apple 芯片）、Windows x64 和 Linux 服务器安装包，iOS 请自行签名构建。Android 的正式签名安装包目前仍为 [v0.1.0](https://github.com/catnuko/Telos/releases/tag/v0.1.0)，界面和功能可能与新版源码不同。
+当前 [v0.2.0](https://github.com/catnuko/Telos/releases/tag/v0.2.0) 提供 Android、macOS（Apple 芯片）、Windows x64 和 Linux 服务器安装包，iOS 请自行签名构建。Android v0.2.0 使用新的发行签名，不能直接覆盖旧签名的 v0.1.0。
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Android | [下载 v0.1.0 APK](https://github.com/catnuko/Telos/releases/download/v0.1.0/Telos-0.1.0-android.apk) |
+| Android | [下载 v0.2.0 APK](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-android.apk) |
 | macOS · Apple silicon | [下载 v0.2.0 DMG](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-arm64.dmg) |
 | iPhone | [用 Xcode 构建](#ios) |
 | Windows x64 | [安装程序](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-setup.exe) · [便携 ZIP](https://github.com/catnuko/Telos/releases/download/v0.2.0/Telos-0.2.0-win64.zip) |
