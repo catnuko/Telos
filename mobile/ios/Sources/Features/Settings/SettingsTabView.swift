@@ -162,7 +162,7 @@ struct SettingsTabView: View {
                 } footer: {
                     HStack {
                         Spacer()
-                        Text("Telos v\(store.settings?.version ?? store.meta?.version ?? "0.1.0")")
+                        Text("Telos v\(store.settings?.version ?? store.meta?.version ?? "0.2.0")")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                             .padding(.top, 10)

@@ -10,7 +10,7 @@ if (process.platform !== 'win32') {
 await import('./prepare-moli.mjs')
 const root = process.cwd()
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-const version = pkg.version || '0.1.0'
+const version = pkg.version || '0.2.0'
 const temp = join(root, 'release', 'tmp')
 mkdirSync(temp, { recursive: true })
 

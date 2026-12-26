@@ -17,7 +17,7 @@ const authHeaders = (): Record<string, string> => {
 }
 
 function printHelp(): void {
-  console.log(`Telos CLI (v0.1.0)
+  console.log(`Telos CLI (v0.2.0)
 
 用法:
   pnpm cli status                 查看本机守护进程在线状态与模型信息

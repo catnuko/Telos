@@ -968,7 +968,7 @@ final class LocalStandaloneEngine {
     func buildMeta(assistantName: String) -> DaemonMeta {
         let activeModel = resolveEndpoint()
         return DaemonMeta(
-            version: "0.1.0",
+            version: "0.2.0",
             provider: activeModel?.protocolType ?? "standalone",
             model: activeModel?.model ?? "未配置模型",
             approval: approvalPolicy,
@@ -982,7 +982,7 @@ final class LocalStandaloneEngine {
     func buildSettingsState() -> SettingsState {
         let ready = resolveEndpoint() != nil
         return SettingsState(
-            version: "0.1.0",
+            version: "0.2.0",
             home: "iPhone 本机存储",
             workspace: "仅手机本机（已保留电脑端对话、记忆与模型网关）",
             models: models,
@@ -1772,7 +1772,7 @@ final class LocalStandaloneEngine {
                 params: [
                     "protocolVersion": "2024-11-05",
                     "capabilities": [:],
-                    "clientInfo": ["name": "TelosMobile", "version": "0.1.0"]
+                    "clientInfo": ["name": "TelosMobile", "version": "0.2.0"]
                 ],
                 sessionId: nil
             )

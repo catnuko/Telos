@@ -8,7 +8,7 @@ Linux x86_64 和 ARM64 共用同一个 npm 安装包，要求 glibc、Node.js 22
 
 ```bash
 sudo apt-get install -y --no-install-recommends libfontconfig1 fonts-dejavu-core fonts-noto-cjk
-npm install -g --offline --ignore-scripts --no-audit --prefix "$HOME/.local" ./catnuko-telos-0.1.0.tgz
+npm install -g --offline --ignore-scripts --no-audit --prefix "$HOME/.local" ./catnuko-telos-0.2.0.tgz
 export PATH="$HOME/.local/bin:$PATH"
 telos init
 telos start

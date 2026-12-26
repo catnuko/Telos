@@ -362,7 +362,9 @@ test('resource_create always asks user confirmation even when approval=auto and 
             {
               id: 'b2',
               name: 'bash',
-              args: { command: 'printf "LEN=%s" "${#TRANSLATE_API_KEY}"' },
+              args: { command: process.platform === 'win32'
+                ? 'Write-Output "LEN=$($env:TRANSLATE_API_KEY.Length)"'
+                : 'printf "LEN=%s" "${#TRANSLATE_API_KEY}"' },
             },
           ],
           usage: { in: 30, out: 20 },

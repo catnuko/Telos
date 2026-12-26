@@ -396,7 +396,7 @@ export function SpaceCanvas({ space: spaceProp }: { space?: ActiveSpace }) {
       {
         key: 'about',
         title: '关于',
-        value: `v${settings?.version ?? meta?.version ?? '0.1.0'}`,
+        value: `v${settings?.version ?? meta?.version ?? '0.2.0'}`,
         color: '#64748b',
         icon: <IconInfo size={16} />,
       },
@@ -433,7 +433,7 @@ export function SpaceCanvas({ space: spaceProp }: { space?: ActiveSpace }) {
           })}
         </div>
       ))}
-      <p className="ios-settings-version-foot">Telos v{settings?.version ?? meta?.version ?? '0.1.0'}</p>
+      <p className="ios-settings-version-foot">Telos v{settings?.version ?? meta?.version ?? '0.2.0'}</p>
     </div>
   )
 
