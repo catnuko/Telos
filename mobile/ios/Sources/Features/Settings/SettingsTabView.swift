@@ -2,18 +2,22 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
-// MARK: - Unified 4-Row Settings Architecture (Zero Duplicate "Device/Computer" Menus)
+// MARK: - Settings navigation
 
 private enum SettingsDestination: Hashable {
     case hostAndConnection
     case models
     case connectors
     case guardrails
+    case browser
+    case appearance
+    case notifications
 }
 
 struct SettingsTabView: View {
     @Bindable var store: TelosStore
     @State private var navPath = NavigationPath()
+    @AppStorage(MainChatAppearance.sizeKey) private var chatSize = MainChatAppearance.standard
 
     private var currentConnectionSummary: String {
         if !store.isPaired {
@@ -49,10 +53,19 @@ struct SettingsTabView: View {
         return "\(enabledCount) 个已连接"
     }
 
+    private var browserSummary: String {
+        guard store.isPaired else { return "需连接主机" }
+        guard let browser = store.settings?.browser else { return "查看" }
+        if browser.engine == "off" { return "已停用" }
+        if browser.engine == "moli" { return browser.available ? "内置浏览器" : "内置浏览器不可用" }
+        if browser.engine == "ego" { return browser.available ? "Ego Lite" : "Ego Lite 不可用" }
+        if browser.supported == false { return "主机暂不支持" }
+        return browser.available ? "浏览器已就绪" : "未检测到浏览器"
+    }
+
     private var guardrailsSummary: String {
-        let preset = store.settings?.budgetPreset ?? store.meta?.budgetPreset ?? .balanced
         let approval = store.settings?.approval ?? store.meta?.approval ?? "ask"
-        return "\(preset.label) · \(approval == "ask" ? "需审批" : "自动")"
+        return approval == "ask" ? "需审批" : "自动"
     }
 
     var body: some View {
@@ -105,10 +118,40 @@ struct SettingsTabView: View {
                 }
 
                 Section {
+                    NavigationLink(value: SettingsDestination.browser) {
+                        HStack(spacing: 12) {
+                            SettingsRowIcon(symbol: "globe", color: .blue)
+                            Text("浏览器")
+                            Spacer()
+                            Text(browserSummary).foregroundStyle(.secondary)
+                        }
+                    }
+                    NavigationLink(value: SettingsDestination.notifications) {
+                        HStack(spacing: 12) {
+                            SettingsRowIcon(symbol: "bell.badge.fill", color: .red)
+                            Text("通知")
+                            Spacer()
+                            Text(TelosNotices.shared.permitted ? "已开启" : "未开启")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink(value: SettingsDestination.appearance) {
+                        HStack(spacing: 12) {
+                            SettingsRowIcon(symbol: "textformat.size", color: .purple)
+                            Text("外观")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("主聊字号 \(Int(chatSize))")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     NavigationLink(value: SettingsDestination.guardrails) {
                         HStack(spacing: 12) {
                             SettingsRowIcon(symbol: "lock.shield.fill", color: .green)
-                            Text("预算与安全护栏")
+                            Text("审批与安全")
                                 .foregroundStyle(.primary)
                             Spacer()
                             Text(guardrailsSummary)
@@ -140,6 +183,12 @@ struct SettingsTabView: View {
                     ModelsSettingsSubView(store: store)
                 case .connectors:
                     ConnectorsDirectorySubView(store: store)
+                case .browser:
+                    EgoBrowserSettings(store: store)
+                case .notifications:
+                    NoticeSettingsView(store: store)
+                case .appearance:
+                    AppearanceSettingsView(store: store)
                 case .guardrails:
                     GuardrailsSettingsSubView(store: store)
                 }
@@ -159,6 +208,97 @@ struct SettingsTabView: View {
                 navPath = NavigationPath()
             }
         }
+    }
+}
+
+private struct AppearanceSettingsView: View {
+    let store: TelosStore
+    @AppStorage(MainChatAppearance.avatarKey) private var avatarDiameter = MainChatAppearance.defaultAvatar
+    @AppStorage(MainChatAppearance.sizeKey) private var chatSize = MainChatAppearance.standard
+    @ScaledMetric(relativeTo: .body) private var systemSize: CGFloat = 17
+
+    var body: some View {
+        Form {
+            Section("主聊头像") {
+                VStack(spacing: 12) {
+                    VStack(spacing: 6) {
+                        CompanionAvatarView(mood: .idle, customImage: store.customAvatarImage, size: avatarDiameter)
+                            .accessibilityLabel("主聊头像预览")
+                        CompanionNameLabel(name: store.assistantName, connected: store.wsConnected, avatarDiameter: avatarDiameter, baseFontSize: 12)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .companionNameGlass()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: MainChatAppearance.avatarRange.upperBound + 56)
+                    HStack {
+                        Text("头像与名字大小")
+                        Spacer()
+                        Text("\(Int(avatarDiameter)) pt")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $avatarDiameter, in: MainChatAppearance.avatarRange, step: 2) {
+                        Text("主聊头像大小")
+                    } minimumValueLabel: {
+                        Image(systemName: "circle.fill").font(.system(size: 10))
+                    } maximumValueLabel: {
+                        Image(systemName: "circle.fill").font(.system(size: 22))
+                    }
+                    .accessibilityValue("\(Int(avatarDiameter)) 磅")
+                }
+                .padding(.vertical, 6)
+                Button("恢复默认头像大小") { avatarDiameter = MainChatAppearance.defaultAvatar }
+                    .disabled(avatarDiameter == MainChatAppearance.defaultAvatar)
+            }
+
+            Section("主聊文字预览") {
+                VStack(spacing: 12) {
+                    Text("今天有什么安排？")
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("上午开会，下午留点时间去散步。")
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.system(size: systemSize * chatSize / MainChatAppearance.standard))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 8)
+            }
+
+            Section {
+                VStack(spacing: 12) {
+                    HStack {
+                        Text("主聊字号")
+                        Spacer()
+                        Text("\(Int(chatSize)) pt")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $chatSize, in: MainChatAppearance.range, step: 1) {
+                        Text("主聊字号")
+                    } minimumValueLabel: {
+                        Image(systemName: "textformat.size.smaller")
+                    } maximumValueLabel: {
+                        Image(systemName: "textformat.size.larger")
+                    }
+                    .accessibilityValue("\(Int(chatSize)) 磅")
+                }
+                .padding(.vertical, 6)
+                Button("恢复默认字号") { chatSize = MainChatAppearance.standard }
+                    .disabled(chatSize == MainChatAppearance.standard)
+            } footer: {
+                Text("头像大小和字号仅对本机主聊生效，旁聊保持默认大小。")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background { LiquidAmbientBackdrop() }
+        .navigationTitle("外观")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -389,6 +529,7 @@ private struct HostAndConnectionSubView: View {
                 // 3. 当前登录在这台主电脑上的客户端（你的手机、电脑桌面端）
                 Section {
                     ForEach(store.connectedDevices) { dev in
+                        let live = dev.isCurrent ? store.wsConnected : dev.wsCount > 0
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
@@ -403,13 +544,13 @@ private struct HostAndConnectionSubView: View {
                                             .background(Color.accentColor.opacity(0.14), in: Capsule())
                                     }
                                 }
-                                Text("\(dev.ip) · \(dev.online ? "在线" : "最近活跃")")
+                                Text("\(dev.ip) · \(live ? "在线" : "最近活跃")")
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             Circle()
-                                .fill(dev.online ? Color.green : Color.secondary.opacity(0.35))
+                                .fill(live ? Color.green : Color.secondary.opacity(0.35))
                                 .frame(width: 8, height: 8)
                         }
                         .swipeActions(edge: .trailing) {
@@ -1535,7 +1676,7 @@ private struct ConnectorQuickConnectSheet: View {
     }
 }
 
-// MARK: - Level 2 (4): 预算与安全护栏子页面
+// MARK: - Level 2 (4): 审批与安全子页面
 
 private struct GuardrailsSettingsSubView: View {
     @Bindable var store: TelosStore
@@ -1543,36 +1684,6 @@ private struct GuardrailsSettingsSubView: View {
 
     var body: some View {
         List {
-            Section("算力与步数上限") {
-                Picker(
-                    "默认算力档位",
-                    selection: Binding(
-                        get: { store.settings?.budgetPreset ?? store.meta?.budgetPreset ?? .balanced },
-                        set: { preset in
-                            Task { _ = await store.applySettingsPatch(SettingsPatch(budgetPreset: preset)) }
-                        }
-                    )
-                ) {
-                    ForEach(BudgetPreset.allCases) { p in
-                        Text(p.label).tag(p)
-                    }
-                }
-
-                if let s = store.settings {
-                    Stepper(
-                        "单轮最大推理步数：\(s.maxSteps)",
-                        value: Binding(
-                            get: { s.maxSteps },
-                            set: { val in
-                                Task { _ = await store.applySettingsPatch(SettingsPatch(maxSteps: val)) }
-                            }
-                        ),
-                        in: 4...40,
-                        step: 2
-                    )
-                }
-            }
-
             Section("操作审批与访问保护") {
                 Picker(
                     "敏感操作审批策略",
@@ -1609,7 +1720,7 @@ private struct GuardrailsSettingsSubView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background { LiquidAmbientBackdrop() }
-        .navigationTitle("预算与安全护栏")
+        .navigationTitle("审批与安全")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPasscodeConfigSheet) {
             PasscodeSettingsSheet(store: store)
@@ -1923,7 +2034,21 @@ private struct ModelEndpointEditorSheet: View {
                         .autocorrectionDisabled()
                 }
 
-                Section("模型选择与档位") {
+                Section("模型选择") {
+                    Button {
+                        Task { await discoverModels() }
+                    } label: {
+                        HStack {
+                            Label(
+                                discovered.isEmpty ? "拉取网关可用模型列表" : "刷新可用模型列表",
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
+                            Spacer()
+                            if busyAction == "discover" { ProgressView() }
+                        }
+                    }
+                    .disabled(busyAction != nil || baseUrl.trimmingCharacters(in: .whitespaces).isEmpty)
+
                     if !discovered.isEmpty {
                         NavigationLink {
                             DiscoveredModelPickerView(
@@ -1980,32 +2105,12 @@ private struct ModelEndpointEditorSheet: View {
                         }
                     }
 
-                    Button {
-                        Task { await discoverModels() }
-                    } label: {
-                        HStack {
-                            Label(
-                                discovered.isEmpty ? "拉取网关可用模型列表" : "刷新可用模型列表",
-                                systemImage: "arrow.triangle.2.circlepath"
-                            )
-                            Spacer()
-                            if busyAction == "discover" { ProgressView() }
-                        }
-                    }
-                    .disabled(busyAction != nil || baseUrl.trimmingCharacters(in: .whitespaces).isEmpty)
-
                     // 仅当网关不支持 /v1/models 拉取失败且无任何候选模型时，才展示备用填写框
                     if discovered.isEmpty && discoverFailed {
                         TextField("该网关未返回列表，请填写模型名称", text: $model)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.footnote.monospaced())
-                    }
-
-                    Picker("算力档位", selection: $tier) {
-                        Text("轻量高速 (fast)").tag("fast")
-                        Text("主力均衡 (balanced)").tag("balanced")
-                        Text("深度推理 (strong)").tag("strong")
                     }
 
                     Toggle("启用该模型接口", isOn: $enabled)

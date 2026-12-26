@@ -51,6 +51,20 @@ fun GenerativeUICardsStack(
                     "resource_card" -> ui.resource?.let { InlineResourceGenUICard(it, ui.action, store) }
                     "task_card" -> ui.tasks?.forEach { InlineTaskGenUICard(it, store) }
                     "schedule_card" -> ui.schedule?.let { InlineScheduleGenUICard(it, store) }
+                    "side_chat_card" -> ui.sideChat?.let { side ->
+                        ConversationLinkCard(side.title, side.preview, "进入旁聊", false) {
+                            if (store.sessions.any { it.id == side.id }) {
+                                store.selectSession(side.id)
+                                store.selectedTab = MainTab.CHAT
+                            } else store.showToast("warn", "旁聊已删除或尚未同步")
+                        }
+                    }
+                    "space_card" -> ui.space?.let { space ->
+                        ConversationLinkCard(space.name, space.summary ?: space.description, "打开空间", true) {
+                            store.spacesController.openSpace(space.id)
+                            store.selectedTab = MainTab.CAPABILITIES
+                        }
+                    }
                     "custom_card" -> InlineCustomGenUICard(ui, store)
                 }
             } else if (tool.name == "resource_create" && tool.status == "denied") {
@@ -333,7 +347,7 @@ fun InlineResourceGenUICard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (live != null) {
+            if (live != null && store.isPaired) {
                 Switch(
                     checked = live.online,
                     onCheckedChange = { next -> scope.launch { store.patchResource(live, online = next) } },
@@ -512,7 +526,7 @@ fun InlineScheduleGenUICard(
                 Text("定时任务", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TelosColors.AccentPurple)
                 Text(live?.name ?: snapshot.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = tc.textPrimary, maxLines = 1)
             }
-            if (live != null) {
+            if (live != null && store.isPaired) {
                 Switch(
                     checked = live.enabled,
                     onCheckedChange = { next -> scope.launch { store.toggleSchedule(live, next) } },
@@ -536,7 +550,7 @@ fun InlineScheduleGenUICard(
                 Text("下次：$nextStr", fontSize = 11.sp, color = tc.textSecondary, maxLines = 1)
             }
             Spacer(Modifier.weight(1f))
-            if (live != null) {
+            if (live != null && store.isPaired) {
                 Row(
                     modifier = Modifier.clickable { scope.launch { store.runScheduleNow(live) } },
                     verticalAlignment = Alignment.CenterVertically,
@@ -697,5 +711,21 @@ fun InlineCustomGenUICard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ConversationLinkCard(title: String, detail: String?, label: String, isSpace: Boolean, onOpen: () -> Unit) {
+    val tc = LocalTelosColors.current
+    Row(Modifier.fillMaxWidth().telosGlassCard(cornerRadius = 18.dp)
+        .clip(RoundedCornerShape(18.dp)).clickable(onClick = onOpen).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(if (isSpace) Icons.Rounded.GridView else Icons.Rounded.ChatBubbleOutline, null, tint = tc.accent)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, color = tc.textPrimary)
+            if (!detail.isNullOrBlank()) Text(detail, fontSize = 13.sp, color = tc.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(label, fontSize = 13.sp, color = tc.accent)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = tc.textSecondary)
     }
 }

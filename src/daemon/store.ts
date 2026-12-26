@@ -15,10 +15,12 @@ import type {
   WireState,
 } from '../shared/protocol'
 import { dataFile } from './config'
+import type { SessionSummary } from './history'
 
 export interface State {
   seq: number
   sessions: Record<string, Session>
+  summaries: Record<string, SessionSummary>
   messages: Record<string, Message>
   tools: Record<string, ToolCallRecord>
   tasks: Record<string, Task>
@@ -33,6 +35,7 @@ export function emptyState(): State {
   return {
     seq: 0,
     sessions: {},
+    summaries: {},
     messages: {},
     tools: {},
     tasks: {},
@@ -61,9 +64,15 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       state.sessions[s.id] = s
       break
     }
+    case 'session.summary': {
+      const summary = p as SessionSummary
+      state.summaries[summary.sessionId] = summary
+      break
+    }
     case 'session.removed': {
       const { id } = p as { id: string }
       delete state.sessions[id]
+      delete state.summaries[id]
       for (const m of Object.values(state.messages)) if (m.sessionId === id) delete state.messages[m.id]
       for (const t of Object.values(state.tools)) if (t.sessionId === id) delete state.tools[t.callId]
       for (const t of Object.values(state.tasks)) if (t.sessionId === id) delete state.tasks[t.id]
@@ -141,6 +150,7 @@ export function applyEvent(state: State, ev: HarnessEvent): void {
       const snap = p as Partial<Omit<State, 'seq'>>
       Object.assign(state, {
         sessions: snap.sessions ?? {},
+        summaries: snap.summaries ?? {},
         messages: snap.messages ?? {},
         tools: snap.tools ?? {},
         tasks: snap.tasks ?? {},
@@ -214,6 +224,7 @@ export class EventStore {
     if (this.lines < maxLines) return
     const snap: Omit<State, 'seq'> = {
       sessions: this.state.sessions,
+      summaries: this.state.summaries,
       messages: this.state.messages,
       tools: this.state.tools,
       tasks: this.state.tasks,
@@ -247,7 +258,8 @@ export class EventStore {
     applyEvent(this.state, ev)
     appendFileSync(this.logPath, `${JSON.stringify(ev)}\n`, 'utf8')
     this.lines += 1
-    this.broadcast(ev)
+    // 摘要是 daemon 内部的派生状态，不向客户端广播。
+    if (type !== 'session.summary') this.broadcast(ev)
     return ev
   }
 

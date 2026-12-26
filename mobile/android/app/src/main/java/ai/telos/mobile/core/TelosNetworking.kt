@@ -14,6 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.URI
@@ -394,25 +395,27 @@ class TelosApiClient(
         requestRaw(path, method, jsonBody, timeoutSec)
     }
 
+    // Keep the pairing cookie scoped to the configured host even for absolute attachment URLs.
     suspend fun fetchAuthorizedBytes(pathOrUrl: String, timeoutSec: Long = 15): ByteArray =
         withContext(Dispatchers.IO) {
-            if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
-                val b = Request.Builder()
-                    .url(pathOrUrl)
-                    .header("User-Agent", TelosUrlPolicy.NATIVE_USER_AGENT)
-                    .get()
-                val grant = vault.loadSessionGrant()
-                if (!grant.isNullOrEmpty()) {
-                    b.header("Cookie", "telos_session=${URLEncoder.encode(grant, "UTF-8")}")
+            val base = origin.toHttpUrl()
+            val url = base.resolve(pathOrUrl) ?: throw TelosApiError.InvalidUrl()
+            val sameHost = url.scheme == base.scheme && url.host == base.host && url.port == base.port
+            if (!sameHost && url.scheme != "https") throw TelosApiError.InvalidUrl()
+            val request = Request.Builder().url(url).header("User-Agent", TelosUrlPolicy.NATIVE_USER_AGENT)
+            if (sameHost) {
+                vault.loadSessionGrant()?.takeIf { it.isNotEmpty() }?.let {
+                    request.header("Cookie", "telos_session=" + URLEncoder.encode(it, "UTF-8"))
                 }
-                val client = sharedHttpClient.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS).build()
-                client.newCall(b.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-                    resp.body?.bytes() ?: ByteArray(0)
-                }
-            } else {
-                val rel = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
-                requestRaw(rel, "GET", null, timeoutSec)
+            }
+            val client = sharedHttpClient.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS)
+                .followRedirects(false).followSslRedirects(false).build()
+            client.newCall(request.build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP " + resp.code)
+                val body = resp.body ?: return@withContext ByteArray(0)
+                val limit = 24L * 1024 * 1024
+                if (body.contentLength() > limit || body.source().request(limit + 1)) throw IOException("图片过大")
+                body.bytes()
             }
         }
 }

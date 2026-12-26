@@ -174,39 +174,8 @@ extension JSONEncoder {
 
 // MARK: - Core Domain Protocol Models (aligned with src/shared/protocol.ts)
 
-enum BudgetPreset: String, Codable, CaseIterable, Identifiable, Sendable {
-    case saver
-    case balanced
-    case max
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .saver: return "省钱"
-        case .balanced: return "均衡"
-        case .max: return "全力"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .saver: return "优先轻量高速模型，严格控制步数与开销"
-        case .balanced: return "主对话使用默认主力模型，子代理自动高性价比分流"
-        case .max: return "主对话升级高阶推理模型，放宽多步深挖上限"
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .saver: return "leaf.fill"
-        case .balanced: return "dial.medium.fill"
-        case .max: return "bolt.fill"
-        }
-    }
-}
-
 struct TelosSession: Codable, Equatable, Identifiable, Sendable {
+    var branchContext: String? = nil
     let id: String
     var title: String
     let createdAt: Double
@@ -345,7 +314,6 @@ struct TaskAllocation: Codable, Equatable, Sendable {
     var modelId: String?
     var modelTier: String
     var resourceIds: [String]
-    var maxSteps: Int
     var maxTokens: Int?
     var rationale: String?
 }
@@ -518,10 +486,11 @@ struct TelosSchedule: Codable, Equatable, Identifiable, Sendable {
     var prompt: String
     var cron: String
     var enabled: Bool
-    var budgetPreset: BudgetPreset?
     var sessionId: String?
     var lastRunAt: Double?
     var nextRunAt: Double?
+    var missedAt: Double? = nil
+    var timeZone: String? = nil
     var lastStatus: String // "idle" | "running" | "ok" | "error"
     var lastError: String?
     var runCount: Int
@@ -607,7 +576,6 @@ struct DaemonMeta: Codable, Equatable, Sendable {
     var provider: String
     var model: String
     var approval: String
-    var budgetPreset: BudgetPreset
     var workspace: String
     var startedAt: Double
     var assistantName: String?
@@ -844,6 +812,8 @@ struct RelayTunnelStatus: Codable, Equatable, Sendable {
 }
 
 struct BrowserStatusInfo: Codable, Equatable, Sendable {
+    var engine: String?
+    var supported: Bool?
     var available: Bool
     var path: String?
 }
@@ -856,9 +826,7 @@ struct SettingsState: Codable, Equatable, Sendable {
     var defaultModelId: String?
     var externalServers: [ExternalServerView]
     var browser: BrowserStatusInfo
-    var budgetPreset: BudgetPreset
     var approval: String // "ask" | "auto"
-    var maxSteps: Int
     var accessTokenEnabled: Bool
     var accessTokenMask: String
     var lanEnabled: Bool
@@ -877,9 +845,7 @@ struct SettingsPatch: Encodable, Sendable {
     var defaultModelId: String?
     var encodeNullDefaultModel: Bool = false
     var externalServers: [ExternalServerInput]?
-    var budgetPreset: BudgetPreset?
     var approval: String?
-    var maxSteps: Int?
     var accessToken: String?
     var lanEnabled: Bool?
     var publicUrl: String?
@@ -888,7 +854,7 @@ struct SettingsPatch: Encodable, Sendable {
     var relayAuthToken: String?
 
     enum CodingKeys: String, CodingKey {
-        case models, defaultModelId, externalServers, budgetPreset, approval, maxSteps
+        case models, defaultModelId, externalServers, approval
         case accessToken, lanEnabled, publicUrl, relayEnabled, relayServerUrl, relayAuthToken
     }
 
@@ -901,9 +867,7 @@ struct SettingsPatch: Encodable, Sendable {
             try c.encode(defaultModelId, forKey: .defaultModelId)
         }
         if let externalServers { try c.encode(externalServers, forKey: .externalServers) }
-        if let budgetPreset { try c.encode(budgetPreset, forKey: .budgetPreset) }
         if let approval { try c.encode(approval, forKey: .approval) }
-        if let maxSteps { try c.encode(maxSteps, forKey: .maxSteps) }
         if let accessToken { try c.encode(accessToken, forKey: .accessToken) }
         if let lanEnabled { try c.encode(lanEnabled, forKey: .lanEnabled) }
         if let publicUrl { try c.encode(publicUrl, forKey: .publicUrl) }
@@ -942,20 +906,19 @@ struct BrowserFocusedInput: Codable, Equatable, Sendable {
     var domain: String?
 }
 
-struct BrowserCookieInput: Codable, Equatable, Sendable {
-    var name: String
-    var value: String
-    var domain: String
-    var path: String
-    var secure: Bool
-    var httpOnly: Bool
-    var sameSite: String?
-    var expires: Double?
+struct BrowserTaskItem: Codable, Equatable, Sendable, Identifiable {
+    var id: String
+    var title: String
+    var sessionId: String
 }
 
 struct LiveBrowserState: Codable, Equatable, Sendable {
     var available: Bool
     var active: Bool
+    var taskId: String?
+    var tasks: [BrowserTaskItem]?
+    var macControl: Bool?
+    var needsVerification: Bool?
     var controlMode: String // "agent" | "user"
     var url: String
     var title: String
@@ -978,8 +941,7 @@ struct LiveBrowserActionPayload: Encodable, Sendable {
     var submit: Bool?
     var key: String?
     var deltaY: Double?
-    var cookies: [BrowserCookieInput]?
-    var autoHandback: Bool?
+    var taskId: String?
 }
 
 // MARK: - Realtime WebSocket Envelope
@@ -1049,9 +1011,7 @@ struct PortableCredentialsBundle: Decodable, Sendable {
     let defaultModelId: String?
     let externalServers: [PortableExternalServer]
     let resourceSecrets: [String: String]?
-    let budgetPreset: BudgetPreset
     let approval: String
-    let maxSteps: Int
 }
 
 struct StandaloneMergeResourceItem: Encodable, Sendable {

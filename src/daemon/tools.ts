@@ -1,13 +1,15 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { config } from './config'
+import followUpPolicy from '../shared/followups.cjs'
+import { getAttachmentById, MAX_UPLOAD_BYTES, saveChatImage } from './attachments'
 import type {
+  Attachment,
   BlockerCode,
-  BudgetPreset,
   CostTier,
   GenerativeUIPayload,
   Resource,
@@ -23,7 +25,7 @@ import type {
   UpdateSpaceDataBody,
   UpsertSpaceBody,
 } from '../shared/protocol'
-import { browserAct, browserClose, browserOpen, browserScreenshot, type BrowserActAction } from './browser'
+import { guardBrowserAction, browserAct, browserClose, browserOpen, browserScreenshot, type BrowserActAction } from './browser'
 import { callExternalTool, probeExternalServer } from './mcp-client'
 import type { ToolSchema } from './provider'
 import { maskResourceSecret } from './resource-secrets'
@@ -31,6 +33,7 @@ import { getExternalServerById, recordExternalProbe } from './settings'
 
 export interface ToolResult {
   text: string
+  attachments?: Attachment[]
   ui?: GenerativeUIPayload
 }
 
@@ -47,6 +50,7 @@ export interface ToolContext {
   workspace: string
   agent?: RunAgent
   isBackground?: boolean
+  signal?: AbortSignal
   requestApproval(input: {
     tool: string
     title: string
@@ -134,11 +138,10 @@ export interface ToolContext {
     prompt: string
     cron: string
     enabled?: boolean
-    budgetPreset?: BudgetPreset | null
   }): Schedule
   updateSchedule(
     id: string,
-    patch: { name?: string; prompt?: string; cron?: string; enabled?: boolean; budgetPreset?: BudgetPreset | null },
+    patch: { name?: string; prompt?: string; cron?: string; enabled?: boolean },
   ): Schedule
   deleteSchedule(id: string): void
   listSpaces(): SpaceSummary[]
@@ -201,7 +204,6 @@ function extractDynamicFields(raw: unknown): Record<string, string> | undefined 
   }
   return Object.keys(out).length > 0 ? out : undefined
 }
-const BUDGET_PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
 
 function schema(props: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
   return { type: 'object', properties: props, required, additionalProperties: false }
@@ -277,30 +279,107 @@ async function assertPublicFetchTarget(parsed: URL): Promise<void> {
   }
 }
 
+async function fetchPublic(url: string, externalSignal?: AbortSignal): Promise<Response> {
+  let current = new URL(url)
+  const timeout = AbortSignal.timeout(15_000)
+  const signal = externalSignal ? AbortSignal.any([timeout, externalSignal]) : timeout
+  for (let hop = 0; hop < 5; hop++) {
+    if (!['http:', 'https:'].includes(current.protocol) || current.username || current.password) {
+      throw new Error('仅支持不含账号密码的 HTTP/HTTPS 地址')
+    }
+    await assertPublicFetchTarget(current)
+    const response = await fetch(current.toString(), {
+      headers: { 'user-agent': 'Telos/' + config.version },
+      redirect: 'manual',
+      signal,
+    })
+    if (response.ok) return response
+    await response.body?.cancel()
+    const location = response.headers.get('location')
+    if (response.status < 300 || response.status >= 400 || !location) {
+      throw new Error('HTTP ' + response.status + ' ' + response.statusText)
+    }
+    current = new URL(location, current)
+  }
+  throw new Error('重定向次数过多')
+}
+
+async function chatImage(source: string, workspace: string): Promise<Attachment> {
+  const tooLarge = '单张图片不能超过 10 MB'
+  if (/^https?:\/\//i.test(source)) {
+    const response = await fetchPublic(source)
+    if (!response.body) throw new Error('图片内容为空')
+    if (Number(response.headers.get('content-length')) > MAX_UPLOAD_BYTES) {
+      await response.body.cancel()
+      throw new Error(tooLarge)
+    }
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > MAX_UPLOAD_BYTES) throw new Error(tooLarge)
+        chunks.push(value)
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+    }
+    return saveChatImage(basename(new URL(source).pathname), Buffer.concat(chunks, size))
+  }
+  const id = source.match(/^(?:\/api\/attachments\/)?(att_[\w-]+)$/)?.[1]
+  const existing = id ? getAttachmentById(id) : null
+  if (id && !existing) throw new Error('找不到图片附件')
+  const target = safePath(workspace, existing?.workspacePath ?? source)
+  const info = await stat(target)
+  if (!info.isFile()) throw new Error('请选择图片文件')
+  if (info.size > MAX_UPLOAD_BYTES) throw new Error(tooLarge)
+  return saveChatImage(existing?.name ?? basename(target), await readFile(target), existing ?? undefined)
+}
+
 function runShell(
-  command: string,
-  cwd: string,
-  timeoutMs: number,
-  extraEnv?: Record<string, string>,
+  command: string, cwd: string, timeoutMs: number, extraEnv?: Record<string, string>, signal?: AbortSignal,
 ): Promise<string> {
   const isWin = process.platform === 'win32'
   const file = isWin ? 'powershell.exe' : '/bin/bash'
   const args = isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command]
   const env = extraEnv && Object.keys(extraEnv).length > 0 ? { ...process.env, ...extraEnv } : process.env
   return new Promise((resolvePromise, reject) => {
-    execFile(
-      file,
-      args,
-      { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env },
-      (error, stdout, stderr) => {
-        const out = `${stdout}${stderr}`.trim()
-        if (error) {
-          reject(new Error(out || error.message))
-          return
-        }
-        resolvePromise(out || '(无输出)')
-      },
-    )
+    if (signal?.aborted) { reject(new Error('已取消')); return }
+    const child = spawn(file, args, { cwd, env, windowsHide: true, detached: !isWin, stdio: ['ignore', 'pipe', 'pipe'] })
+    let output = ''
+    let bytes = 0
+    let failure: Error | undefined
+    const terminate = (reason: string) => {
+      if (failure) return
+      failure = new Error(reason)
+      // Kill the process group, not just bash; a long-running CLI often has children.
+      try {
+        if (!isWin && child.pid) process.kill(-child.pid, 'SIGKILL')
+        else child.kill('SIGKILL')
+      } catch { child.kill('SIGKILL') }
+    }
+    const onAbort = () => terminate('已取消终端命令')
+    const timer = setTimeout(() => terminate('终端命令超时'), timeoutMs)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort) }
+    const append = (chunk: Buffer) => {
+      bytes += chunk.length
+      if (bytes > 4 * 1024 * 1024) terminate('终端输出超出限制')
+      else output += chunk.toString()
+    }
+    child.stdout.on('data', append)
+    child.stderr.on('data', append)
+    child.once('error', error => { cleanup(); reject(error) })
+    child.once('close', code => {
+      cleanup()
+      const out = output.trim()
+      if (failure) reject(failure)
+      else if (code !== 0) reject(new Error(out || `命令退出：${code}`))
+      else resolvePromise(out || '(无输出)')
+    })
   })
 }
 
@@ -317,7 +396,7 @@ async function execBashTool(args: Record<string, unknown>, ctx: ToolContext, too
     detail: `${command}\n\ncwd: ${cwd}`,
   })
   if (!ok) throw new Error('用户拒绝执行命令')
-  const out = await runShell(command, cwd, timeoutMs, ctx.getInjectedResourceEnv())
+  const out = await runShell(command, cwd, timeoutMs, ctx.getInjectedResourceEnv(), ctx.signal)
   return { text: out.slice(0, 12_000) }
 }
 
@@ -398,38 +477,8 @@ export const coreExecutionTools: ToolDef[] = [
     description: '快速抓取公开静态网页并返回纯文本（最多 12KB）。遇到需要 JS 渲染或登录态的动态页面请用 browser_open。',
     effect: 'read',
     parameters: schema({ url: { type: 'string' } }, ['url']),
-    async run(args) {
-      const url = str(args.url, 'url').trim()
-      let parsed: URL
-      try {
-        parsed = new URL(url)
-      } catch {
-        throw new Error(`非法 URL：${url}`)
-      }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error(`仅支持 http/https 协议：${parsed.protocol}`)
-      }
-      await assertPublicFetchTarget(parsed)
-      let currentUrl = parsed
-      let res: Response | null = null
-      for (let hop = 0; hop < 5; hop++) {
-        res = await fetch(currentUrl.toString(), {
-          headers: { 'user-agent': `Telos/${config.version}` },
-          redirect: 'manual',
-          signal: AbortSignal.timeout(15_000),
-        })
-        if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-          currentUrl = new URL(res.headers.get('location')!, currentUrl)
-          if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
-            throw new Error(`重定向至不支持的协议：${currentUrl.protocol}`)
-          }
-          await assertPublicFetchTarget(currentUrl)
-          continue
-        }
-        break
-      }
-      if (!res) throw new Error('请求未返回响应')
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
+    async run(args, ctx) {
+      const res = await fetchPublic(str(args.url, 'url').trim(), ctx.signal)
       const raw = await res.text()
       const plain = raw
         .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -443,18 +492,18 @@ export const coreExecutionTools: ToolDef[] = [
   {
     name: 'browser_open',
     description:
-      '用本机持久化真实浏览器打开并渲染网页（保留登录态、支持动态 JS/SPA），返回页面正文及带确定性 @eN 引用的无障碍可交互元素快照。',
+      '用当前浏览器配置 直接打开任意 HTTP/HTTPS 网页或搜索结果页（保留登录态、支持动态 JS/SPA），返回页面正文及带确定性 @eN 引用的无障碍可交互元素快照。',
     effect: 'read',
     parameters: schema({ url: { type: 'string', description: '完整 http/https 网页地址' } }, ['url']),
-    async run(args) {
-      const text = await browserOpen(str(args.url, 'url'))
+    async run(args, ctx) {
+      const text = await browserOpen(str(args.url, 'url'), ctx)
       return { text }
     },
   },
   {
     name: 'browser_act',
     description:
-      '基于无障碍快照中的 @eN 引用（如 "@e1"）精准操控实时浏览器：支持 click（点击 @eN 或文字）、fill（清空并填入输入框，完美支持 React/Vue 表单）、select（选择下拉框）、key（按键）、scroll（滚动）、wait（等待文本或渲染）、snapshot/read（重新获取最新 @eN 快照）。遇到登录墙或二次验证时提示用户打开「实时浏览器」使用钥匙串登录或接管操作。',
+      '基于无障碍快照中的 @eN 引用（如 "@e1"）精准操控实时浏览器：支持 click（点击 @eN 或文字）、fill（清空并填入输入框，完美支持 React/Vue 表单）、select（选择下拉框）、key（按键）、scroll（滚动）、wait（等待文本或渲染）、snapshot/read（重新获取最新 @eN 快照）。遇到登录墙或二次验证时提示用户打开「实时浏览器」接管操作。new_tab 的 text 为网址，switch_tab 的 text 为 tabs 返回的标签，upload/download 需指定 ref 和 path。',
     effect: 'write',
     parameters: schema(
       {
@@ -472,11 +521,12 @@ export const coreExecutionTools: ToolDef[] = [
             'type',
             'key',
             'scroll',
-            'read',
+            'read','back','forward','reload','new_tab','switch_tab','close_tab','tabs','upload','download',
           ],
           description:
             '推荐优先用 click（配 ref="@eN"）和 fill（配 ref="@eN" + text）；页面变化后用 snapshot 刷新 @eN 引用',
         },
+        path: { type:'string',description:'上传或下载文件的工作区相对路径' },
         ref: { type: 'string', description: '快照中的元素引用，如 "@e1" 或 "e1"（强烈推荐优先使用）' },
         text: { type: 'string', description: 'fill/type 要填写的文本、select 的选项名、wait 等待出现的文字，或 click_text 的目标文字' },
         selector: { type: 'string', description: '可选：备用 CSS 选择器（优先用 ref）' },
@@ -491,16 +541,21 @@ export const coreExecutionTools: ToolDef[] = [
     ),
     async run(args, ctx) {
       const action = str(args.action, 'action') as BrowserActAction
-      const isReadOnly = action === 'read' || action === 'snapshot' || action === 'scroll' || action === 'wait'
-      if (!isReadOnly) {
+      const guard=guardBrowserAction(ctx)
+      const browsing = ['read', 'tabs', 'snapshot', 'scroll', 'wait', 'new_tab', 'switch_tab']
+      if (!browsing.includes(action)) {
         const ok = await ctx.requestApproval({
-          tool: 'browser_act',
+          tool: 'browser_act', alwaysAsk: true,
           title: `浏览器操作：${action}${typeof args.ref === 'string' ? ` (${args.ref})` : ''}`,
           detail: JSON.stringify(args, null, 2),
         })
         if (!ok) throw new Error('用户拒绝浏览器交互操作')
       }
+      guard()
+      const file=action==='upload'||action==='download'?safePath(ctx.workspace,str(args.path,'path')):undefined
+      if(file && action==='download' && existsSync(file)) throw Error('请指定未使用的文件名')
       const text = await browserAct({
+        file,
         action,
         ...(typeof args.ref === 'string' ? { ref: args.ref } : {}),
         ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
@@ -511,17 +566,17 @@ export const coreExecutionTools: ToolDef[] = [
         ...(typeof args.deltaY === 'number' ? { deltaY: args.deltaY } : {}),
         ...(typeof args.waitMs === 'number' ? { waitMs: args.waitMs } : {}),
         ...(typeof args.submit === 'boolean' ? { submit: args.submit } : {}),
-      })
+      }, ctx)
       return { text }
     },
   },
   {
     name: 'browser_close',
-    description: '网页查阅或自动化操作完成后主动关闭内置无头浏览器，释放内存并节省流量。',
+    description: '网页查阅或自动化操作完成后主动释放当前浏览器任务页面，释放内存并节省流量。',
     effect: 'read',
     parameters: schema({}, []),
-    async run() {
-      const text = await browserClose()
+    async run(_args, ctx) {
+      const text = await browserClose(ctx)
       return { text }
     },
   },
@@ -534,7 +589,7 @@ export const coreExecutionTools: ToolDef[] = [
         url: { type: 'string', description: '完整 http/https 网页地址' },
         path: { type: 'string', description: '相对工作区的输出路径，如 screenshots/page.png' },
         width: { type: 'number', description: '可选：视口宽度，默认 1440' },
-        height: { type: 'number', description: '可选：视口高度，默认 900' },
+        height: { type: 'number', description: '兼容参数，保持任务页面实际比例' },
       },
       ['url', 'path'],
     ),
@@ -542,7 +597,7 @@ export const coreExecutionTools: ToolDef[] = [
       const url = str(args.url, 'url')
       const target = safePath(ctx.workspace, str(args.path, 'path'))
       const ok = await ctx.requestApproval({
-        tool: 'browser_screenshot',
+        tool: 'browser_screenshot', alwaysAsk: true,
         title: `网页截图到 ${relative(ctx.workspace, target)}`,
         detail: `URL: ${url}\n输出：${target}`,
       })
@@ -551,7 +606,7 @@ export const coreExecutionTools: ToolDef[] = [
         url,
         target,
         typeof args.width === 'number' ? args.width : 1440,
-        typeof args.height === 'number' ? args.height : 900,
+        typeof args.height === 'number' ? args.height : 900, ctx,
       )
       return { text: `已保存网页截图：${relative(ctx.workspace, target)}` }
     },
@@ -623,6 +678,34 @@ export const coreExecutionTools: ToolDef[] = [
 /* ── 主脑专属协调、记忆、跨设备/并行子代理与定时工具 ────────── */
 
 export const mainOnlyTools: ToolDef[] = [
+  {
+    name: 'follow_up',
+    description: '管理主动跟进。track 新建或更新，close 结束。用相同简短 topic 关联后续回复。track 必填 known（已知）、missing（待确认）、hours（多少小时后复查），有对应事务时带 taskId。只有重要、临期或受阻才标 important。',
+    effect: 'write',
+    parameters: schema({
+      action: { type: 'string', enum: ['track', 'close'] }, topic: { type: 'string' },
+      known: { type: 'string' }, missing: { type: 'string' }, hours: { type: 'number' },
+      important: { type: 'boolean' }, taskId: { type: 'string' },
+    }, ['action', 'topic']),
+    async run(args) {
+      const error = followUpPolicy.validate(args)
+      if (error) throw new Error(error)
+      // The successful tool event itself is the durable record, also synced to iOS.
+      return { text: args.action === 'close' ? '已结束跟进' : '已记录，届时仅在值得询问时主动联系' }
+    },
+  },
+  {
+    name: 'send_image',
+    description: '把一张图片附到当前聊天的最终回复，支持 PNG/JPEG/GIF/WebP，单张最大 10 MB。多张请分别调用。只发送用户需要的图片。',
+    effect: 'write',
+    parameters: schema({
+      source: { type: 'string', description: '图片的工作区路径、公开 HTTP/HTTPS 图片直链，或已有附件 ID（att_ 开头）。不要传 Base64。' },
+    }, ['source']),
+    async run(args, ctx) {
+      const image = await chatImage(str(args.source, 'source').trim(), ctx.workspace)
+      return { text: '已附上图片 ' + image.name + '，最终回复无需重复链接。', attachments: [image] }
+    },
+  },
   {
     name: 'memory_read',
     description:
@@ -980,7 +1063,7 @@ export const mainOnlyTools: ToolDef[] = [
   {
     name: 'spawn_subagents',
     description:
-      '并发启动 1 个或多个子代理执行「互不干扰的多路并行任务」「跨物理设备（公司电脑/云服务器 dev-*）多步任务」或「超长链路独立重活」。日常单线本机操作请直接用 bash / fs_* / browser_* 自己完成，不要滥用子代理。子代理会自动继承近期对话摘要，算力档位由系统自动路由。',
+      '并发启动 1 个或多个子代理执行「互不干扰的多路并行任务」「跨物理设备（公司电脑/云服务器 dev-*）多步任务」或「超长链路独立重活」。日常单线本机操作请直接用 bash / fs_* / browser_* 自己完成，不要滥用子代理。子代理会自动继承近期对话摘要，使用当前默认模型。',
     effect: 'write',
     parameters: schema(
       {
@@ -1071,22 +1154,16 @@ export const mainOnlyTools: ToolDef[] = [
         name: { type: 'string', description: '定时任务名称，如「每日早报」' },
         prompt: { type: 'string', description: '每次触发时要交给助手执行的完整自包含指令' },
         cron: { type: 'string', description: '标准 5 位 cron 表达式（分 时 日 月 周）' },
-        budgetPreset: { type: 'string', enum: BUDGET_PRESETS, description: '可选：该定时任务专用算力档位' },
         enabled: { type: 'boolean', description: '是否立即启用，默认 true' },
       },
       ['name', 'prompt', 'cron'],
     ),
     async run(args, ctx) {
-      const preset =
-        typeof args.budgetPreset === 'string' && BUDGET_PRESETS.includes(args.budgetPreset as BudgetPreset)
-          ? (args.budgetPreset as BudgetPreset)
-          : null
       const sc = ctx.createSchedule({
         name: str(args.name, 'name'),
         prompt: str(args.prompt, 'prompt'),
         cron: str(args.cron, 'cron'),
         enabled: typeof args.enabled === 'boolean' ? args.enabled : true,
-        budgetPreset: preset,
       })
       return {
         text: `已创建定时任务 ${sc.id}「${sc.name}」（cron: ${sc.cron}，下次执行：${sc.nextRunAt ? new Date(sc.nextRunAt).toLocaleString('zh-CN') : '—'}）`,
@@ -1115,7 +1192,6 @@ export const mainOnlyTools: ToolDef[] = [
         prompt: { type: 'string' },
         cron: { type: 'string' },
         enabled: { type: 'boolean' },
-        budgetPreset: { type: 'string', enum: BUDGET_PRESETS },
       },
       ['id'],
     ),
@@ -1125,9 +1201,6 @@ export const mainOnlyTools: ToolDef[] = [
         ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
         ...(typeof args.cron === 'string' ? { cron: args.cron } : {}),
         ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
-        ...(typeof args.budgetPreset === 'string' && BUDGET_PRESETS.includes(args.budgetPreset as BudgetPreset)
-          ? { budgetPreset: args.budgetPreset as BudgetPreset }
-          : {}),
       })
       return {
         text: `已更新定时任务 ${sc.id}「${sc.name}」（${sc.enabled ? '启用' : '暂停'}，cron: ${sc.cron}）`,
@@ -1507,7 +1580,7 @@ export const mainOnlyTools: ToolDef[] = [
           ? args.promptToRun.trim()
           : undefined
       const side = ctx.createSideChat({ title, initialMessage, promptToRun })
-      const preview = initialMessage || (promptToRun ? `正在围绕「${title}」准备首轮内容…` : '独立上下文旁聊 · 点击即可进入深聊')
+      const preview = initialMessage || (promptToRun ? `正在围绕「${title}」准备首轮内容…` : '已承接近期对话 · 点击进入旁聊')
       const isForeground = !ctx.isBackground && (ctx.agent ?? 'dispatcher') === 'dispatcher'
       return {
         text: `已创建旁聊「${side.title}」（id=${side.id}）${promptToRun ? '，并已在该旁聊中启动首轮回复' : ''}`,

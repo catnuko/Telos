@@ -336,7 +336,7 @@ test('discoverGatewayModels and discoverMcpModels fetch & merge gateway /v1/mode
       assert.equal(mcpOnly.models.length, 3)
       assert.equal(mcpOnly.models[0]?.source, 'mcp')
 
-      const store = new EventStore(join(dir, 'events.jsonl'), join(dir, 'snapshot.json'))
+      const store = new EventStore()
       const engine = new Engine(store)
       const app = await createTelosServer(engine)
       try {
@@ -383,4 +383,43 @@ test('discoverGatewayModels and discoverMcpModels fetch & merge gateway /v1/mode
   config.externalServers = prevExternal
   config.accessToken = prevToken
   rmSync(dir, { recursive: true, force: true })
+})
+
+test('history requests use bounded, tool-free JSON and reject truncated summaries for both protocols', async () => {
+  const bodies: Record<string, unknown>[] = []
+  let truncated = false
+  await withMockServer(
+    (req, body, res) => {
+      bodies.push(JSON.parse(body))
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(req.url?.endsWith('/messages')
+        ? { content: [{ type: 'text', text: '历史摘要' }], stop_reason: truncated ? 'max_tokens' : 'end_turn' }
+        : { choices: [{ message: { content: '历史摘要' }, finish_reason: truncated ? 'length' : 'stop' }] }))
+    },
+    async baseUrl => {
+      for (const [protocol, model] of [['openai', 'mock'], ['openai', 'gpt-5'], ['anthropic', 'mock']] as const) {
+        const endpoint: ModelEndpointConfig = {
+          id: 'summary', name: 'mock', protocol, baseUrl, apiKey: '', model, tier: 'fast', enabled: true,
+        }
+        const stream = protocol === 'openai' ? streamOpenAI : streamAnthropic
+        for (truncated of [false, true]) {
+          let text = ''
+          for await (const ev of stream(endpoint, {
+            kind: 'dispatcher', messages: [{ role: 'user', content: '待摘要' }], tools: [],
+            signal: new AbortController().signal, stream: false, maxOutputTokens: 480,
+          })) {
+            if (ev.type === 'text') text += ev.text
+          }
+          assert.equal(text, truncated ? '' : '历史摘要')
+        }
+      }
+    },
+  )
+  assert.equal(bodies.length, 6)
+  for (const body of bodies) {
+    assert.equal(body.model === 'gpt-5' ? body.max_completion_tokens : body.max_tokens, 480)
+    assert.equal(body.stream, false)
+    assert.equal(body.stream_options, undefined)
+    assert.equal(body.tools, undefined)
+  }
 })

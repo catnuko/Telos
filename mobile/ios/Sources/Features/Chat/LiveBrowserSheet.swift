@@ -1,6 +1,6 @@
 import SwiftUI
 import UIKit
-import WebKit
+
 
 struct LiveBrowserSheet: View {
     @Bindable var store: TelosStore
@@ -11,7 +11,10 @@ struct LiveBrowserSheet: View {
     @State private var urlInput: String = ""
     @State private var typeInput: String = ""
     @State private var manualInputBarOpen: Bool = false
-    @State private var showKeychainLoginSheet: Bool = false
+    @State private var fetchingFrame = false
+    @State private var quality = 85
+    @State private var lastChange = Date.distantPast
+    @State private var displayedTask: String?
     @State private var zoomScale: CGFloat = 1.0
     @State private var zoomCommand: ZoomCommand?
     @State private var lastTapMarker: TapMarker?
@@ -22,7 +25,15 @@ struct LiveBrowserSheet: View {
     @FocusState private var webInputFocused: Bool
 
     private var isUserControl: Bool {
-        store.liveBrowser?.controlMode == "user"
+        store.liveBrowser?.controlMode == "user" && store.liveBrowser?.macControl != true
+    }
+
+    private var browserStatusText: String {
+        guard store.isPaired else { return "请先连接主机" }
+        guard let browser = store.liveBrowser else { return "正在获取浏览器状态…" }
+        if browser.macControl == true { return "等待主机交还控制权" }
+        guard browser.available else { return "主机实时浏览器不可用" }
+        return browser.active ? "正在同步实时浏览器画面…" : "主机浏览器当前未打开页面"
     }
 
     private var isBrowserActive: Bool {
@@ -41,6 +52,13 @@ struct LiveBrowserSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
+                if store.liveBrowser?.macControl == true {
+                    Text("主机正在操作，请在主机浏览器中交还").font(.footnote)
+                } else if let problem = store.liveBrowser?.error {
+                    Text(problem).font(.footnote).foregroundStyle(.orange)
+                } else if store.liveBrowser?.needsVerification == true {
+                    Text("网站需要登录或验证，请接管当前任务").font(.footnote).foregroundStyle(.orange)
+                }
                 // Address & Navigation Controls (Liquid Glass Cluster)
                 TelosGlassCluster(spacing: 8) {
                     HStack(spacing: 8) {
@@ -114,7 +132,7 @@ struct LiveBrowserSheet: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Color.black.opacity(0.94))
 
-                    if let img = frameImage {
+                    if let img = frameImage, displayedTask == store.liveBrowser?.taskId, store.liveBrowser?.macControl != true {
                         ZoomableBrowserCanvasView(
                             image: img,
                             isUserControl: isUserControl,
@@ -124,6 +142,10 @@ struct LiveBrowserSheet: View {
                                 if abs(nextScale - zoomScale) > 0.01 {
                                     zoomScale = nextScale
                                 }
+                            },
+                            onScroll: { delta in
+                                guard isUserControl, !isActing else { return }
+                                Task { await performActionAndRefresh(.init(action: "scroll", deltaY: delta)) }
                             },
                             onTapContent: { xRatio, yRatio in
                                 handleCanvasTap(xRatio: xRatio, yRatio: yRatio)
@@ -135,10 +157,10 @@ struct LiveBrowserSheet: View {
                             Image(systemName: "globe.americas.fill")
                                 .font(.system(size: 38))
                                 .foregroundStyle(.white.opacity(0.5))
-                            Text(isBrowserActive ? "正在同步实时浏览器画面…" : "电脑端受控浏览器当前未打开页面")
+                            Text(browserStatusText)
                                 .font(.footnote)
                                 .foregroundStyle(.white.opacity(0.75))
-                            Text("遇到 GitHub 等站点登录时，点击下方「钥匙串登录」可直接调用苹果保存的密码与二次验证码自动填充")
+                            Text(store.liveBrowser?.available == false ? "请在「设置 → 浏览器」查看主机支持情况。" : "遇到登录或验证时，请接管当前任务。")
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.45))
                                 .multilineTextAlignment(.center)
@@ -153,7 +175,7 @@ struct LiveBrowserSheet: View {
                                 Image(systemName: "hand.raised.fill")
                                     .font(.caption)
                                     .foregroundStyle(.orange)
-                                Text("当前为只读观察模式，请点下方「接管操作」或「钥匙串登录」")
+                                Text("当前为只读观察模式，请点下方「接管操作」")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.white)
                             }
@@ -231,7 +253,7 @@ struct LiveBrowserSheet: View {
                 .padding(.horizontal, 12)
                 .animation(.easeOut(duration: 0.2), value: observeModeHintVisible)
 
-                // Remote Takeover, Keychain Login & Smart Auto-Pop Input Controls (无易误触关闭叉号！)
+                // Remote takeover and page input (无易误触关闭叉号！)
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         Button {
@@ -242,6 +264,7 @@ struct LiveBrowserSheet: View {
                                 manualInputBarOpen = false
                                 Task {
                                     await performActionAndRefresh(LiveBrowserActionPayload(action: "handback"))
+                                    guard store.liveBrowser?.controlMode == "agent" else { return }
                                     store.showToast(level: "info", text: "已交还给助手，正在自动继续处理…")
                                     try? await Task.sleep(for: .milliseconds(320))
                                     dismiss()
@@ -260,16 +283,7 @@ struct LiveBrowserSheet: View {
                         }
                         .telosGlassButtonStyle(prominent: true)
                         .tint(isUserControl ? .orange : .accentColor)
-
-                        // 原生苹果钥匙串 + 2FA 验证码一键登录同步
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            showKeychainLoginSheet = true
-                        } label: {
-                            Label("钥匙串登录", systemImage: "key.fill")
-                                .font(.footnote.weight(.semibold))
-                        }
-                        .telosGlassButtonStyle()
+                        .disabled(store.liveBrowser?.macControl == true || isActing)
 
                         Spacer()
 
@@ -326,12 +340,16 @@ struct LiveBrowserSheet: View {
                             Label("前进一页", systemImage: "chevron.right")
                         }
 
-                        Button {
-                            showKeychainLoginSheet = true
-                        } label: {
-                            Label("用本机苹果钥匙串登录此网站", systemImage: "key.fill")
+                        ForEach(store.liveBrowser?.tasks ?? []) { item in
+                            Button(item.title) {
+                                Task {
+                                    guard let api = store.api else { return }
+                                    if let next: LiveBrowserState = try? await api.request(
+                                        path: "/api/live/browser/select", method: "POST", body: ["id": item.id]
+                                    ) { store.liveBrowser = next }
+                                }
+                            }
                         }
-
                         if isBrowserActive {
                             Divider()
                             Button(role: .destructive) {
@@ -344,7 +362,7 @@ struct LiveBrowserSheet: View {
                                     triggerZoom(to: 1.0)
                                 }
                             } label: {
-                                Label("关闭并释放后台浏览器", systemImage: "power")
+                                Label("结束当前 浏览器任务", systemImage: "power")
                             }
                         }
                     } label: {
@@ -356,14 +374,12 @@ struct LiveBrowserSheet: View {
                     Button("收起") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showKeychainLoginSheet) {
-                KeychainWebLoginSheet(
-                    initialURLString: currentTargetURLString,
-                    store: store,
-                    onSyncedAndHandedBack: {
-                        dismiss()
-                    }
-                )
+            .onChange(of: store.liveBrowser?.taskId) { _, _ in
+                frameImage = nil
+                typeInput = ""
+                lastLoadedFrameSeq = -1
+                manualInputBarOpen = false
+                triggerZoom(to: 1)
             }
             .task {
                 if let u = store.liveBrowser?.url, !u.isEmpty {
@@ -428,17 +444,6 @@ struct LiveBrowserSheet: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
-                if kind == "password" || kind == "otp" || focusedWebInput?.autocomplete == "username" {
-                    Button {
-                        webInputFocused = false
-                        showKeychainLoginSheet = true
-                    } label: {
-                        Label("调用苹果钥匙串自动填充", systemImage: "key.fill")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
             .padding(.horizontal, 4)
 
@@ -578,247 +583,52 @@ struct LiveBrowserSheet: View {
     private func performActionAndRefresh(_ payload: LiveBrowserActionPayload) async {
         isActing = true
         defer { isActing = false }
-        await store.performBrowserAction(payload)
+        var command = payload
+        if !["takeover", "handback", "open"].contains(command.action) {
+            guard let id = displayedTask, id == store.liveBrowser?.taskId else { return }
+            command.taskId = id
+        }
+        await store.performBrowserAction(command)
         await fetchLatestFrame(forceRefresh: false)
     }
 
     private func fetchLatestFrame(forceRefresh: Bool) async {
-        guard let api = store.api, store.liveBrowser?.active == true else { return }
-        let seq = store.liveBrowser?.frameSeq ?? 0
-        if !forceRefresh && seq == lastLoadedFrameSeq && frameImage != nil && store.liveBrowser?.loading != true {
-            return
-        }
-        let path = forceRefresh
-            ? "/api/live/browser/frame?refresh=1&seq=\(seq)"
-            : "/api/live/browser/frame?clientSeq=\(lastLoadedFrameSeq)&seq=\(seq)"
-        if let data = try? await api.fetchAuthorizedData(pathOrURL: path, timeout: 6),
-           !data.isEmpty,
-           let img = UIImage(data: data) {
+        guard !fetchingFrame, let api = store.api, let state = store.liveBrowser,
+              let id = state.taskId, state.active, state.macControl != true else { return }
+        fetchingFrame = true
+        defer { fetchingFrame = false }
+        let seq = forceRefresh || displayedTask != id ? -1 : lastLoadedFrameSeq
+        let path = "/api/live/browser/frame?taskId=\(id)&clientSeq=\(seq)&quality=\(quality)"
+        let start = Date()
+        if let (data, response) = try? await api.requestRaw(path: path, timeout: 6),
+           !data.isEmpty, let img = UIImage(data: data), store.liveBrowser?.taskId == id,
+           store.liveBrowser?.macControl != true {
+            lastChange = Date()
+            displayedTask = id
             frameImage = img
-            lastLoadedFrameSeq = store.liveBrowser?.frameSeq ?? seq
+            lastLoadedFrameSeq = Int(response.value(forHTTPHeaderField: "X-Telos-Frame-Seq") ?? "") ?? state.frameSeq
+            let elapsed = Date().timeIntervalSince(start)
+            quality = elapsed > 0.65 ? max(35, quality - 10) : min(90, quality + 3)
         }
     }
 
     private func pollFramesLoop() async {
-        // 首次打开面板时主动拉取一张最新画面
-        if store.liveBrowser?.active == true {
-            await fetchLatestFrame(forceRefresh: true)
-        }
+        var lastState = Date.distantPast
         while !Task.isCancelled {
-            if let api = store.api, !showKeychainLoginSheet {
+            if let api = store.api, Date().timeIntervalSince(lastState) >= 1.25 {
                 if let state: LiveBrowserState = try? await api.request(path: "/api/live/browser", timeout: 5) {
                     store.liveBrowser = state
-                }
-                if store.liveBrowser?.active == true && !isActing {
-                    // 仅当页面加载中或 frameSeq 变化时才传输新图片帧，静止页面零流量浪费
-                    let needForce = store.liveBrowser?.loading == true || frameImage == nil
-                    await fetchLatestFrame(forceRefresh: needForce)
+                    lastState = Date()
                 }
             }
-            try? await Task.sleep(for: .milliseconds(900))
-        }
-    }
-}
-
-// MARK: - Native iPhone WKWebView Keychain + 2FA TOTP Login & Cookie Sync Bridge
-
-private struct KeychainWebLoginSheet: View {
-    let initialURLString: String
-    @Bindable var store: TelosStore
-    let onSyncedAndHandedBack: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var currentURLString: String = ""
-    @State private var pageTitle: String = ""
-    @State private var isLoading: Bool = true
-    @State private var isSyncing: Bool = false
-    @State private var webHolder = KeychainWebViewHolder()
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                    Text("iPhone 本机安全登录：支持 Face ID 自动填充密码、通行密钥及苹果内置 6 位二次验证码，登录完成后点右上角同步给助手")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color(.secondarySystemGroupedBackground))
-
-                KeychainLoginWebViewRepresentable(
-                    initialURLString: initialURLString,
-                    holder: webHolder,
-                    currentURLString: $currentURLString,
-                    pageTitle: $pageTitle,
-                    isLoading: $isLoading
-                )
+            if store.liveBrowser?.macControl == true || !isBrowserActive || store.liveBrowser?.error != nil {
+                frameImage = nil
+                lastLoadedFrameSeq = -1
             }
-            .navigationTitle(pageTitle.isEmpty ? "钥匙串快捷登录" : pageTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .disabled(isSyncing)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await syncCookiesAndHandback() }
-                    } label: {
-                        if isSyncing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("同步并交还助手")
-                                .fontWeight(.semibold)
-                        }
-                    }
-                    .disabled(isSyncing)
-                }
-            }
-        }
-    }
-
-    private static func registrableSuffix(for host: String) -> String {
-        let clean = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        let parts = clean.split(separator: ".").map(String.init)
-        guard parts.count >= 2 else { return clean }
-        let twoPartTLDs: Set<String> = ["co.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "co.jp", "com.hk", "com.tw", "com.au"]
-        let lastTwo = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
-        if twoPartTLDs.contains(lastTwo), parts.count >= 3 {
-            return "\(parts[parts.count - 3]).\(lastTwo)"
-        }
-        return lastTwo
-    }
-
-    private func syncCookiesAndHandback() async {
-        isSyncing = true
-        defer { isSyncing = false }
-
-        let finalURL = webHolder.webView?.url?.absoluteString ?? (currentURLString.isEmpty ? initialURLString : currentURLString)
-        let targetHost = URL(string: finalURL)?.host?.lowercased() ?? URL(string: initialURLString)?.host?.lowercased() ?? ""
-        let rootDomain = Self.registrableSuffix(for: targetHost)
-
-        let allCookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        let matchedCookies: [BrowserCookieInput] = allCookies.compactMap { c in
-            let cookieHost = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            if !rootDomain.isEmpty {
-                let matches = cookieHost == rootDomain || cookieHost.hasSuffix(".\(rootDomain)") || targetHost.hasSuffix(".\(cookieHost)")
-                if !matches { return nil }
-            }
-            var sameSiteStr: String? = nil
-            if let policy = c.sameSitePolicy {
-                if policy == .sameSiteLax { sameSiteStr = "Lax" }
-                else if policy == .sameSiteStrict { sameSiteStr = "Strict" }
-            }
-            return BrowserCookieInput(
-                name: c.name,
-                value: c.value,
-                domain: c.domain,
-                path: c.path,
-                secure: c.isSecure,
-                httpOnly: c.isHTTPOnly,
-                sameSite: sameSiteStr,
-                expires: c.expiresDate?.timeIntervalSince1970
-            )
-        }
-
-        await store.performBrowserAction(
-            LiveBrowserActionPayload(
-                action: "sync_cookies",
-                url: finalURL,
-                cookies: matchedCookies,
-                autoHandback: true
-            )
-        )
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        store.showToast(level: "info", text: "已同步 \(matchedCookies.count) 项登录凭证并交还助手继续执行")
-        dismiss()
-        onSyncedAndHandedBack()
-    }
-}
-
-private final class KeychainWebViewHolder {
-    weak var webView: WKWebView?
-}
-
-private struct KeychainLoginWebViewRepresentable: UIViewRepresentable {
-    let initialURLString: String
-    let holder: KeychainWebViewHolder
-    @Binding var currentURLString: String
-    @Binding var pageTitle: String
-    @Binding var isLoading: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        cfg.allowsInlineMediaPlayback = true
-        cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
-
-        let wv = WKWebView(frame: .zero, configuration: cfg)
-        wv.navigationDelegate = context.coordinator
-        wv.uiDelegate = context.coordinator
-        wv.allowsBackForwardNavigationGestures = true
-        holder.webView = wv
-
-        if let u = URL(string: initialURLString) {
-            wv.load(URLRequest(url: u))
-        }
-        return wv
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        context.coordinator.parent = self
-    }
-
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        var parent: KeychainLoginWebViewRepresentable
-
-        init(parent: KeychainLoginWebViewRepresentable) {
-            self.parent = parent
-        }
-
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            DispatchQueue.main.async {
-                self.parent.isLoading = true
-                if let u = webView.url?.absoluteString {
-                    self.parent.currentURLString = u
-                }
-            }
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            DispatchQueue.main.async {
-                self.parent.isLoading = false
-                self.parent.currentURLString = webView.url?.absoluteString ?? self.parent.currentURLString
-                self.parent.pageTitle = webView.title ?? ""
-            }
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            DispatchQueue.main.async {
-                self.parent.isLoading = false
-            }
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let req = navigationAction.request.url {
-                webView.load(URLRequest(url: req))
-            }
-            return nil
+            if isBrowserActive && !isActing { await fetchLatestFrame(forceRefresh: frameImage == nil) }
+            let changing = Date().timeIntervalSince(lastChange) < 0.9
+            let delay = isUserControl ? (changing ? 120 : 300) : (changing ? 180 : 550)
+            try? await Task.sleep(for: .milliseconds(delay))
         }
     }
 }
@@ -842,6 +652,7 @@ private struct ZoomableBrowserCanvasView: UIViewRepresentable {
     let tapMarker: TapMarker?
     let zoomCommand: ZoomCommand?
     let onZoomScaleChanged: (CGFloat) -> Void
+    let onScroll: (Double) -> Void
     let onTapContent: (Double, Double) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -852,6 +663,11 @@ private struct ZoomableBrowserCanvasView: UIViewRepresentable {
         let container = BrowserCanvasContainerView()
         let scrollView = container.scrollView
         scrollView.delegate = context.coordinator
+        for direction in [UISwipeGestureRecognizer.Direction.up, .down] {
+            let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
+            swipe.direction = direction
+            container.imageView.addGestureRecognizer(swipe)
+        }
         scrollView.minimumZoomScale = 1.0
         scrollView.maximumZoomScale = 5.0
         scrollView.bouncesZoom = true
@@ -924,6 +740,11 @@ private struct ZoomableBrowserCanvasView: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 self?.parent.onZoomScaleChanged(scale)
             }
+        }
+
+        @objc func swipe(_ gesture: UISwipeGestureRecognizer) {
+            guard parent.isUserControl, (container?.scrollView.zoomScale ?? 1) < 1.05 else { return }
+            parent.onScroll(gesture.direction == .up ? 480 : -480)
         }
 
         @objc func handleSingleTap(_ recognizer: UITapGestureRecognizer) {

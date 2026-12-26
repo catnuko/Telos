@@ -59,7 +59,6 @@ test('resolveModelEndpoint respects defaultModelId across matching and fallback 
       },
     ],
     defaultModelId: 'mdl-b',
-    budgetPreset: 'balanced',
     approval: 'auto',
   })
 
@@ -69,7 +68,7 @@ test('resolveModelEndpoint respects defaultModelId across matching and fallback 
   assert.equal(resolveModelEndpoint({ tier: 'fast' })?.id, 'mdl-b')
 })
 
-test('Mid-run user interjection succeeds without 409, injects into next round, and marks intermediate tool chatter', async () => {
+test('Mid-run user interjection preempts a stale stream without running its planned tools', async () => {
   let stepCount = 0
   let releaseFirstStep: (() => void) | null = null
   const secondRoundUserTexts: string[] = []
@@ -123,8 +122,10 @@ test('Mid-run user interjection succeeds without 409, injects into next round, a
     })
     assert.equal(interjectResp.statusCode, 202)
 
-    releaseFirstStep!()
     await waitFor(() => stepCount >= 2 && !engine.isBusy(session.id))
+    releaseFirstStep!()
+    assert.ok(Object.values(engine.state.runs).some(r => r.sessionId === session.id && r.status === 'cancelled'))
+    assert.ok(!Object.values(engine.state.tools).some(t => t.callId === 'tc-1'))
 
     assert.ok(secondRoundUserTexts.includes('顺便把结果改成简短一句话总结'))
 
@@ -132,13 +133,35 @@ test('Mid-run user interjection succeeds without 409, injects into next round, a
       .filter((m) => m.sessionId === session.id && m.role === 'assistant')
       .sort((a, b) => a.seq - b.seq)
 
-    assert.equal(sessionMsgs.length, 2)
-    assert.equal(sessionMsgs[0]?.intermediate, true)
-    assert.notEqual(sessionMsgs[1]?.intermediate, true)
-    assert.equal(sessionMsgs[1]?.text, '收到你的插话，已按新要求调整完成！')
+    assert.equal(sessionMsgs.filter(m => !m.intermediate).at(-1)?.text, '收到你的插话，已按新要求调整完成！')
   } finally {
     await app.close()
   }
+})
+
+test('Stop and status requests respond without model calls and terminate a running shell', async () => {
+  let turns = 0
+  const provider: Provider = {
+    name: 'mock', model: 'model-beta', resolve: req => resolveModelEndpoint(req),
+    async *stream() {
+      turns++
+      yield { type: 'done', toolCalls: [{ id: 'priority-shell', name: 'bash',
+        args: { command: 'sleep 30', timeoutMs: 60_000 } }], usage: { in: 1, out: 1 } }
+    },
+  }
+  const engine = new Engine(provider)
+  engine.init()
+  const session = engine.createSession('stop-control-test')
+  engine.postUserMessage(session.id, '执行检查')
+  await waitFor(() => Object.values(engine.state.tools).some(t => t.sessionId === session.id && t.callId === 'priority-shell' && t.status === 'running'))
+  engine.postUserMessage(session.id, '停下吧，怎么这么慢？汇报一下为什么')
+  const replies = () => Object.values(engine.state.messages).filter(m => m.sessionId === session.id && m.role === 'assistant')
+  assert.ok(replies().some(m => /已请求停止/.test(m.text)))
+  await waitFor(() => !engine.isBusy(session.id), 2000)
+  engine.postUserMessage(session.id, '为什么这么慢')
+  assert.equal(turns, 1)
+  assert.ok(replies().some(m => /不会自行继续旧任务/.test(m.text)))
+  engine.deleteSession(session.id)
 })
 
 test('resumeAfterBrowserHandback wakes main session automatically without forging fake user chat bubbles', async () => {

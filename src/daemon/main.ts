@@ -1,3 +1,4 @@
+import {shutdownBrowser} from './browser'
 import type { FastifyInstance } from 'fastify'
 import { config, ensureEnvFile, LOOPBACK_HOST } from './config'
 import { Engine } from './engine'
@@ -14,6 +15,12 @@ process.on('uncaughtException', (err) => {
 
 ensureEnvFile()
 loadSettings()
+if (process.env.TELOS_SERVER_MODE === '1') {
+  if (!config.accessToken) throw Error('服务器模式必须配置访问口令')
+  // Do not pass server credentials to spawned browser and tool processes.
+  for (const key of ['TELOS_ACCESS_TOKEN', 'TELOS_RELAY_AUTH_TOKEN', 'TELOS_OPENAI_API_KEY', 'TELOS_ANTHROPIC_API_KEY'])
+    delete process.env[key]
+}
 
 const engine = new Engine()
 engine.init()
@@ -70,7 +77,6 @@ try {
   console.log(`     数据目录   ${config.home}`)
   console.log(`     工作区     ${config.workspace}`)
   console.log(`     默认模型   ${engine.providerName} / ${engine.model}`)
-  console.log(`     预算档位   ${config.budgetPreset}`)
   console.log(`     批准策略   ${config.approval === 'ask' ? '写操作需人工批准' : '全部放行'}`)
   console.log('')
 } catch (err) {
@@ -93,6 +99,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     relayTunnel.stop()
     engine.stopScheduler()
-    void (currentApp?.close() ?? Promise.resolve()).then(() => process.exit(0))
+    void Promise.allSettled([currentApp?.close(),shutdownBrowser()]).then(() => process.exit(0))
   })
 }

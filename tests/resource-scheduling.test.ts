@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import type { ModelEndpointConfig, ModelTier } from '../src/shared/protocol'
+import type { ModelEndpointConfig } from '../src/shared/protocol'
 import type { Provider, StreamEvent, StreamRequest } from '../src/daemon/provider'
 
 const home = mkdtempSync(join(tmpdir(), 'telos-resource-sched-'))
@@ -32,7 +32,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void
   throw new Error('waitFor timed out')
 }
 
-test('Omni Main Brain directly executes bash with deterministic runtime tier routing and zero virtual agent clutter', async () => {
+test('Omni Main Brain directly executes bash with the selected default model and zero virtual agent clutter', async () => {
   saveSettings({
     models: [
       {
@@ -67,7 +67,6 @@ test('Omni Main Brain directly executes bash with deterministic runtime tier rou
       },
     ],
     defaultModelId: 'mdl-balanced',
-    budgetPreset: 'max',
     approval: 'auto',
   })
 
@@ -134,19 +133,12 @@ test('Omni Main Brain directly executes bash with deterministic runtime tier rou
   assert.equal(engine.state.resources[apiKeyRes.id], undefined)
   assert.equal(engine.collectInjectedResourceEnv().DEEPSEEK_API_KEY, undefined)
 
-  // Deterministic routing check across saver / balanced / max
-  assert.equal(engine.resolveRuntimeRoute('main', 'saver').modelTier, 'fast')
-  assert.equal(engine.resolveRuntimeRoute('main', 'balanced').modelTier, null)
-  assert.equal(engine.resolveRuntimeRoute('subagent', 'balanced').modelTier, 'fast')
-  assert.equal(engine.resolveRuntimeRoute('main', 'max').modelTier, 'strong')
-
   const session = engine.createSession('主脑直连测试')
   engine.postUserMessage(session.id, '帮我直接跑 echo DIRECT_MAIN_OK')
 
   await waitFor(() => !engine.isBusy(session.id) && turn >= 2)
 
-  // Under 'max' preset, Main Brain deterministically routed to strong model without asking LLM
-  assert.equal(capturedMainModels[0], 'claude-sonnet-4-20250514')
+  assert.equal(capturedMainModels[0], 'claude-3-5-haiku')
   const assistantReplies = Object.values(engine.state.messages).filter(
     (m) => m.sessionId === session.id && m.role === 'assistant',
   )
@@ -154,10 +146,9 @@ test('Omni Main Brain directly executes bash with deterministic runtime tier rou
   assert.match(assistantReplies[0]!.text, /DIRECT_MAIN_OK/)
 })
 
-test('spawn_subagents runs parallel & cross-device tasks, inherits session digest, and auto-routes subagents to fast tier', async () => {
+test('spawn_subagents runs parallel & cross-device tasks, inherits session digest, and uses the selected default model', async () => {
   saveSettings({
     defaultModelId: 'mdl-strong',
-    budgetPreset: 'balanced',
     approval: 'auto',
     externalServers: [
       {
@@ -235,9 +226,8 @@ test('spawn_subagents runs parallel & cross-device tasks, inherits session diges
   await waitFor(() => mainStep >= 2 && !engine.isBusy(session.id))
 
   assert.equal(subCalls.length, 2)
-  // Under 'balanced' preset, subagents deterministically route to 'fast' model ('gpt-4o-mini')
   for (const call of subCalls) {
-    assert.equal(call.model, 'gpt-4o-mini')
+    assert.equal(call.model, 'claude-sonnet-4-20250514')
     // Inherited session context digest must include the user's message
     assert.match(call.userPrompt, /ALPHA_99/)
   }
@@ -258,13 +248,13 @@ test('spawn_subagents runs parallel & cross-device tasks, inherits session diges
   assert.match(assistantBubbles[0]!.text, /本机日志共 128 行/)
 })
 
-test('subagent exceeding runtime token guardrail marks task as budget_exhausted cleanly', async () => {
+test('dispatcher and subagent continue tools after exceeding former cumulative token limits', async () => {
   saveSettings({
-    budgetPreset: 'saver',
     approval: 'auto',
   })
 
   let mainTurn = 0
+  let workerTurn = 0
 
   const heavySubProvider: Provider = {
     name: 'mock',
@@ -282,21 +272,31 @@ test('subagent exceeding runtime token guardrail marks task as budget_exhausted 
               {
                 id: 'b1',
                 name: 'spawn_subagents',
-                args: { tasks: [{ title: '超限子任务', objective: '模拟超大 token 消耗' }] },
+                args: { tasks: [{ title: '长子任务', objective: '模拟累计 token 消耗' }] },
               },
             ],
-            usage: { in: 20, out: 20 },
+            usage: { in: 160_000, out: 19_512 },
           }
           return
         }
-        yield { type: 'text', text: '子任务触及预算护栏已安全停机。' }
+        assert.match(req.messages.at(-1)!.content, /子任务正常完成/)
+        yield { type: 'text', text: '主任务正常完成。' }
         yield { type: 'done', toolCalls: [], usage: { in: 20, out: 20 } }
         return
       }
 
-      // Saver subagentTokens is 40,000 -> emit 50,000 tokens
-      yield { type: 'text', text: '大量输出…' }
-      yield { type: 'done', toolCalls: [], usage: { in: 30_000, out: 20_000 } }
+      workerTurn += 1
+      if (workerTurn === 1) {
+        yield {
+          type: 'done',
+          toolCalls: [{ id: 'heavy-worker-tool', name: 'bash', args: { command: 'echo TOKEN_LIMIT_REMOVED' } }],
+          usage: { in: 90_000, out: 20_000 },
+        }
+        return
+      }
+      assert.match(req.messages.at(-1)!.content, /TOKEN_LIMIT_REMOVED/)
+      yield { type: 'text', text: '子任务正常完成' }
+      yield { type: 'done', toolCalls: [], usage: { in: 10, out: 5 } }
     },
   }
 
@@ -307,15 +307,21 @@ test('subagent exceeding runtime token guardrail marks task as budget_exhausted 
 
   await waitFor(() => mainTurn >= 2 && !engine.isBusy(session.id))
 
-  const blockedTask = Object.values(engine.state.tasks).find((t) => t.sessionId === session.id)
-  assert.ok(blockedTask)
-  assert.equal(blockedTask!.phase, 'blocked')
-  assert.equal(blockedTask!.blockerCode, 'budget_exhausted')
+  assert.equal(workerTurn, 2)
+  const task = Object.values(engine.state.tasks).find((t) => t.sessionId === session.id)
+  assert.ok(task)
+  assert.equal(task.phase, 'completed')
+  assert.equal(task.allocation?.maxTokens, undefined)
+  assert.equal(task.usage?.tokenIn, 90_010)
+  assert.equal(task.usage?.tokenOut, 20_005)
+  const mainRun = Object.values(engine.state.runs).find(r => r.sessionId === session.id && r.agent === 'dispatcher')
+  assert.equal(mainRun?.status, 'completed')
+  assert.equal(mainRun?.tokenIn, 160_020)
+  assert.equal(mainRun?.tokenOut, 19_532)
 })
 
 test('resource_create always asks user confirmation even when approval=auto and injects encrypted env into bash', async () => {
   saveSettings({
-    budgetPreset: 'balanced',
     approval: 'auto',
     externalServers: [],
   })
@@ -414,7 +420,6 @@ test('resource_create always asks user confirmation even when approval=auto and 
 
 test('Open dynamic resource types (custom kind/categoryLabel/fields) and Generative UI cards (task_card + custom_card) work end-to-end', async () => {
   saveSettings({
-    budgetPreset: 'balanced',
     approval: 'auto',
     externalServers: [],
   })
@@ -560,4 +565,44 @@ test('Open dynamic resource types (custom kind/categoryLabel/fields) and Generat
   assert.equal(mergeSummary.mergedResources, 1)
   assert.equal(engine.state.messages['msg-mobile-1']?.text, '在手机离线时记一条想法')
   assert.equal(engine.exportResourceSecrets()['res-mobile-hook'], 'hook-sec-1234')
+})
+
+test('main chat runs past the old 40-step ceiling and can still be cancelled', async () => {
+  for (const cancel of [false, true]) {
+    let turn = 0
+    const provider: Provider = {
+      name: 'mock',
+      model: 'mock',
+      resolve: (req) => resolveModelEndpoint(req),
+      async *stream(req) {
+        turn++
+        if (turn === 45 && cancel) {
+          await new Promise<void>((resolve) => {
+            req.signal.addEventListener('abort', () => resolve(), { once: true })
+          })
+          return
+        }
+        if (turn < 45) {
+          yield {
+            type: 'done', toolCalls: [{ id: 'list-' + turn, name: 'task_list', args: {} }],
+            usage: { in: 5, out: 1 },
+          }
+          return
+        }
+        yield { type: 'text', text: 'done' }
+        yield { type: 'done', toolCalls: [], usage: { in: 3, out: 1 } }
+      },
+    }
+    const engine = new Engine(provider)
+    engine.init()
+    const session = engine.createSession('long run')
+    engine.postUserMessage(session.id, 'long run')
+    await waitFor(() => turn === 45)
+    if (cancel) assert.equal(engine.cancel(engine.activeRun(session.id)!.id), true)
+    await waitFor(() => !engine.isBusy(session.id))
+    const run = Object.values(engine.state.runs).find((r) => r.sessionId === session.id)!
+    assert.equal(run.status, cancel ? 'cancelled' : 'completed')
+    assert.equal(run.stepCount, 45)
+    assert.equal(Object.values(engine.state.tools).filter((t) => t.runId === run.id && t.status === 'ok').length, 44)
+  }
 })

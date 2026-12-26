@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { config as loadEnv } from 'dotenv'
-import type { BudgetPreset, ExternalServerConfig, ModelEndpointConfig, ModelTier } from '../shared/protocol'
+import type { ExternalServerConfig, ModelEndpointConfig } from '../shared/protocol'
 import { readPackageVersion, resolveAppRoot, resolveEnvFile, resolveHome, resolveWorkspace } from './paths'
 
 const IS_NODE_TEST = Boolean(process.env.NODE_TEST_CONTEXT)
@@ -30,63 +30,6 @@ if (!IS_NODE_TEST || EFFECTIVE_ENV.TELOS_ENV_FILE?.trim()) {
 export const APP_ROOT = resolveAppRoot(EFFECTIVE_ENV, process.cwd())
 const HOME_DIR = resolveHome(EFFECTIVE_ENV, process.cwd())
 
-/**
- * 代码级确定性算力路由表（Runtime Tier Routing）：
- * 不再让大模型自己拍脑袋盲猜 maxTokens 或纠结选哪个模型 ID，
- * 而是按用户选定的「省钱 / 均衡 / 全力」三档确定性决定主脑与后台子代理的模型档位与安全护栏。
- */
-export interface BudgetLimit {
-  /** 主对话目标档位；null 表示直接使用用户选定的默认主力模型 */
-  mainTier: ModelTier | null
-  maxTier: ModelTier
-  maxSteps: number
-  maxTokens: number
-  /** 并行/跨设备子代理与后台轻量任务自动采用的高性价比档位 */
-  subagentTier: ModelTier
-  subagentSteps: number
-  subagentTokens: number
-  label: string
-}
-
-export const BUDGET_LIMITS: Record<BudgetPreset, BudgetLimit> = {
-  saver: {
-    mainTier: 'fast',
-    maxTier: 'fast',
-    maxSteps: 8,
-    maxTokens: 60_000,
-    subagentTier: 'fast',
-    subagentSteps: 6,
-    subagentTokens: 40_000,
-    label: '省钱',
-  },
-  balanced: {
-    mainTier: null,
-    maxTier: 'balanced',
-    maxSteps: 16,
-    maxTokens: 160_000,
-    subagentTier: 'fast',
-    subagentSteps: 10,
-    subagentTokens: 80_000,
-    label: '均衡',
-  },
-  max: {
-    mainTier: 'strong',
-    maxTier: 'strong',
-    maxSteps: 28,
-    maxTokens: 400_000,
-    subagentTier: 'balanced',
-    subagentSteps: 16,
-    subagentTokens: 180_000,
-    label: '全力',
-  },
-}
-
-export const TIER_RANK: Record<ModelTier, number> = {
-  fast: 1,
-  balanced: 2,
-  strong: 3,
-}
-
 export interface AppConfig {
   version: string
   port: number
@@ -96,10 +39,9 @@ export interface AppConfig {
   models: ModelEndpointConfig[]
   defaultModelId: string | null
   externalServers: ExternalServerConfig[]
-  budgetPreset: BudgetPreset
   approval: 'ask' | 'auto'
-  maxSteps: number
   historyMessages: number
+  historyTokens: number
   accessToken: string
   lanEnabled: boolean
   publicUrl: string
@@ -110,12 +52,6 @@ export interface AppConfig {
 
 export const LOOPBACK_HOST = ['127', '0', '0', '1'].join('.')
 export const DEFAULT_RELAY_SERVER_URL = ''
-
-const PRESETS: BudgetPreset[] = ['saver', 'balanced', 'max']
-
-export function asBudgetPreset(value: unknown): BudgetPreset | null {
-  return PRESETS.includes(value as BudgetPreset) ? (value as BudgetPreset) : null
-}
 
 export function envModels(): ModelEndpointConfig[] {
   const out: ModelEndpointConfig[] = []
@@ -154,6 +90,11 @@ export function envModels(): ModelEndpointConfig[] {
 
 const initialModels = envModels()
 
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = Number(raw)
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback
+}
+
 function ensureDir(dir: string): string {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   return dir
@@ -168,10 +109,9 @@ export const config: AppConfig = {
   models: initialModels,
   defaultModelId: initialModels[0]?.id ?? null,
   externalServers: [],
-  budgetPreset: asBudgetPreset(process.env.TELOS_BUDGET_PRESET) ?? 'balanced',
   approval: process.env.TELOS_APPROVAL === 'auto' ? 'auto' : 'ask',
-  maxSteps: Number(process.env.TELOS_MAX_STEPS ?? 16),
-  historyMessages: Number(process.env.TELOS_HISTORY ?? 24),
+  historyMessages: positiveInt(process.env.TELOS_HISTORY, Infinity),
+  historyTokens: Math.max(1024, positiveInt(process.env.TELOS_HISTORY_TOKENS, 8192)),
   accessToken: (process.env.TELOS_ACCESS_TOKEN ?? '').trim(),
   lanEnabled: (process.env.TELOS_HOST ?? '').trim() === '0.0.0.0',
   publicUrl: (process.env.TELOS_PUBLIC_URL ?? '').trim().replace(/\/+$/, ''),
@@ -199,7 +139,11 @@ TELOS_PORT=8787
 # TELOS_ANTHROPIC_BASE_URL=https://api.anthropic.com
 # TELOS_ANTHROPIC_API_KEY=sk-ant-...
 # TELOS_ANTHROPIC_MODEL=claude-sonnet-4-20250514
-TELOS_BUDGET_PRESET=balanced
+
+# 会话历史估算 Token 预算（最小 1024，包含摘要和召回，不含系统与本轮工具）。
+# TELOS_HISTORY_TOKENS=8192
+# 可选：额外限制最近原文条数，默认仅按预算控制。
+# TELOS_HISTORY=24
 
 # ask：写文件 / 执行命令前需要人工批准；auto：全部放行
 TELOS_APPROVAL=ask

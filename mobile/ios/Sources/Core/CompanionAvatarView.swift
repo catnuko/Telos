@@ -15,20 +15,38 @@ enum CompanionMood: String, CaseIterable, Sendable {
 private final class MascotPlayerUIView: UIView {
     private static var didConfigureAmbientAudio = false
 
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    private final class Clip {
+        let mood: CompanionMood
+        let player = AVQueuePlayer()
+        let looper: AVPlayerLooper
+        let layer: AVPlayerLayer
 
-    private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    private var queuePlayer: AVQueuePlayer?
-    private var looper: AVPlayerLooper?
-    private var currentMood: CompanionMood?
+        init(mood: CompanionMood, url: URL) {
+            self.mood = mood
+            player.isMuted = true
+            player.preventsDisplaySleepDuringVideoPlayback = false
+            player.audiovisualBackgroundPlaybackPolicy = .pauses
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            layer = AVPlayerLayer(player: player)
+            layer.videoGravity = .resizeAspectFill
+        }
+
+        func detach() {
+            player.pause()
+            layer.removeFromSuperlayer()
+        }
+    }
+
+    private var displayed: Clip?
+    private var pending: Clip?
+    private var readiness: NSKeyValueObservation?
     private var foregroundObserver: NSObjectProtocol?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isUserInteractionEnabled = false
-        playerLayer.videoGravity = .resizeAspectFill
-        playerLayer.backgroundColor = UIColor.clear.cgColor
+        clipsToBounds = true
 
         if !Self.didConfigureAmbientAudio {
             Self.didConfigureAmbientAudio = true
@@ -40,7 +58,8 @@ private final class MascotPlayerUIView: UIView {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.queuePlayer?.play()
+            self?.displayed?.player.play()
+            self?.pending?.player.play()
         }
     }
 
@@ -53,35 +72,53 @@ private final class MascotPlayerUIView: UIView {
         if let foregroundObserver {
             NotificationCenter.default.removeObserver(foregroundObserver)
         }
-        queuePlayer?.pause()
+        readiness?.invalidate()
+        displayed?.player.pause()
+        pending?.player.pause()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        displayed?.layer.frame = bounds
+        pending?.layer.frame = bounds
+        CATransaction.commit()
     }
 
     func updateMood(_ mood: CompanionMood) {
-        if currentMood == mood, let player = queuePlayer {
-            if player.timeControlStatus != .playing {
-                player.play()
-            }
-            return
-        }
-        currentMood = mood
-
+        guard pending?.mood != mood else { return }
+        readiness?.invalidate()
+        readiness = nil
+        pending?.detach()
+        pending = nil
+        guard displayed?.mood != mood else { return }
         guard let url = Bundle.main.url(forResource: mood.rawValue, withExtension: "mp4")
                 ?? Bundle.main.url(forResource: mood.rawValue, withExtension: "mp4", subdirectory: "Mascot") else {
             return
         }
 
-        let asset = AVURLAsset(url: url)
-        let templateItem = AVPlayerItem(asset: asset)
-        let player = AVQueuePlayer()
-        player.isMuted = true
-        player.preventsDisplaySleepDuringVideoPlayback = false
-        player.audiovisualBackgroundPlaybackPolicy = .pauses
-
-        let newLooper = AVPlayerLooper(player: player, templateItem: templateItem)
-        playerLayer.player = player
-        looper = newLooper
-        queuePlayer = player
-        player.play()
+        // Decode behind the visible layer so rapid mood changes never reveal a blank frame.
+        let clip = Clip(mood: mood, url: url)
+        pending = clip
+        clip.layer.frame = bounds
+        layer.insertSublayer(clip.layer, at: 0)
+        readiness = clip.layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            DispatchQueue.main.async { [weak self, weak layer] in
+                guard let self, let next = self.pending,
+                      next.layer === layer, next.layer.isReadyForDisplay else { return }
+                self.readiness?.invalidate()
+                self.readiness = nil
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.displayed?.detach()
+                self.displayed = next
+                self.pending = nil
+                CATransaction.commit()
+            }
+        }
+        clip.player.play()
     }
 }
 
@@ -131,12 +168,59 @@ struct CompanionAvatarView: View {
     }
 }
 
-struct CompanionCenterHeaderBadge: View {
-    @Bindable var store: TelosStore
+struct CompanionNameLabel: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let name: String
+    let connected: Bool
+    let avatarDiameter: CGFloat
+    var baseFontSize: CGFloat = 14
 
-    private var statusColor: Color {
-        store.wsConnected ? Color.green : Color.gray.opacity(0.75)
+    var body: some View {
+        let fontSize = baseFontSize * avatarDiameter / MainChatAppearance.defaultAvatar
+        HStack(spacing: 6) {
+            Circle()
+                .fill(connected ? Color.green : Color.gray.opacity(0.75))
+                .frame(width: 7.5, height: 7.5)
+            Text(name)
+                .font(.system(size: fontSize, weight: .semibold))
+                .foregroundStyle(colorScheme == .dark ? Color.white : Color.primary)
+                .lineLimit(1)
+        }
     }
+}
+
+private struct CompanionNameGlassModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background {
+                if colorScheme == .dark {
+                    shape.fill(Color.black.opacity(0.82))
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.65), lineWidth: 0.7)
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.07),
+                    radius: colorScheme == .dark ? 7 : 5, y: colorScheme == .dark ? 3 : 2)
+    }
+}
+
+extension View {
+    func companionNameGlass(cornerRadius: CGFloat = 14) -> some View {
+        modifier(CompanionNameGlassModifier(cornerRadius: cornerRadius))
+    }
+}
+
+struct CompanionCenterHeaderBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var store: TelosStore
+    let avatarDiameter: CGFloat
 
     var body: some View {
         let activity = store.activeActivitySummary
@@ -154,58 +238,51 @@ struct CompanionCenterHeaderBadge: View {
                 CompanionAvatarView(
                     mood: store.companionMood,
                     customImage: store.customAvatarImage,
-                    size: 62
+                    size: avatarDiameter
                 )
                 .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
 
-                // Muse 原版黑色名字胶囊：空闲时仅展示「● 昵称」，工作时同一个黑色背景向下自然扩展显示动作提示，结束时平滑缩回
-                VStack(spacing: 3) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 7.5, height: 7.5)
-
-                        Text(store.assistantName)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white)
-                            .lineLimit(1)
+                // Reserve both lines at every avatar size so status changes do not resize the scroll view.
+                ZStack(alignment: .top) {
+                    VStack(spacing: 3) {
+                        CompanionNameLabel(name: " ", connected: false, avatarDiameter: avatarDiameter, baseFontSize: 12)
+                        Text("正在工作").font(.caption2.weight(.medium))
                     }
+                    .padding(.vertical, 7)
+                    .hidden()
+                    .accessibilityHidden(true)
 
-                    if let activity {
-                        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
-                            let pulse = 0.55 + 0.45 * ((sin(timeline.date.timeIntervalSinceReferenceDate * 4.2) + 1.0) / 2.0)
-                            HStack(spacing: 4.5) {
-                                Image(systemName: activity.icon)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(activity.opensBrowser ? Color.orange : Color.cyan)
-                                    .opacity(pulse)
+                    VStack(spacing: 3) {
+                        CompanionNameLabel(name: store.assistantName, connected: store.wsConnected, avatarDiameter: avatarDiameter, baseFontSize: 12)
 
-                                Text(activity.text)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(Color.white.opacity(0.84))
-                                    .lineLimit(1)
+                        if let activity {
+                            TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+                                let pulse = 0.55 + 0.45 * ((sin(timeline.date.timeIntervalSinceReferenceDate * 4.2) + 1.0) / 2.0)
+                                HStack(spacing: 4.5) {
+                                    Image(systemName: activity.icon)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(activity.opensBrowser ? Color.orange : (colorScheme == .dark ? Color.cyan : Color.teal))
+                                        .opacity(pulse)
+
+                                    Text(activity.text)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.84) : Color.secondary)
+                                        .lineLimit(1)
+                                }
                             }
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .companionNameGlass(cornerRadius: activity == nil ? 14 : 15)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.84), value: activity)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, activity == nil ? 5 : 6.5)
-                .background(
-                    RoundedRectangle(cornerRadius: activity == nil ? 14 : 15, style: .continuous)
-                        .fill(Color.black.opacity(0.82))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: activity == nil ? 14 : 15, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7)
-                )
-                .shadow(color: .black.opacity(0.22), radius: 7, y: 3)
             }
-            // 顶部对齐固定最小高度，保证黑色胶囊向下扩展/缩回时聊天列表零抖动
-            .frame(minHeight: 112, alignment: .top)
+            // 顶部对齐固定最小高度，保证名字胶囊向下扩展/缩回时聊天列表零抖动
+            .frame(minHeight: avatarDiameter + 50, alignment: .top)
         }
         .buttonStyle(.plain)
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: activity)
         .accessibilityLabel(activity?.text ?? "\(store.assistantName)，点击打开助手主页")
     }
 }

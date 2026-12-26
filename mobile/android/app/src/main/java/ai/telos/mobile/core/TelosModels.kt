@@ -28,16 +28,6 @@ enum class CompanionMood(val raw: String) {
     SLEEPING("sleeping")
 }
 
-@Serializable
-enum class BudgetPreset(val wireValue: String, val label: String, val subtitle: String) {
-    @SerialName("saver")
-    SAVER("saver", "省钱", "优先轻量高速模型，严格控制步数与开销"),
-    @SerialName("balanced")
-    BALANCED("balanced", "均衡", "主对话使用默认主力模型，子代理自动高性价比分流"),
-    @SerialName("max")
-    MAX("max", "全力", "主对话升级高阶推理模型，放宽多步深挖上限")
-}
-
 data class PendingAttachmentDraft(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -129,7 +119,10 @@ data class TelosMessage(
     val agent: String? = null,
     val text: String,
     val attachments: List<TelosAttachment>? = null,
-    val createdAt: Double
+    val createdAt: Double,
+    val scheduleId: String? = null,
+    val scheduleName: String? = null,
+    val intermediate: Boolean? = null
 )
 
 @Serializable
@@ -201,7 +194,9 @@ data class GenerativeUIPayload(
     val schedule: GenerativeUIScheduleSnapshot? = null,
     val metrics: List<GenerativeUIMetric>? = null,
     val items: List<GenerativeUIItem>? = null,
-    val actions: List<GenerativeUIAction>? = null
+    val actions: List<GenerativeUIAction>? = null,
+    val space: SpaceCardSnapshot? = null,
+    val sideChat: SideChatCardSnapshot? = null
 )
 
 @Serializable
@@ -226,7 +221,6 @@ data class TaskAllocation(
     val modelId: String? = null,
     val modelTier: String,
     val resourceIds: List<String> = emptyList(),
-    val maxSteps: Int = 16,
     val maxTokens: Int? = null,
     val rationale: String? = null
 )
@@ -356,7 +350,9 @@ data class TelosRun(
     val error: String? = null,
     val stepCount: Int = 0,
     val tokenIn: Int = 0,
-    val tokenOut: Int = 0
+    val tokenOut: Int = 0,
+    val scheduleId: String? = null,
+    val scheduleName: String? = null
 )
 
 @Serializable
@@ -381,7 +377,6 @@ data class TelosSchedule(
     val prompt: String,
     val cron: String,
     val enabled: Boolean,
-    val budgetPreset: BudgetPreset? = null,
     val sessionId: String? = null,
     val lastRunAt: Double? = null,
     val nextRunAt: Double? = null,
@@ -389,7 +384,9 @@ data class TelosSchedule(
     val lastError: String? = null,
     val runCount: Int = 0,
     val createdAt: Double,
-    val updatedAt: Double
+    val updatedAt: Double,
+    val missedAt: Long? = null,
+    val timeZone: String? = null
 )
 
 @Serializable
@@ -402,6 +399,7 @@ data class WireState(
     val resources: List<TelosResource> = emptyList(),
     val runs: List<TelosRun> = emptyList(),
     val approvals: List<TelosApproval> = emptyList(),
+    val spaces: List<TelosSpaceSummary>? = null,
     val schedules: List<TelosSchedule>? = null
 )
 
@@ -411,7 +409,6 @@ data class DaemonMeta(
     val provider: String = "standalone",
     val model: String = "未配置模型",
     val approval: String = "ask",
-    val budgetPreset: BudgetPreset = BudgetPreset.BALANCED,
     val workspace: String = "",
     val startedAt: Double = 0.0,
     val assistantName: String? = null,
@@ -662,9 +659,7 @@ data class SettingsState(
     val defaultModelId: String? = null,
     val externalServers: List<ExternalServerView> = emptyList(),
     val browser: BrowserStatusInfo = BrowserStatusInfo(),
-    val budgetPreset: BudgetPreset = BudgetPreset.BALANCED,
     val approval: String = "ask",
-    val maxSteps: Int = 16,
     val accessTokenEnabled: Boolean = false,
     val accessTokenMask: String = "",
     val lanEnabled: Boolean = true,
@@ -683,9 +678,7 @@ data class SettingsPatch(
     val models: List<ModelEndpointInput>? = null,
     val defaultModelId: String? = null,
     val externalServers: List<ExternalServerInput>? = null,
-    val budgetPreset: BudgetPreset? = null,
     val approval: String? = null,
-    val maxSteps: Int? = null,
     val accessToken: String? = null,
     val lanEnabled: Boolean? = null,
     val publicUrl: String? = null,
@@ -717,6 +710,8 @@ data class DevicesResponse(
 
 @Serializable
 data class LiveBrowserState(
+    val taskId: String? = null,
+    val macControl: Boolean = false,
     val available: Boolean = false,
     val active: Boolean = false,
     val controlMode: String = "agent",
@@ -740,7 +735,8 @@ data class LiveBrowserActionPayload(
     val text: String? = null,
     val submit: Boolean? = null,
     val key: String? = null,
-    val deltaY: Double? = null
+    val deltaY: Double? = null,
+    val taskId: String? = null
 )
 
 @Serializable
@@ -807,9 +803,7 @@ data class PortableCredentialsBundle(
     val defaultModelId: String? = null,
     val externalServers: List<PortableExternalServer> = emptyList(),
     val resourceSecrets: Map<String, String>? = null,
-    val budgetPreset: BudgetPreset = BudgetPreset.BALANCED,
     val approval: String = "ask",
-    val maxSteps: Int = 16
 )
 
 @Serializable
@@ -852,3 +846,12 @@ data class StandaloneDeltaMergeResponse(
     val ok: Boolean = false,
     val state: WireState? = null
 )
+
+@Serializable
+data class SpaceCardSnapshot(
+    val id: String, val name: String, val description: String? = null,
+    val summary: String? = null, val badge: String? = null
+)
+
+@Serializable
+data class SideChatCardSnapshot(val id: String, val title: String, val preview: String? = null)

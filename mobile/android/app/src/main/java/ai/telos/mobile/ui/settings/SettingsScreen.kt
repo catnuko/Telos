@@ -1,47 +1,54 @@
 package ai.telos.mobile.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import ai.telos.mobile.core.*
 import ai.telos.mobile.ui.connect.GeneratePairQrDialog
 import ai.telos.mobile.ui.connect.QrScannerDialog
+import ai.telos.mobile.ui.resources.ResourcesTabScreen
 import ai.telos.mobile.ui.theme.LiquidAmbientBackdrop
 import ai.telos.mobile.ui.theme.LocalTelosColors
 import ai.telos.mobile.ui.theme.TelosColors
-import ai.telos.mobile.ui.theme.telosGlassCapsule
 import ai.telos.mobile.ui.theme.telosGlassCard
 import kotlinx.coroutines.launch
 
 private enum class SettingsPage {
-    ROOT, HOST_CONNECTION, REMOTE_ROUTES, MODELS, CONNECTORS, GUARDRAILS
+    ROOT,
+    HOST_CONNECTION,
+    REMOTE_ROUTES,
+    MODELS,
+    CONNECTORS,
+    RESOURCES,
+    BROWSER,
+    NOTIFICATIONS,
+    APPEARANCE,
+    GUARDRAILS
 }
 
 @Composable
@@ -51,9 +58,19 @@ fun SettingsTabScreen(
 ) {
     var page by remember { mutableStateOf(SettingsPage.ROOT) }
 
+    // 对齐 iOS NavigationStack：系统返回键逐级回退到上级设置页
+    BackHandler(enabled = page != SettingsPage.ROOT) {
+        page = when (page) {
+            SettingsPage.REMOTE_ROUTES -> SettingsPage.HOST_CONNECTION
+            else -> SettingsPage.ROOT
+        }
+    }
+
     LaunchedEffect(Unit) {
         store.refreshSettings()
         store.refreshDevices()
+        store.syncLatestRoutesQuietly()
+        runCatching { TelosNotices.refreshPermission() }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -78,6 +95,22 @@ fun SettingsTabScreen(
                 store = store,
                 onBack = { page = SettingsPage.ROOT }
             )
+            SettingsPage.RESOURCES -> ResourcesSettingsScreen(
+                store = store,
+                onBack = { page = SettingsPage.ROOT }
+            )
+            SettingsPage.BROWSER -> EgoBrowserSettingsScreen(
+                store = store,
+                onBack = { page = SettingsPage.ROOT }
+            )
+            SettingsPage.NOTIFICATIONS -> NoticeSettings(
+                store = store,
+                onBack = { page = SettingsPage.ROOT }
+            )
+            SettingsPage.APPEARANCE -> AppearanceSettingsScreen(
+                store = store,
+                onBack = { page = SettingsPage.ROOT }
+            )
             SettingsPage.GUARDRAILS -> GuardrailsSettingsScreen(
                 store = store,
                 onBack = { page = SettingsPage.ROOT }
@@ -86,9 +119,14 @@ fun SettingsTabScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsRootList(store: TelosStore, onNavigate: (SettingsPage) -> Unit) {
     val tc = LocalTelosColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+
     val connectionSummary = when {
         !store.isPaired -> "仅手机本机"
         !store.wsConnected -> "重连中…"
@@ -101,22 +139,63 @@ private fun SettingsRootList(store: TelosStore, onNavigate: (SettingsPage) -> Un
     }
     val defaultModelName = remember(store.settings, store.meta) {
         val s = store.settings
-        if (s == null || s.models.isEmpty()) store.meta?.model ?: "未配置"
-        else s.models.firstOrNull { it.id == s.defaultModelId }?.name
-            ?: s.models.firstOrNull { it.enabled }?.name
-            ?: s.models.first().name
+        if (s == null || s.models.isEmpty()) {
+            store.meta?.model ?: "未配置"
+        } else {
+            val matched = s.models.firstOrNull { it.id == s.defaultModelId }
+            if (matched != null) {
+                if (matched.model.isEmpty()) matched.name else matched.model
+            } else {
+                val first = s.models.firstOrNull { it.enabled } ?: s.models.first()
+                if (first.model.isNotEmpty()) first.model else first.name.ifEmpty { "未配置" }
+            }
+        }
     }
     val mcpSummary = remember(store.settings) {
-        val list = store.settings?.externalServers ?: return@remember "查看"
-        if (list.isEmpty()) "未连接" else "${list.count { it.enabled }} 个已连接"
+        val list = store.settings?.externalServers
+        when {
+            list == null -> "查看"
+            list.isEmpty() -> "未连接"
+            else -> "${list.count { it.enabled }} 个已连接"
+        }
+    }
+    val browserSummary = when {
+        !store.isPaired -> "需连接主机"
+        store.settings?.browser == null -> "查看"
+        store.settings?.browser?.available == true -> "已检测到 Ego Lite"
+        else -> "未检测到浏览器"
+    }
+    val noticesEnabled = TelosNotices.permitted
+    val chatSize = remember {
+        ai.telos.mobile.ui.chat.MainChatAppearance.readChatSize(
+            ai.telos.mobile.ui.chat.MainChatAppearance.prefs(context)
+        )
+    }
+    val resourcesSummary = remember(store.resourcesById) {
+        val count = store.resourcesById.size
+        if (count <= 0) "查看" else "${count} 项资源"
     }
     val guardrailsSummary = remember(store.settings, store.meta) {
-        val preset = store.settings?.budgetPreset ?: store.meta?.budgetPreset ?: BudgetPreset.BALANCED
         val ap = store.settings?.approval ?: store.meta?.approval ?: "ask"
-        "${preset.label} · ${if (ap == "ask") "需审批" else "自动"}"
+        if (ap == "ask") "需审批" else "自动"
     }
 
-    // Exact 4 Level-1 Entries (zero duplicate device or assistant/memory menus)
+    // Settings groups aligned with iOS SettingsTabView (3 level-1 sections + footer version)
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            if (!refreshing) {
+                refreshing = true
+                scope.launch {
+                    store.refreshSettings()
+                    store.refreshDevices()
+                    store.syncLatestRoutesQuietly()
+                    refreshing = false
+                }
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
@@ -124,6 +203,7 @@ private fun SettingsRootList(store: TelosStore, onNavigate: (SettingsPage) -> Un
     ) {
         item { Text("设置", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = tc.textPrimary) }
 
+        // Section 1: 主机与连接
         item {
             Column(modifier = Modifier.fillMaxWidth().telosGlassCard(20.dp)) {
                 SettingsNavRow(
@@ -137,6 +217,7 @@ private fun SettingsRootList(store: TelosStore, onNavigate: (SettingsPage) -> Un
             }
         }
 
+        // Section 2: 模型接口 / 连接器 / 资源管理
         item {
             Column(modifier = Modifier.fillMaxWidth().telosGlassCard(20.dp)) {
                 SettingsNavRow(
@@ -154,15 +235,48 @@ private fun SettingsRootList(store: TelosStore, onNavigate: (SettingsPage) -> Un
                     trailingText = mcpSummary,
                     onClick = { onNavigate(SettingsPage.CONNECTORS) }
                 )
+                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), color = tc.textSecondary.copy(alpha = 0.14f))
+                SettingsNavRow(
+                    icon = Icons.Rounded.Inventory2,
+                    iconColor = TelosColors.AccentCyan,
+                    title = "资源管理",
+                    trailingText = resourcesSummary,
+                    onClick = { onNavigate(SettingsPage.RESOURCES) }
+                )
             }
         }
 
+        // Section 3: 浏览器 / 通知 / 外观 / 审批与安全
         item {
             Column(modifier = Modifier.fillMaxWidth().telosGlassCard(20.dp)) {
                 SettingsNavRow(
-                    icon = Icons.Rounded.Shield,
+                    icon = Icons.Rounded.Public,
+                    iconColor = TelosColors.AccentBlue,
+                    title = "浏览器",
+                    trailingText = browserSummary,
+                    onClick = { onNavigate(SettingsPage.BROWSER) }
+                )
+                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), color = tc.textSecondary.copy(alpha = 0.14f))
+                SettingsNavRow(
+                    icon = Icons.Rounded.Notifications,
+                    iconColor = TelosColors.StatusRed,
+                    title = "通知",
+                    trailingText = if (noticesEnabled) "已开启" else "未开启",
+                    onClick = { onNavigate(SettingsPage.NOTIFICATIONS) }
+                )
+                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), color = tc.textSecondary.copy(alpha = 0.14f))
+                SettingsNavRow(
+                    icon = Icons.Rounded.FormatSize,
+                    iconColor = TelosColors.AccentPurple,
+                    title = "外观",
+                    trailingText = "主聊字号 ${chatSize.toInt()}",
+                    onClick = { onNavigate(SettingsPage.APPEARANCE) }
+                )
+                HorizontalDivider(modifier = Modifier.padding(start = 58.dp), color = tc.textSecondary.copy(alpha = 0.14f))
+                SettingsNavRow(
+                    icon = Icons.Rounded.Lock,
                     iconColor = TelosColors.StatusGreen,
-                    title = "预算与安全护栏",
+                    title = "审批与安全",
                     trailingText = guardrailsSummary,
                     onClick = { onNavigate(SettingsPage.GUARDRAILS) }
                 )
@@ -178,6 +292,7 @@ private fun SettingsRootList(store: TelosStore, onNavigate: (SettingsPage) -> Un
                 )
             }
         }
+    }
     }
 }
 
@@ -217,8 +332,55 @@ private fun SettingsNavRow(
     }
 }
 
+/**
+ * 对齐 iOS `.swipeActions(edge: .trailing)`：左滑露出删除/移除操作。
+ * 只做滑动触发，不常驻显示按钮，避免破坏玻璃卡片的原有布局。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SubPageHeader(title: String, onBack: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
+internal fun SwipeDeleteRow(
+    onDelete: () -> Unit,
+    label: String = "删除",
+    cornerRadius: Dp = 18.dp,
+    content: @Composable () -> Unit
+) {
+    val state = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) {
+                onDelete()
+            }
+            false
+        }
+    )
+    SwipeToDismissBox(
+        state = state,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(cornerRadius))
+                    .background(TelosColors.StatusRed.copy(alpha = 0.88f))
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
+            }
+        }
+    ) {
+        content()
+    }
+}
+
+@Composable
+internal fun SubPageHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) {
     val tc = LocalTelosColors.current
     Row(
         modifier = Modifier
@@ -231,12 +393,35 @@ private fun SubPageHeader(title: String, onBack: () -> Unit, trailing: (@Composa
             Icon(Icons.Rounded.ArrowBackIosNew, "返回", tint = tc.textPrimary, modifier = Modifier.size(19.dp))
         }
         Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = tc.textPrimary, modifier = Modifier.weight(1f))
-        trailing?.invoke()
+        trailing()
+    }
+}
+
+// MARK: - Level 2: 资源管理（ResourcesTabScreen 从第三 Tab 迁入设置）
+
+@Composable
+private fun ResourcesSettingsScreen(store: TelosStore, onBack: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubPageHeader("资源管理", onBack)
+        ResourcesTabScreen(store = store, modifier = Modifier.weight(1f))
     }
 }
 
 // MARK: - Level 2 (1): 主机与连接
 
+private fun routeDisplayTitle(route: TelosRoute): String {
+    val host = runCatching { java.net.URI(route.url).host?.lowercase() }.getOrNull().orEmpty()
+    if (route.isLoopback) return "本机直连"
+    return when (route.kind) {
+        "lan" -> if (host.endsWith(".local")) "局域网 Bonjour (.local)" else "局域网直连 IP"
+        "tailscale" -> if (host.endsWith(".ts.net")) "Tailscale MagicDNS" else "Tailscale 直连 IP"
+        "public" -> "公网隧道"
+        "relay" -> "远程中继"
+        else -> route.shortBadge
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HostAndConnectionScreen(
     store: TelosStore,
@@ -245,19 +430,55 @@ private fun HostAndConnectionScreen(
 ) {
     val tc = LocalTelosColors.current
     val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var showPairQr by remember { mutableStateOf(false) }
     var manualAddress by remember { mutableStateOf("") }
     var connectError by remember { mutableStateOf<String?>(null) }
+    var channelExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(store.isPaired) {
+        if (store.isPaired) store.refreshDevices()
+    }
 
     val orderedRoutes = remember(store.savedRoutes) {
         store.savedRoutes.sortedWith(compareBy({ it.tierRank }, { it.priority }))
     }
+    val remoteConfigBadge = remember(store.settings) {
+        val s = store.settings
+        if (s == null) {
+            "配置"
+        } else {
+            val hasPub = s.publicUrl.trim().isNotEmpty()
+            val hasRelay = s.relay.enabled
+            when {
+                hasPub && hasRelay -> "隧道 + 中继热备"
+                hasPub -> "已开启公网隧道"
+                hasRelay -> "已开启远程中继"
+                else -> "仅局域网 / Tailscale"
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         SubPageHeader("主机与连接", onBack)
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                if (!refreshing) {
+                    refreshing = true
+                    scope.launch {
+                        store.refreshSettings()
+                        store.refreshDevices()
+                        store.syncLatestRoutesQuietly()
+                        refreshing = false
+                    }
+                }
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -322,7 +543,7 @@ private fun HostAndConnectionScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(r.shortBadge, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
+                                        Text(routeDisplayTitle(r), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
                                         Text(r.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1)
                                     }
                                     Icon(Icons.Rounded.Bolt, null, tint = tc.accent)
@@ -332,17 +553,81 @@ private fun HostAndConnectionScreen(
                     }
                 }
             } else {
+                // 1. 连接通道（默认仅显示当前连接方式，点按展开切换）+ 隧道/中继配置入口
                 item {
-                    Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(10.dp).clip(CircleShape).background(if (store.wsConnected) TelosColors.StatusGreen else TelosColors.StatusOrange))
-                            Column(Modifier.weight(1f)) {
-                                Text(store.activeRoute?.shortBadge ?: "当前主电脑", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = tc.textPrimary)
-                                Text(store.activeOrigin, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1)
+                    Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("连接通道", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tc.textSecondary)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { channelExpanded = !channelExpanded }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("连接方式", fontSize = 15.sp, color = tc.textPrimary, modifier = Modifier.weight(1f))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (store.wsConnected) TelosColors.StatusGreen else TelosColors.StatusOrange))
+                            Text(
+                                store.activeRoute?.let { routeDisplayTitle(it) } ?: (if (store.wsConnected) "已连接" else "重连中…"),
+                                fontSize = 13.sp,
+                                color = tc.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                if (channelExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                null,
+                                tint = tc.textTertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        if (channelExpanded) {
+                            HorizontalDivider(color = tc.textSecondary.copy(alpha = 0.14f))
+                            orderedRoutes.forEach { r ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            scope.launch { store.switchManually(r) }
+                                            channelExpanded = false
+                                        }
+                                        .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(routeDisplayTitle(r), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
+                                        Text(r.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (r.url == store.activeOrigin) {
+                                        Icon(Icons.Rounded.CheckCircle, null, tint = TelosColors.StatusGreen, modifier = Modifier.size(18.dp))
+                                    }
+                                }
                             }
-                            FilledTonalButton(onClick = { scope.launch { store.reprobeAndSwitchIfBetter(true) } }, shape = CircleShape) {
-                                Text("自动优选", fontSize = 12.sp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        scope.launch { store.reprobeAndSwitchIfBetter(true) }
+                                        channelExpanded = false
+                                    }
+                                    .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = tc.accent, modifier = Modifier.size(16.dp))
+                                Text("自动优选最快通道", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
                             }
+                        }
+
+                        HorizontalDivider(color = tc.textSecondary.copy(alpha = 0.14f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenRemoteConfig).padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("配置公网隧道与中继服务器", fontSize = 14.sp, color = tc.textPrimary, modifier = Modifier.weight(1f))
+                            Text(remoteConfigBadge, fontSize = 12.sp, color = tc.textSecondary, maxLines = 1)
+                            Icon(Icons.Rounded.ChevronRight, null, tint = tc.textTertiary)
                         }
                         store.settings?.workspace?.takeIf { it.isNotEmpty() }?.let { ws ->
                             Text("工作区：$ws", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -350,57 +635,40 @@ private fun HostAndConnectionScreen(
                     }
                 }
 
+                // 2. 登录在这台主电脑上的终端
                 item {
-                    Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("连接通道（局域网 → Tailscale → 公网隧道 → 远程中继）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tc.textSecondary)
-                        orderedRoutes.forEach { r ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { scope.launch { store.switchManually(r) } }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(r.shortBadge, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
-                                    Text(r.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("登录在这台主电脑上的终端 (${maxOf(1, store.connectedDevices.size)})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tc.textSecondary)
+                            store.connectedDevices.forEach { dev ->
+                                if (dev.isCurrent) {
+                                    ConnectedDeviceRow(dev = dev)
+                                } else {
+                                    SwipeDeleteRow(
+                                        onDelete = { scope.launch { store.kickDevice(dev.id) } },
+                                        label = "移除",
+                                        cornerRadius = 12.dp
+                                    ) {
+                                        ConnectedDeviceRow(dev = dev)
+                                    }
                                 }
-                                if (r.url == store.activeOrigin) Icon(Icons.Rounded.CheckCircle, null, tint = TelosColors.StatusGreen)
+                            }
+                            TextButton(onClick = { showPairQr = true }) {
+                                Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("生成配对二维码（让其他手机或平板连入）")
                             }
                         }
-                        HorizontalDivider(color = tc.textSecondary.copy(alpha = 0.14f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenRemoteConfig).padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("配置公网隧道与中继服务器", fontSize = 14.sp, color = tc.textPrimary, modifier = Modifier.weight(1f))
-                            Icon(Icons.Rounded.ChevronRight, null, tint = tc.textTertiary)
-                        }
+                        Text(
+                            "向其他终端提供扫码配对，或左滑移除不再使用的手机客户端。",
+                            fontSize = 11.sp,
+                            color = tc.textTertiary,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
                     }
                 }
 
-                item {
-                    Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("登录在这台主电脑上的终端 (${maxOf(1, store.connectedDevices.size)})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tc.textSecondary)
-                        store.connectedDevices.forEach { dev ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("${dev.name}${if (dev.isCurrent) "（本机）" else ""}", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
-                                    Text("${dev.ip} · ${if (dev.online) "在线" else "最近活跃"}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary)
-                                }
-                                if (!dev.isCurrent) {
-                                    TextButton(onClick = { scope.launch { store.kickDevice(dev.id) } }) { Text("移除", color = TelosColors.StatusRed, fontSize = 12.sp) }
-                                }
-                            }
-                        }
-                        TextButton(onClick = { showPairQr = true }) {
-                            Icon(Icons.Rounded.QrCode2, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("生成配对二维码（让其他手机或平板连入）")
-                        }
-                    }
-                }
-
+                // 3. 换一台主电脑或退回纯手机模式
                 item {
                     Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(onClick = { scope.launch { store.syncStandaloneDataToHost() } }, modifier = Modifier.fillMaxWidth()) {
@@ -415,6 +683,7 @@ private fun HostAndConnectionScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -436,18 +705,58 @@ private fun HostAndConnectionScreen(
 }
 
 @Composable
+private fun ConnectedDeviceRow(dev: ConnectedClientView) {
+    val tc = LocalTelosColors.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(dev.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
+                if (dev.isCurrent) {
+                    Text(
+                        "本机",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tc.accent,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(tc.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                    )
+                }
+            }
+            Text("${dev.ip} · ${if (dev.online) "在线" else "最近活跃"}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary)
+        }
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (dev.online) TelosColors.StatusGreen else tc.textPrimary.copy(alpha = 0.25f)))
+    }
+}
+
+@Composable
 private fun RemoteRouteConfigScreen(store: TelosStore, onBack: () -> Unit) {
+    val tc = LocalTelosColors.current
     val scope = rememberCoroutineScope()
     val s = store.settings
-    var lanEnabled by remember(s) { mutableStateOf(s?.lanEnabled ?: true) }
-    var publicUrl by remember(s) { mutableStateOf(s?.publicUrl.orEmpty()) }
-    var relayEnabled by remember(s) { mutableStateOf(s?.relay?.enabled ?: false) }
-    var relayUrl by remember(s) { mutableStateOf(s?.relay?.relayServerUrl.orEmpty()) }
+    var lanEnabled by remember { mutableStateOf(true) }
+    var publicUrl by remember { mutableStateOf("") }
+    var relayEnabled by remember { mutableStateOf(false) }
+    var relayUrl by remember { mutableStateOf("") }
     var relayToken by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var didHydrate by remember { mutableStateOf(false) }
+
+    // 对齐 iOS didHydrate：仅在首次拿到设置时回填，避免后台刷新覆盖正在编辑的输入
+    LaunchedEffect(s != null) {
+        if (!didHydrate) {
+            val current = store.settings ?: return@LaunchedEffect
+            lanEnabled = current.lanEnabled
+            publicUrl = current.publicUrl
+            relayEnabled = current.relay.enabled
+            relayUrl = current.relay.relayServerUrl
+            didHydrate = true
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SubPageHeader("公网隧道与远程中继", onBack) {
+        SubPageHeader("隧道与中继配置", onBack) {
             TextButton(
                 enabled = !saving,
                 onClick = {
@@ -462,654 +771,100 @@ private fun RemoteRouteConfigScreen(store: TelosStore, onBack: () -> Unit) {
                                 relayAuthToken = relayToken.trim().ifEmpty { null }
                             )
                         )
+                        store.syncLatestRoutesQuietly()
                         saving = false
-                        if (ok) onBack()
+                        if (ok) {
+                            store.showToast("info", "已更新通道配置")
+                            onBack()
+                        }
                     }
                 }
-            ) { Text("保存") }
+            ) { Text(if (saving) "保存中…" else "保存") }
         }
         Column(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth().telosGlassCard(16.dp).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("允许局域网与 Tailscale 直连", modifier = Modifier.weight(1f))
-                Switch(checked = lanEnabled, onCheckedChange = { lanEnabled = it })
+            Column(modifier = Modifier.fillMaxWidth().telosGlassCard(16.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("局域网与 Tailscale", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tc.textSecondary)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("允许局域网与 Tailscale 直连", modifier = Modifier.weight(1f))
+                    Switch(checked = lanEnabled, onCheckedChange = { lanEnabled = it })
+                }
             }
             Column(modifier = Modifier.fillMaxWidth().telosGlassCard(16.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("公网 HTTPS 隧道（出门在外优先）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(value = publicUrl, onValueChange = { publicUrl = it }, placeholder = { Text("https://telos-home.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = publicUrl,
+                    onValueChange = { publicUrl = it },
+                    placeholder = { Text("https://telos-home.example.com", fontSize = 12.sp) },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("填写绑定到主电脑的 Cloudflare Named Tunnel 或 HTTPS 反向代理域名。", fontSize = 11.sp, color = tc.textSecondary)
             }
             Column(modifier = Modifier.fillMaxWidth().telosGlassCard(16.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("远程中继服务器（备用兜底）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("启用 Telos Relay 远程中继（互为备份）", modifier = Modifier.weight(1f), fontSize = 14.sp)
                     Switch(checked = relayEnabled, onCheckedChange = { relayEnabled = it })
                 }
-                OutlinedTextField(value = relayUrl, onValueChange = { relayUrl = it }, label = { Text("Relay 服务器地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = relayToken, onValueChange = { relayToken = it }, label = { Text("Relay 认证 Token（留空不改）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
-
-// MARK: - Level 2 (2): 模型接口
-
-@Composable
-private fun ModelsSettingsScreen(store: TelosStore, onBack: () -> Unit) {
-    val tc = LocalTelosColors.current
-    val scope = rememberCoroutineScope()
-    var editingModel by remember { mutableStateOf<ModelEndpointView?>(null) }
-    var showNewModel by remember { mutableStateOf(false) }
-
-    val models = store.settings?.models.orEmpty()
-    val defId = store.settings?.defaultModelId
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        SubPageHeader("模型接口", onBack) {
-            IconButton(onClick = { showNewModel = true }) {
-                Icon(Icons.Rounded.Add, "添加模型接口", tint = tc.textPrimary)
-            }
-        }
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (models.isEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.Memory, null, tint = tc.textSecondary, modifier = Modifier.size(34.dp))
-                        Text("尚未配置模型接口", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = tc.textPrimary)
-                        Button(onClick = { showNewModel = true }, shape = CircleShape) { Text("添加 OpenAI / Anthropic / 本地网关") }
-                    }
-                }
-            } else {
-                items(models, key = { it.id }) { m ->
-                    val isDef = m.id == defId
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .telosGlassCard(18.dp)
-                            .clickable { editingModel = m }
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(m.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = tc.textPrimary, modifier = Modifier.weight(1f))
-                            if (isDef) {
-                                Text("默认", fontSize = 11.sp, color = TelosColors.AccentBlue, fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.clip(CircleShape).background(TelosColors.AccentBlue.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 2.dp))
-                            }
-                            Text(m.tier, fontSize = 11.sp, color = tc.textSecondary)
-                        }
-                        Text("${m.protocolType} · ${m.model}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary)
-                        Text(m.baseUrl, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!isDef) {
-                                TextButton(onClick = { scope.launch { store.applySettingsPatch(SettingsPatch(defaultModelId = m.id)) } }) {
-                                    Text("设为默认", fontSize = 12.sp)
-                                }
-                            }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = {
-                                val next = models.filterNot { it.id == m.id }.map {
-                                    ModelEndpointInput(it.id, it.name, it.protocolType, it.baseUrl, null, it.model, it.tier, it.enabled, it.availableModels)
-                                }
-                                scope.launch { store.applySettingsPatch(SettingsPatch(models = next)) }
-                            }) { Text("删除", color = TelosColors.StatusRed, fontSize = 12.sp) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showNewModel || editingModel != null) {
-        ModelEndpointEditorDialog(
-            existing = editingModel,
-            store = store,
-            onDismiss = { showNewModel = false; editingModel = null }
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ModelEndpointEditorDialog(
-    existing: ModelEndpointView?,
-    store: TelosStore,
-    onDismiss: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
-    var protocolType by remember(existing) { mutableStateOf(existing?.protocolType ?: "openai") }
-    var baseUrl by remember(existing) { mutableStateOf(existing?.baseUrl ?: "https://api.openai.com/v1") }
-    var apiKey by remember(existing) { mutableStateOf("") }
-    var model by remember(existing) { mutableStateOf(existing?.model.orEmpty()) }
-    var tier by remember(existing) { mutableStateOf(existing?.tier ?: "balanced") }
-    var enabled by remember(existing) { mutableStateOf(existing?.enabled ?: true) }
-    var discovered by remember(existing) { mutableStateOf(existing?.availableModels.orEmpty()) }
-    var statusNote by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text(if (existing == null) "添加模型接口" else "编辑模型接口") },
-                    navigationIcon = { TextButton(onClick = onDismiss) { Text("取消") } },
-                    actions = {
-                        TextButton(
-                            enabled = !busy && model.trim().isNotEmpty() && baseUrl.trim().isNotEmpty(),
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    val list = store.settings?.models.orEmpty().map {
-                                        ModelEndpointInput(it.id, it.name, it.protocolType, it.baseUrl, null, it.model, it.tier, it.enabled, it.availableModels)
-                                    }.toMutableList()
-                                    val item = ModelEndpointInput(
-                                        id = existing?.id,
-                                        name = name.trim().ifEmpty { model.trim() },
-                                        protocolType = protocolType,
-                                        baseUrl = baseUrl.trim(),
-                                        apiKey = apiKey.trim().ifEmpty { null },
-                                        model = model.trim(),
-                                        tier = tier,
-                                        enabled = enabled,
-                                        availableModels = discovered
-                                    )
-                                    val idx = existing?.let { ex -> list.indexOfFirst { it.id == ex.id } } ?: -1
-                                    if (idx >= 0) list[idx] = item else list += item
-                                    val ok = store.applySettingsPatch(SettingsPatch(models = list))
-                                    busy = false
-                                    if (ok) onDismiss()
-                                }
-                            }
-                        ) { Text("保存") }
-                    }
-                )
-            }
-        ) { pad ->
-            Column(
-                modifier = Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = protocolType == "openai", onClick = { protocolType = "openai" }, label = { Text("OpenAI 兼容") })
-                    FilterChip(selected = protocolType == "anthropic", onClick = { protocolType = "anthropic" }, label = { Text("Anthropic 兼容") })
-                }
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("显示名称（如 本地网关 / DeepSeek）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text(if (existing?.hasApiKey == true) "已保存密钥（${existing.apiKeyMask}，留空不改）" else "API Key") },
+                    value = relayUrl,
+                    onValueChange = { relayUrl = it },
+                    label = { Text("https://relay.example.com") },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = relayToken,
+                    onValueChange = { relayToken = it },
+                    label = { Text("私有中继口令（可选，留空不改）") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("模型 ID（如 gpt-4o / claude-sonnet-4）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                val res = store.discoverModelOptions(protocolType, baseUrl, apiKey.ifEmpty { null }, existing?.id)
-                                if (res.ok) {
-                                    discovered = res.models
-                                    if (model.isEmpty()) res.models.firstOrNull()?.let { model = it.id }
-                                    statusNote = "成功发现 ${res.models.size} 个可用模型（${res.latencyMs.toInt()}ms）"
-                                } else statusNote = res.error ?: "未发现可用模型"
-                                busy = false
-                            }
-                        }
-                    ) { Text("拉取模型列表", fontSize = 12.sp) }
-
-                    FilledTonalButton(
-                        enabled = !busy && model.trim().isNotEmpty(),
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                val res = store.testModelEndpoint(protocolType, baseUrl, apiKey.ifEmpty { null }, existing?.id, model.trim())
-                                statusNote = if (res.ok) "连通正常（${res.latencyMs.toInt()}ms）：${res.reply ?: "OK"}" else "测试失败：${res.error ?: "未知错误"}"
-                                busy = false
-                            }
-                        }
-                    ) { Text("测试连通性", fontSize = 12.sp) }
-                }
-
-                if (discovered.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        discovered.take(6).forEach { opt ->
-                            AssistChip(onClick = { model = opt.id }, label = { Text(opt.id.take(16), fontSize = 11.sp) })
-                        }
+                store.settings?.relay?.publicRelayUrl?.takeIf { it.isNotEmpty() }?.let { pubRelay ->
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("已分配子域名", fontSize = 13.sp, color = tc.textSecondary)
+                        Spacer(Modifier.weight(1f))
+                        Text(pubRelay, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-
-                statusNote?.let { Text(it, fontSize = 12.sp, color = LocalTelosColors.current.textSecondary) }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("fast" to "轻量", "balanced" to "均衡", "strong" to "深度").forEach { (k, lbl) ->
-                        FilterChip(selected = tier == k, onClick = { tier = k }, label = { Text(lbl) })
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("启用该模型接口", modifier = Modifier.weight(1f))
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
-                }
+                Text("与公网隧道同时开启时互为热备：隧道不可达时自动无感切换至中继。", fontSize = 11.sp, color = tc.textSecondary)
             }
         }
     }
 }
 
-// MARK: - Level 2 (3): 连接器目录 (搜索框 + 右侧加号 + 可连接/已连接 + 11 个精选预设)
-
-private data class ConnectorPreset(
-    val id: String,
-    val name: String,
-    val subtitle: String,
-    val category: String,
-    val defaultUrl: String,
-    val requiresToken: Boolean,
-    val tokenHint: String,
-    val badge: String,
-    val colors: List<Color>,
-    val needsApprovalDefault: Boolean
-)
-
-private val ConnectorCatalog = listOf(
-    ConnectorPreset("preset-deepwiki", "DeepWiki", "免密钥直连任意 GitHub 开源项目架构维基与深度技术问答", "精选", "https://mcp.deepwiki.com/mcp", false, "公开免密钥服务，点击连接即可启用", "DW", listOf(Color(0xFF2985F5), Color(0xFF1747B8)), false),
-    ConnectorPreset("preset-github", "GitHub", "查看与管理代码仓库、Issue、Pull Request 及 Actions 状态", "精选", "https://api.githubcopilot.com/mcp/", true, "填入 GitHub Personal Access Token", "GH", listOf(Color(0xFF2E3340), Color(0xFF14171F)), true),
-    ConnectorPreset("preset-context7", "Context7 实时文档", "免密钥拉取最新框架与 SDK 官方文档，告别过期代码", "精选", "https://mcp.context7.com/mcp", false, "免密钥直接连接（可选填 API Key）", "C7", listOf(Color(0xFF14AD75), Color(0xFF0A7052)), false),
-    ConnectorPreset("preset-notion", "Notion", "检索、阅读与整理你的 Notion 页面、知识库与数据库", "效率提升", "https://mcp.notion.com/mcp", true, "填入 Notion Internal Integration Secret", "N", listOf(Color(0xFF38383D), Color(0xFF1A1A1F)), true),
-    ConnectorPreset("preset-exa", "Exa 联网深搜", "高质量全网语义搜索、网页正文提取与论文检索", "效率提升", "https://mcp.exa.ai/mcp", true, "填入 Exa API Key", "EX", listOf(Color(0xFF3D5CF0), Color(0xFF6B2ED6)), false),
-    ConnectorPreset("preset-linear", "Linear", "查询与更新团队研发任务、项目里程碑与缺陷单", "效率提升", "https://mcp.linear.app/mcp", true, "填入 Linear Personal API Key", "LN", listOf(Color(0xFF5C61EB), Color(0xFF383BA8)), true),
-    ConnectorPreset("preset-figma", "Figma", "读取设计稿图层结构、组件规范与视觉变量", "效率提升", "https://mcp.figma.com/mcp", true, "填入 Figma Personal Access Token", "F", listOf(Color(0xFFF24F2E), Color(0xFFA338E0)), false),
-    ConnectorPreset("preset-huggingface", "Hugging Face", "检索开源大模型、数据集、Spaces 与最新 AI 论文", "开发与云服务", "https://huggingface.co/mcp", false, "支持免密钥检索公开模型（可选填 HF Token）", "HF", listOf(Color(0xFFFAB81F), Color(0xFFEB7A14)), false),
-    ConnectorPreset("preset-cloudflare", "Cloudflare", "查看与管理域名 DNS、Workers 服务与 KV 存储", "开发与云服务", "https://bindings.mcp.cloudflare.com/mcp", true, "填入 Cloudflare API Token", "CF", listOf(Color(0xFFF5821F), Color(0xFFE0540F)), true),
-    ConnectorPreset("preset-supabase", "Supabase", "查询 Postgres 表结构、数据分析与后端项目状态", "开发与云服务", "https://mcp.supabase.com/mcp", true, "填入 Supabase Personal Access Token", "SB", listOf(Color(0xFF29C785), Color(0xFF127A52)), true),
-    ConnectorPreset("preset-sentry", "Sentry", "追踪线上应用崩溃堆栈、高频异常告警与稳定性指标", "开发与云服务", "https://mcp.sentry.dev/mcp", true, "填入 Sentry User Auth Token", "ST", listOf(Color(0xFF7342C7), Color(0xFF3D2475)), false)
-)
-
-@Composable
-private fun ConnectorsDirectoryScreen(store: TelosStore, onBack: () -> Unit) {
-    val tc = LocalTelosColors.current
-    val scope = rememberCoroutineScope()
-    var search by remember { mutableStateOf("") }
-    var tab by remember { mutableStateOf(0) } // 0 = 可连接, 1 = 已连接
-    var selectedPreset by remember { mutableStateOf<ConnectorPreset?>(null) }
-    var editingExternal by remember { mutableStateOf<ExternalServerView?>(null) }
-    var showNewCustom by remember { mutableStateOf(false) }
-
-    val connected = store.settings?.externalServers.orEmpty()
-    val q = search.trim().lowercase()
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        SubPageHeader("连接器", onBack)
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // Top Row: [🔍 搜索连接器] + Right [+] Custom MCP Button
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .telosGlassCapsule()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Rounded.Search, null, tint = tc.textSecondary, modifier = Modifier.size(18.dp))
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (search.isEmpty()) Text("搜索连接器", fontSize = 14.sp, color = tc.textSecondary)
-                            BasicTextField(
-                                value = search,
-                                onValueChange = { search = it },
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 14.sp, color = tc.textPrimary),
-                                cursorBrush = SolidColor(tc.accent),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .telosGlassCapsule()
-                            .clickable { showNewCustom = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Add, "手动添加自定义连接器", tint = tc.textPrimary, modifier = Modifier.size(22.dp))
-                    }
-                }
-            }
-
-            // Segmented Capsule Switcher: 可连接 | 已连接
-            item {
-                Row(modifier = Modifier.fillMaxWidth().telosGlassCapsule().padding(4.dp)) {
-                    listOf("可连接", "已连接${if (connected.isNotEmpty()) " (${connected.size})" else ""}").forEachIndexed { idx, label ->
-                        val active = tab == idx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(CircleShape)
-                                .background(if (active) tc.textPrimary.copy(alpha = 0.14f) else Color.Transparent)
-                                .clickable { tab = idx },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(label, fontSize = 14.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, color = if (active) tc.textPrimary else tc.textSecondary)
-                        }
-                    }
-                }
-            }
-
-            if (tab == 0) {
-                val list = ConnectorCatalog.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.subtitle.lowercase().contains(q) }
-                items(list, key = { it.id }) { preset ->
-                    val existing = connected.firstOrNull { it.id == preset.id || it.url.equals(preset.defaultUrl, true) || it.name.equals(preset.name, true) }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .telosGlassCard(18.dp)
-                            .clickable { if (existing != null) editingExternal = existing else selectedPreset = preset }
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(preset.colors)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(preset.badge, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(preset.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = tc.textPrimary)
-                            Text(preset.subtitle, fontSize = 12.sp, color = tc.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(
-                            text = if (existing != null) "已连接" else "连接",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (existing != null) TelosColors.StatusGreen else tc.accent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background((if (existing != null) TelosColors.StatusGreen else tc.accent).copy(alpha = 0.14f))
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            } else {
-                val list = connected.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.url.lowercase().contains(q) }
-                if (list.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(28.dp), contentAlignment = Alignment.Center) {
-                            Text("暂未连接任何 MCP 连接器，可在「可连接」中一键接入或点右上角 + 手动添加。", fontSize = 13.sp, color = tc.textSecondary)
-                        }
-                    }
-                } else {
-                    items(list, key = { it.id }) { srv ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .telosGlassCard(18.dp)
-                                .clickable { editingExternal = srv }
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.ElectricalServices, null, tint = if (srv.enabled) TelosColors.StatusGreen else tc.textSecondary)
-                            Column(Modifier.weight(1f)) {
-                                Text(srv.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = tc.textPrimary)
-                                Text(srv.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1)
-                            }
-                            Icon(Icons.Rounded.ChevronRight, null, tint = tc.textTertiary)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    selectedPreset?.let { preset ->
-        ConnectorQuickConnectDialog(preset = preset, store = store, onDismiss = { selectedPreset = null })
-    }
-
-    if (showNewCustom || editingExternal != null) {
-        McpServerEditorDialog(
-            existing = editingExternal,
-            store = store,
-            onDismiss = { showNewCustom = false; editingExternal = null },
-            onDelete = { id ->
-                val next = connected.filterNot { it.id == id }.map {
-                    ExternalServerInput(it.id, it.kind, it.name, it.description, it.url, null, it.costTier, it.needsApproval, it.enabled)
-                }
-                scope.launch { store.applySettingsPatch(SettingsPatch(externalServers = next)) }
-            }
-        )
-    }
-}
-
-@Composable
-private fun ConnectorQuickConnectDialog(preset: ConnectorPreset, store: TelosStore, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var token by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("连接 ${preset.name}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(preset.subtitle, fontSize = 13.sp)
-                Text(preset.defaultUrl, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = LocalTelosColors.current.textSecondary)
-                OutlinedTextField(
-                    value = token,
-                    onValueChange = { token = it },
-                    label = { Text(preset.tokenHint, fontSize = 12.sp) },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy && (!preset.requiresToken || token.trim().isNotEmpty()),
-                onClick = {
-                    busy = true
-                    scope.launch {
-                        val list = store.settings?.externalServers.orEmpty().map {
-                            ExternalServerInput(it.id, it.kind, it.name, it.description, it.url, null, it.costTier, it.needsApproval, it.enabled)
-                        } + ExternalServerInput(
-                            id = preset.id,
-                            kind = "mcp",
-                            name = preset.name,
-                            description = preset.subtitle,
-                            url = preset.defaultUrl,
-                            bearerToken = token.trim().ifEmpty { null },
-                            needsApproval = preset.needsApprovalDefault,
-                            enabled = true
-                        )
-                        val ok = store.applySettingsPatch(SettingsPatch(externalServers = list))
-                        busy = false
-                        if (ok) onDismiss()
-                    }
-                }
-            ) { Text(if (busy) "连接中…" else "立即连接") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun McpServerEditorDialog(
-    existing: ExternalServerView?,
-    store: TelosStore,
-    onDismiss: () -> Unit,
-    onDelete: (String) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var kind by remember(existing) { mutableStateOf(existing?.kind ?: "mcp") }
-    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
-    var desc by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
-    var url by remember(existing) { mutableStateOf(existing?.url.orEmpty()) }
-    var token by remember(existing) { mutableStateOf("") }
-    var needsApproval by remember(existing) { mutableStateOf(existing?.needsApproval ?: true) }
-    var enabled by remember(existing) { mutableStateOf(existing?.enabled ?: true) }
-    var statusNote by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text(existing?.name ?: "手动添加连接器") },
-                    navigationIcon = { TextButton(onClick = onDismiss) { Text("取消") } },
-                    actions = {
-                        TextButton(
-                            enabled = !busy && name.trim().isNotEmpty() && url.trim().isNotEmpty(),
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    val list = store.settings?.externalServers.orEmpty().map {
-                                        ExternalServerInput(it.id, it.kind, it.name, it.description, it.url, null, it.costTier, it.needsApproval, it.enabled)
-                                    }.toMutableList()
-                                    val item = ExternalServerInput(
-                                        id = existing?.id,
-                                        kind = kind,
-                                        name = name.trim(),
-                                        description = desc.trim(),
-                                        url = url.trim(),
-                                        bearerToken = token.trim().ifEmpty { null },
-                                        needsApproval = needsApproval,
-                                        enabled = enabled
-                                    )
-                                    val idx = existing?.let { ex -> list.indexOfFirst { it.id == ex.id } } ?: -1
-                                    if (idx >= 0) list[idx] = item else list += item
-                                    val ok = store.applySettingsPatch(SettingsPatch(externalServers = list))
-                                    busy = false
-                                    if (ok) onDismiss()
-                                }
-                            }
-                        ) { Text("保存") }
-                    }
-                )
-            }
-        ) { pad ->
-            Column(
-                modifier = Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = kind == "mcp", onClick = { kind = "mcp" }, label = { Text("标准工具插件") })
-                    FilterChip(selected = kind == "device", onClick = { kind = "device" }, label = { Text("跨机执行节点") })
-                }
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("扩展名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Streamable HTTP 地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text(if (existing?.hasToken == true) "已保存 Bearer Token（留空不改）" else "Bearer Token（可选）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("用途说明") }, modifier = Modifier.fillMaxWidth())
-
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("调用前需要人工批准", modifier = Modifier.weight(1f))
-                    Switch(checked = needsApproval, onCheckedChange = { needsApproval = it })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("启用该扩展", modifier = Modifier.weight(1f))
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
-                }
-
-                FilledTonalButton(
-                    enabled = !busy && url.trim().isNotEmpty(),
-                    onClick = {
-                        busy = true
-                        scope.launch {
-                            val res = store.probeExternalConnector(existing?.id, url.trim(), token.ifEmpty { null })
-                            statusNote = if (res.ok) "探测成功：发现 ${res.tools.size} 个工具（${res.latencyMs.toInt()}ms）" else "探测失败：${res.error}"
-                            busy = false
-                        }
-                    },
-                    shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("探测连通性并同步工具清单") }
-
-                statusNote?.let { Text(it, fontSize = 12.sp, color = LocalTelosColors.current.textSecondary) }
-
-                if (existing != null) {
-                    OutlinedButton(
-                        onClick = { onDelete(existing.id); onDismiss() },
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("断开并移除该连接器", color = TelosColors.StatusRed) }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Level 2 (4): 预算与安全护栏
+// MARK: - 审批与安全
 
 @Composable
 private fun GuardrailsSettingsScreen(store: TelosStore, onBack: () -> Unit) {
     val tc = LocalTelosColors.current
     val scope = rememberCoroutineScope()
-    val preset = store.settings?.budgetPreset ?: store.meta?.budgetPreset ?: BudgetPreset.BALANCED
     val approval = store.settings?.approval ?: store.meta?.approval ?: "ask"
-    val maxSteps = store.settings?.maxSteps ?: 16
     var showPasscode by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SubPageHeader("预算与安全护栏", onBack)
+        SubPageHeader("审批与安全", onBack)
         Column(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("默认算力档位", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tc.textPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BudgetPreset.entries.forEach { p ->
-                        FilterChip(
-                            selected = preset == p,
-                            onClick = { scope.launch { store.applySettingsPatch(SettingsPatch(budgetPreset = p)) } },
-                            label = { Text(p.label) }
-                        )
-                    }
-                }
-                Text(preset.subtitle, fontSize = 12.sp, color = tc.textSecondary)
-
-                HorizontalDivider(color = tc.textSecondary.copy(alpha = 0.14f))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("单轮最大推理步数：$maxSteps", fontSize = 14.sp, color = tc.textPrimary, modifier = Modifier.weight(1f))
-                    IconButton(enabled = maxSteps > 4, onClick = { scope.launch { store.applySettingsPatch(SettingsPatch(maxSteps = (maxSteps - 2).coerceAtLeast(4))) } }) {
-                        Icon(Icons.Rounded.RemoveCircleOutline, null)
-                    }
-                    IconButton(enabled = maxSteps < 40, onClick = { scope.launch { store.applySettingsPatch(SettingsPatch(maxSteps = (maxSteps + 2).coerceAtMost(40))) } }) {
-                        Icon(Icons.Rounded.AddCircleOutline, null)
-                    }
-                }
-            }
-
-            Column(modifier = Modifier.fillMaxWidth().telosGlassCard(18.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("敏感操作审批策略", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tc.textPrimary)
+                Text("操作审批与访问保护", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tc.textSecondary)
+                Text("敏感操作审批策略", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = approval == "ask",
                         onClick = { scope.launch { store.applySettingsPatch(SettingsPatch(approval = "ask")) } },
-                        label = { Text("写操作前需批准") }
+                        label = { Text("写操作与执行命令前需批准") }
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = approval == "auto",
                         onClick = { scope.launch { store.applySettingsPatch(SettingsPatch(approval = "auto")) } },
@@ -1134,25 +889,49 @@ private fun GuardrailsSettingsScreen(store: TelosStore, onBack: () -> Unit) {
 
     if (showPasscode) {
         var newPass by remember { mutableStateOf("") }
+        var saving by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showPasscode = false },
-            title = { Text("远程访问口令") },
+            title = { Text("访问口令") },
             text = {
-                OutlinedTextField(
-                    value = newPass,
-                    onValueChange = { newPass = it },
-                    label = { Text("输入新口令（留空清除）") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newPass,
+                        onValueChange = { newPass = it },
+                        label = { Text("输入新口令") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (store.settings?.accessTokenEnabled == true) {
+                        TextButton(
+                            enabled = !saving,
+                            onClick = {
+                                saving = true
+                                scope.launch {
+                                    store.applySettingsPatch(SettingsPatch(accessToken = ""))
+                                    saving = false
+                                    showPasscode = false
+                                }
+                            }
+                        ) {
+                            Text("关闭并清除访问口令（仅限安全局域网环境）", color = TelosColors.StatusRed, fontSize = 13.sp)
+                        }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        store.applySettingsPatch(SettingsPatch(accessToken = newPass.trim()))
-                        showPasscode = false
+                TextButton(
+                    enabled = !saving && newPass.trim().isNotEmpty(),
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            val ok = store.applySettingsPatch(SettingsPatch(accessToken = newPass.trim()))
+                            saving = false
+                            if (ok) showPasscode = false
+                        }
                     }
-                }) { Text("保存") }
+                ) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { showPasscode = false }) { Text("取消") } }
         )

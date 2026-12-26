@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import ai.telos.mobile.core.TelosNoticeBridge
+import ai.telos.mobile.core.TelosNotices
 import ai.telos.mobile.core.MainTab
 import ai.telos.mobile.core.TelosStore
 import ai.telos.mobile.core.ToastBanner
@@ -48,7 +50,7 @@ import ai.telos.mobile.ui.chat.ChatTabScreen
 import ai.telos.mobile.ui.chat.ParallelWorkspaceMenuView
 import ai.telos.mobile.ui.connect.PasscodeUnlockDialog
 import ai.telos.mobile.ui.goals.GoalsTabScreen
-import ai.telos.mobile.ui.resources.ResourcesTabScreen
+import ai.telos.mobile.ui.spaces.SpacesTabScreen
 import ai.telos.mobile.ui.settings.SettingsTabScreen
 import ai.telos.mobile.ui.theme.LocalTelosColors
 import ai.telos.mobile.ui.theme.TelosColors
@@ -65,6 +67,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         store = TelosStore(applicationContext)
+        TelosNotices.attach(applicationContext, store)
         handleIncomingIntent(intent)
 
         setContent {
@@ -80,6 +83,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        TelosNotices.handleIntent(intent)
         val raw = intent?.dataString?.trim().orEmpty()
         if (raw.isNotEmpty() && raw.lowercase().startsWith("telos://")) {
             store.scope.launch {
@@ -87,6 +91,16 @@ class MainActivity : ComponentActivity() {
                 if (err != null) store.showToast("error", err)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        TelosNotices.setForeground(true)
+    }
+
+    override fun onStop() {
+        TelosNotices.setForeground(false)
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -101,6 +115,14 @@ private fun TelosRootContainer(store: TelosStore) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    // 通知桥：负责前后台切换、状态变化时重算未读、补发通知与跳转（对应 iOS TelosMobileApp 的 onChange/onChange(scenePhase)）。
+    TelosNoticeBridge(store = store)
+
+    // authLocked 解除后补一次通知跳转（对应 iOS onChange(of: authLocked)）。
+    LaunchedEffect(store.authLocked) {
+        if (!store.authLocked) TelosNotices.route()
+    }
+
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -109,6 +131,23 @@ private fun TelosRootContainer(store: TelosStore) {
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    LaunchedEffect(store.selectedTab, store.activeSessionId, store.isPaired) {
+        if (!store.isPaired && store.selectedTab == MainTab.CHAT) {
+            val id = store.mainSession?.id
+            if (id != null && id == store.activeSession?.id) {
+                while (true) {
+                    kotlinx.coroutines.delay(60_000)
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        runCatching { store.standalone.checkFollowUps(id) {
+                            !store.isPaired && store.activeRunningRun == null && store.activeSession?.id == id &&
+                                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                        } }
+                    }
+                }
+            }
+        }
     }
 
     BoxWithConstraints(
@@ -206,7 +245,7 @@ private fun TelosRootContainer(store: TelosStore) {
                         when (store.selectedTab) {
                             MainTab.CHAT -> ChatTabScreen(store = store, onOpenMenu = { openMenu() })
                             MainTab.GOALS -> GoalsTabScreen(store = store)
-                            MainTab.CAPABILITIES -> ResourcesTabScreen(store = store)
+                            MainTab.CAPABILITIES -> SpacesTabScreen(store = store)
                             MainTab.SETTINGS -> SettingsTabScreen(store = store)
                         }
                     }
@@ -215,6 +254,7 @@ private fun TelosRootContainer(store: TelosStore) {
                     IconOnlyGlassBottomBar(
                         selected = store.selectedTab,
                         goalsBadge = store.goalsBadgeCount,
+                        chatBadge = TelosNotices.unread.values.sum(),
                         onSelect = { store.selectedTab = it }
                     )
                 }
@@ -233,15 +273,15 @@ private fun TelosRootContainer(store: TelosStore) {
             }
         }
 
-        // Viewport-width constrained Top Floating Glass Toast Overlay
+        // Keep transient feedback below conversation content and above navigation.
         AnimatedVisibility(
             visible = store.toast != null,
-            enter = slideInVertically { -it } + fadeIn(),
-            exit = slideOutVertically { -it } + fadeOut(),
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding().imePadding()
+                .padding(bottom = 80.dp, start = 16.dp, end = 16.dp)
                 .fillMaxWidth()
         ) {
             store.toast?.let { banner ->
@@ -259,6 +299,7 @@ private fun TelosRootContainer(store: TelosStore) {
 private fun IconOnlyGlassBottomBar(
     selected: MainTab,
     goalsBadge: Int,
+    chatBadge: Int,
     onSelect: (MainTab) -> Unit
 ) {
     val tc = LocalTelosColors.current
@@ -302,11 +343,17 @@ private fun IconOnlyGlassBottomBar(
                 ) {
                     Icon(
                         imageVector = if (isSelected) filledIcon else outlineIcon,
-                        contentDescription = tab.name,
+                        contentDescription = when (tab) {
+                            MainTab.CHAT -> "聊天"
+                            MainTab.GOALS -> "事务"
+                            MainTab.CAPABILITIES -> "空间"
+                            MainTab.SETTINGS -> "设置"
+                        },
                         tint = if (isSelected) tc.accent else tc.textSecondary,
                         modifier = Modifier.size(23.dp)
                     )
-                    if (tab == MainTab.GOALS && goalsBadge > 0) {
+                    if ((tab == MainTab.GOALS && goalsBadge > 0) || (tab == MainTab.CHAT && chatBadge > 0)) {
+                        val count = if (tab == MainTab.GOALS) goalsBadge else chatBadge
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -317,7 +364,7 @@ private fun IconOnlyGlassBottomBar(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (goalsBadge > 9) "9+" else "$goalsBadge",
+                                text = if (count > 9) "9+" else "$count",
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White

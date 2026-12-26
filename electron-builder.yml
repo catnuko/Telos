@@ -42,3 +42,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Telos
+
+extraResources:
+  - from: .moli-runtime
+    to: moli

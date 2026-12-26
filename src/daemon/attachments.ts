@@ -4,7 +4,7 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { Attachment } from '../shared/protocol'
 import { config, dataFile } from './config'
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 const MAX_VISION_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_TEXT_PREVIEW_BYTES = 24 * 1024
 
@@ -66,15 +66,34 @@ export function saveUploadedAttachment(input: {
   const rawB64 = input.dataBase64.includes(',')
     ? input.dataBase64.slice(input.dataBase64.indexOf(',') + 1)
     : input.dataBase64
-  const buffer = Buffer.from(rawB64.trim(), 'base64')
+  return saveBuffer(input.name, input.mimeType, Buffer.from(rawB64.trim(), 'base64'))
+}
+
+// Use the image bytes, never an extension or remote Content-Type, for inline display.
+export function saveChatImage(name: string, buffer: Buffer, existing?: Attachment): Attachment {
+  const signature = buffer.subarray(0, 12).toString('hex')
+  let ext: string
+  if (signature === '89504e470d0a1a0a0000000d' && buffer.toString('latin1', 12, 16) === 'IHDR') ext = 'png'
+  else if (signature.startsWith('ffd8ff')) ext = 'jpg'
+  else if (/^47494638(37|39)61/.test(signature)) ext = 'gif'
+  else if (/^52494646.{8}57454250$/.test(signature) && buffer.toString('latin1', 12, 15) === 'VP8') ext = 'webp'
+  else throw new Error('图片格式不支持，请提供 PNG、JPEG、GIF 或 WebP 图片')
+  const stem = basename(name, extname(name)).slice(0, 72) || 'image'
+  const filename = stem + '.' + ext
+  const mimeType = inferMimeType(filename)
+  if (existing?.kind === 'image' && existing.mimeType === mimeType && existing.size === buffer.length) return existing
+  return saveBuffer(filename, mimeType, buffer)
+}
+
+function saveBuffer(name: string, provided: string | undefined, buffer: Buffer): Attachment {
   if (buffer.length === 0) throw new Error('上传文件内容为空')
   if (buffer.length > MAX_UPLOAD_BYTES) {
     throw new Error(`文件过大（最大支持 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB）`)
   }
 
   const id = `att_${randomUUID().slice(0, 12)}`
-  const safeName = sanitizeFilename(input.name)
-  const mimeType = inferMimeType(safeName, input.mimeType)
+  const safeName = sanitizeFilename(name)
+  const mimeType = inferMimeType(safeName, provided)
   const kind: 'image' | 'file' = IMAGE_MIMES.has(mimeType) ? 'image' : 'file'
 
   const uploadDir = join(config.workspace, '.telos-uploads')

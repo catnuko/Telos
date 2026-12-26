@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Only the temporary full-resolution camera capture directory is shareable. -->
+    <cache-path
+        name="chat_camera"
+        path="chat_camera/" />
+</paths>

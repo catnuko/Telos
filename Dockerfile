@@ -13,7 +13,7 @@ RUN pnpm build
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git python3 bash chromium \
+    ca-certificates curl git python3 bash \
     && rm -rf /var/lib/apt/lists/* \
     && corepack enable && corepack prepare pnpm@12.3.4 --activate
 
@@ -21,8 +21,7 @@ ENV NODE_ENV=production \
     TELOS_HOST=0.0.0.0 \
     TELOS_PORT=8787 \
     TELOS_HOME=/data/home \
-    TELOS_WORKSPACE=/data/workspace \
-    TELOS_BROWSER_BIN=/usr/bin/chromium
+    TELOS_WORKSPACE=/data/workspace
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --prod --frozen-lockfile --ignore-scripts && pnpm store prune

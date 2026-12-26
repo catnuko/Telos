@@ -38,6 +38,8 @@ class TelosStore(private val context: Context) {
         private const val K_AUTO_CONNECT = "telos_auto_connect_host"
     }
 
+    val spacesController by lazy { SpacesController(this) }
+    val scheduleQueue by lazy { ScheduleQueueController(this) }
     var selectedTab by mutableStateOf(MainTab.CHAT)
     var isPaired by mutableStateOf(false)
     var isConnecting by mutableStateOf(false)
@@ -78,6 +80,7 @@ class TelosStore(private val context: Context) {
 
     private var webSocket: WebSocket? = null
     private var wsGeneration = 0
+    private var latestEventSeq = 0
     private var isShuttingDownWS = false
     private var retryAttempt = 0
     private var reconnectJob: Job? = null
@@ -100,7 +103,10 @@ class TelosStore(private val context: Context) {
 
         watchdog.onNetworkChanged = {
             scope.launch {
-                if (isPaired) reprobeAndSwitchIfBetter(forceReconnect = false)
+                if (isPaired) {
+                    reprobeAndSwitchIfBetter(forceReconnect = !wsConnected)
+                    scheduleQueue.flush(force = true)
+                }
             }
         }
         watchdog.start()
@@ -133,7 +139,8 @@ class TelosStore(private val context: Context) {
         resourcesById = standalone.resourcesById.toMap()
         runsById = standalone.runsById.toMap()
         approvalsById = standalone.approvalsById.toMap()
-        schedulesById = standalone.schedulesById.toMap()
+        scheduleQueue.onStandaloneBase(standalone.schedulesById.values.toList())
+        TelosNotices.onStoreUpdated(this)
     }
 
     val api: TelosApiClient?
@@ -154,7 +161,7 @@ class TelosStore(private val context: Context) {
     val activeMessages: List<TelosMessage>
         get() {
             val sid = activeSession?.id ?: return emptyList()
-            return messagesById.values.filter { it.sessionId == sid }.sortedBy { it.seq }
+            return messagesById.values.filter { it.sessionId == sid && it.intermediate != true }.sortedBy { it.seq }
         }
 
     val activeTools: List<ToolCallRecord>
@@ -172,26 +179,30 @@ class TelosStore(private val context: Context) {
         if (msg.role != "assistant" || msg.runId.isNullOrEmpty()) return emptyList()
         val lastForRun = sessionMessages.lastOrNull { it.role == "assistant" && it.runId == msg.runId }
         if (lastForRun?.id != msg.id) return emptyList()
-        return toolsForRunId(msg.runId)
+        return foregroundTools(msg.runId)
+    }
+
+    private fun foregroundTools(runId: String): List<ToolCallRecord> {
+        val run = runsById[runId]
+        if (run != null && (run.agent != "dispatcher" || run.scheduleId != null)) return emptyList()
+        val seen = mutableSetOf<String>()
+        return toolsForRunId(runId).asReversed().filter { tool ->
+            tool.name != "space_update_data" && (tool.ui?.space?.id?.let { seen.add(it) } ?: true)
+        }.asReversed()
     }
 
     val activeSessionUnattachedTools: List<ToolCallRecord>
         get() {
-            val sid = activeSession?.id ?: return emptyList()
-            val attachedRunIds = messagesById.values
-                .filter { it.sessionId == sid && it.role == "assistant" && !it.runId.isNullOrEmpty() }
-                .mapNotNull { it.runId }
-                .toSet()
-            return toolsById.values
-                .filter { it.sessionId == sid && it.runId !in attachedRunIds && it.ui != null }
-                .sortedBy { it.seq }
+            val run = activeRunningRun ?: return emptyList()
+            if (activeMessages.any { it.role == "assistant" && it.runId == run.id }) return emptyList()
+            return foregroundTools(run.id).filter { it.ui != null }
         }
 
     val activeRunningRun: TelosRun?
         get() {
             val sid = activeSession?.id ?: return null
             return runsById.values
-                .filter { it.sessionId == sid && it.agent == "dispatcher" && it.status == "running" }
+                .filter { it.sessionId == sid && it.agent == "dispatcher" && it.scheduleId == null && it.status == "running" }
                 .maxByOrNull { it.startedAt }
         }
 
@@ -214,7 +225,7 @@ class TelosStore(private val context: Context) {
         get() = resourcesById.values.sortedWith(compareByDescending<TelosResource> { it.online }.thenBy { it.name })
 
     val goalsBadgeCount: Int
-        get() = tasksById.values.count { it.phase == "running" || it.phase == "blocked" }
+        get() = pendingApprovals.size + tasksById.values.count { it.phase == "running" || it.phase == "blocked" }
 
     val companionMood: CompanionMood
         get() {
@@ -271,7 +282,7 @@ class TelosStore(private val context: Context) {
         applyWireState(snap.state, snap.meta, persistToDisk = false)
     }
 
-    private fun scheduleDiskCacheSave() {
+    internal fun scheduleDiskCacheSave() {
         cacheSaveJob?.cancel()
         cacheSaveJob = scope.launch {
             delay(650)
@@ -350,6 +361,19 @@ class TelosStore(private val context: Context) {
     suspend fun onAppBecameActive() {
         if (!isPaired) return
         reprobeAndSwitchIfBetter(forceReconnect = !wsConnected)
+        TelosNotices.onHostReady(this)
+        val client = api
+        if (client != null && !authLocked) {
+            val before = wsGeneration
+            val wire = runCatching { client.request<WireState>("/api/bootstrap", timeoutSec = 8) }.getOrNull()
+            if (wire != null && before == wsGeneration && isPaired && wire.seq >= latestEventSeq) {
+                applyWireState(wire, null, persistToDisk = true)
+            }
+        }
+        scheduleQueue.onHostContextChanged()
+        scheduleQueue.flush(force = true)
+        TelosNotices.recompute(this)
+        TelosNotices.route()
     }
 
     suspend fun reprobeAndSwitchIfBetter(forceReconnect: Boolean = false) {
@@ -373,6 +397,8 @@ class TelosStore(private val context: Context) {
             connectWebSocket()
         }
         syncLatestRoutesQuietly()
+        scheduleQueue.onHostContextChanged()
+        if (isPaired) scheduleQueue.flush()
     }
 
     suspend fun switchManually(route: TelosRoute) {
@@ -389,6 +415,7 @@ class TelosStore(private val context: Context) {
         }
         isPaired = true
         saveConnectionPrefs()
+        scheduleQueue.onHostContextChanged()
         connectWebSocket()
     }
 
@@ -409,6 +436,7 @@ class TelosStore(private val context: Context) {
         standalone.saveNow()
 
         stopWebSocket()
+        scheduleQueue.onDisconnected()
         isPaired = false
         wsConnected = false
         authLocked = false
@@ -416,6 +444,7 @@ class TelosStore(private val context: Context) {
         connectedDevices = emptyList()
         prefs.edit().putBoolean(K_AUTO_CONNECT, false).apply()
         syncFromStandalone()
+        TelosNotices.unlink()
         showToast("info", "已切回手机本机模式（聊天记录、记忆与模型网关已完整保留）")
     }
 
@@ -450,8 +479,15 @@ class TelosStore(private val context: Context) {
 
     suspend fun syncLatestRoutesQuietly() {
         val client = api ?: return
+        val beforeNode = savedNodeId
+        val beforeOrigin = activeOrigin
         val synced = runCatching { client.request<RoutesSyncResponse>("/api/network/routes", timeoutSec = 5) }.getOrNull() ?: return
-        synced.nodeId?.takeIf { it.isNotEmpty() }?.let { savedNodeId = it }
+        synced.nodeId?.takeIf { it.isNotEmpty() }?.let { nid ->
+            if (savedNodeId != nid) {
+                savedNodeId = nid
+                saveConnectionPrefs()
+            }
+        }
         synced.routes?.takeIf { it.isNotEmpty() }?.let { list ->
             val routes = list.toMutableList()
             savedRoutes.filter { it.isLoopback }.forEach { lb ->
@@ -462,6 +498,9 @@ class TelosStore(private val context: Context) {
             savedRoutes = routes
             routes.firstOrNull { it.url == activeOrigin }?.let { activeRoute = it }
             saveConnectionPrefs()
+        }
+        if (beforeNode != savedNodeId || beforeOrigin != activeOrigin) {
+            scheduleQueue.onHostContextChanged()
         }
     }
 
@@ -507,6 +546,8 @@ class TelosStore(private val context: Context) {
     suspend fun syncSettingsAndAuxiliaryQuietly() {
         syncLatestRoutesQuietly()
         pushStandaloneDeltaIfNeeded()
+        scheduleQueue.onHostContextChanged()
+        scheduleQueue.flush()
         refreshSettings()
         syncPortableCredentialsFromHost()
         val client = api ?: return
@@ -536,6 +577,7 @@ class TelosStore(private val context: Context) {
                     if (wsGeneration != gen || isShuttingDownWS) return@launch
                     wsConnected = true
                     retryAttempt = 0
+                    scheduleQueue.flush(force = true)
                 }
             }
 
@@ -607,7 +649,13 @@ class TelosStore(private val context: Context) {
         }
         val env = runCatching { TelosJson.decodeFromString<RawServerMessage>(text) }.getOrNull() ?: return
         when (env.t) {
-            "ready" -> env.state?.let { applyWireState(it, env.meta, persistToDisk = true) }
+            "ready" -> env.state?.let {
+                latestEventSeq = it.seq
+                TelosNotices.onHostReady(this)
+                applyWireState(it, env.meta, persistToDisk = true)
+                scheduleQueue.onHostContextChanged()
+                scheduleQueue.flush(force = true)
+            }
             "event" -> env.event?.let { applyHarnessEvent(it) }
             "kicked" -> {
                 stopWebSocket()
@@ -625,6 +673,7 @@ class TelosStore(private val context: Context) {
                 prefs.edit().putString(K_ASSISTANT_NAME, it).apply()
             }
         }
+        wire.spaces?.let { spacesController.applyHostWireSpaces(it) }
         sessions = wire.sessions.sortedByDescending { it.updatedAt }
         messagesById = wire.messages.associateBy { it.id }
         toolsById = wire.tools.associateBy { it.callId }
@@ -632,7 +681,7 @@ class TelosStore(private val context: Context) {
         resourcesById = wire.resources.associateBy { it.id }
         runsById = wire.runs.associateBy { it.id }
         approvalsById = wire.approvals.associateBy { it.id }
-        schedulesById = (wire.schedules ?: emptyList()).associateBy { it.id }
+        scheduleQueue.onHostWire(wire.schedules ?: emptyList(), authoritative = persistToDisk)
 
         if (activeSessionId == null || sessions.none { it.id == activeSessionId }) {
             activeSessionId = mainSession?.id ?: sessions.firstOrNull()?.id
@@ -648,11 +697,14 @@ class TelosStore(private val context: Context) {
             scope.launch { pushStandaloneDeltaIfNeeded() }
         }
         if (persistToDisk) scheduleDiskCacheSave()
+        TelosNotices.onStoreUpdated(this)
     }
 
     private fun applyHarnessEvent(ev: RawHarnessEvent) {
+        latestEventSeq = maxOf(latestEventSeq, ev.seq)
         val payload = ev.payload
         when (ev.type) {
+            "space.upsert", "space.removed" -> spacesController.handleHarnessEvent(ev.type, payload)
             "session.upsert" -> runCatching { TelosJson.decodeFromJsonElement<TelosSession>(payload) }.getOrNull()?.let { s ->
                 sessions = (sessions.filter { it.id != s.id } + s).sortedByDescending { it.updatedAt }
                 if (activeSessionId == null) activeSessionId = s.id
@@ -710,10 +762,12 @@ class TelosStore(private val context: Context) {
                 approvalsById = approvalsById + (a.id to a)
             }
             "schedule.upsert" -> runCatching { TelosJson.decodeFromJsonElement<TelosSchedule>(payload) }.getOrNull()?.let { sc ->
-                schedulesById = schedulesById + (sc.id to sc)
+                scheduleQueue.onHostUpsert(sc)
+                scheduleDiskCacheSave()
             }
             "schedule.removed" -> (payload as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull?.let { id ->
-                schedulesById = schedulesById - id
+                scheduleQueue.onHostRemoved(id)
+                scheduleDiskCacheSave()
             }
             "persona.updated" -> (payload as? JsonObject)?.let { obj ->
                 obj["assistantName"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { n ->
@@ -725,12 +779,17 @@ class TelosStore(private val context: Context) {
                     if (ts != null) scope.launch { syncCustomAvatarIfNeeded(ts) } else clearLocalCustomAvatar()
                 }
             }
+            "notifications.read" -> (payload as? JsonObject)?.forEach { (sid, value) ->
+                val seq = (value as? JsonPrimitive)?.intOrNull ?: return@forEach
+                TelosNotices.acceptRead(sid, seq)
+            }
             "notice" -> (payload as? JsonObject)?.let { obj ->
                 val txt = obj["text"]?.jsonPrimitive?.contentOrNull ?: return
                 val lv = obj["level"]?.jsonPrimitive?.contentOrNull ?: "info"
                 showToast(lv, txt)
             }
         }
+        if (ev.type != "message.delta" && !ev.type.startsWith("tool.")) TelosNotices.onStoreUpdated(this)
     }
 
     fun showToast(level: String = "info", text: String) {
@@ -795,10 +854,16 @@ class TelosStore(private val context: Context) {
     suspend fun sendMessage(text: String, drafts: List<PendingAttachmentDraft>): Boolean {
         val clean = text.trim()
         if (clean.isEmpty() && drafts.isEmpty()) return false
-        val sid = activeSession?.id ?: standalone.ensureMainSession().id
         val client = api
         if (client == null) {
-            return standalone.sendUserMessage(sid, clean, drafts)
+            val localSid = activeSession?.id ?: standalone.ensureMainSession().id
+            return standalone.sendUserMessage(localSid, clean, drafts)
+        }
+        if (activeSession == null) createNewSession()
+        val sid = activeSession?.id
+        if (sid == null) {
+            showToast("error", "无法创建会话，请稍后重试")
+            return false
         }
         return runCatching {
             val uploadedIds = mutableListOf<String>()
@@ -822,13 +887,17 @@ class TelosStore(private val context: Context) {
 
     suspend fun cancelActiveRun() {
         val run = activeRunningRun ?: return
+        cancelRunById(run.id)
+    }
+
+    suspend fun cancelRunById(runId: String) {
         val client = api
         if (client == null) {
-            standalone.cancelRun(run.id)
+            standalone.cancelRun(runId)
             syncFromStandalone()
             return
         }
-        runCatching { client.requestVoid("/api/runs/${run.id}/cancel", "POST") }.onFailure { handleApiError(it) }
+        runCatching { client.requestVoid("/api/runs/$runId/cancel", "POST") }.onFailure { handleApiError(it) }
     }
 
     suspend fun resolveApproval(approval: TelosApproval, approved: Boolean) {
@@ -842,7 +911,7 @@ class TelosStore(private val context: Context) {
             client.requestVoid(
                 "/api/approvals/${approval.id}",
                 "POST",
-                TelosJson.encodeToString(mapOf("decision" to if (approved) "approve" else "deny"))
+                TelosJson.encodeToString(mapOf("decision" to if (approved) "approved" else "denied"))
             )
             approvalsById = approvalsById + (approval.id to approval.copy(status = if (approved) "approved" else "denied"))
         }.onFailure { handleApiError(it) }
@@ -861,7 +930,9 @@ class TelosStore(private val context: Context) {
             phase?.let { put("phase", it) }
         }
         return runCatching {
-            client.requestVoid("/api/tasks/${task.id}", "PATCH", body.toString())
+            val updated: TelosTask = client.request("/api/tasks/${task.id}", "PATCH", body.toString())
+            tasksById = tasksById + (updated.id to updated)
+            scheduleDiskCacheSave()
             true
         }.getOrElse { handleApiError(it); false }
     }
@@ -877,7 +948,19 @@ class TelosStore(private val context: Context) {
             syncFromStandalone()
             return
         }
-        runCatching { client.requestVoid("/api/tasks/${task.id}", "DELETE") }.onFailure { handleApiError(it) }
+        runCatching {
+            client.requestRaw("/api/tasks/${task.id}", "DELETE")
+            tasksById = tasksById.filterKeys { it != task.id && tasksById[it]?.parentId != task.id }
+            scheduleDiskCacheSave()
+        }.onFailure { e ->
+            if (e is TelosApiError.ServerError && e.status == 404) {
+                patchTask(task, phase = "cancelled")
+                tasksById = tasksById - task.id
+                scheduleDiskCacheSave()
+            } else {
+                handleApiError(e)
+            }
+        }
     }
 
     fun discussTask(task: TelosTask) {
@@ -885,40 +968,66 @@ class TelosStore(private val context: Context) {
         selectedTab = MainTab.CHAT
     }
 
-    suspend fun toggleSchedule(schedule: TelosSchedule, enabled: Boolean) {
-        val client = api
-        if (client == null) {
-            standalone.toggleSchedule(schedule.id, enabled)
-            syncFromStandalone()
-            return
+    suspend fun createSchedule(name: String, prompt: String, cron: String): Boolean {
+        val ok = scheduleQueue.createSchedule(name, prompt, cron)
+        if (ok) {
+            showToast(
+                "info",
+                if (isPaired) "已创建定时任务：${name.trim()}"
+                else "已保存定时任务：${name.trim()}，连接电脑后将自动同步"
+            )
         }
-        runCatching {
-            client.requestVoid("/api/schedules/${schedule.id}", "PATCH", buildJsonObject { put("enabled", enabled) }.toString())
-        }.onFailure { handleApiError(it) }
+        return ok
+    }
+
+    suspend fun updateSchedule(
+        schedule: TelosSchedule,
+        name: String,
+        prompt: String,
+        cron: String,
+        enabled: Boolean = schedule.enabled
+    ): Boolean = scheduleQueue.updateSchedule(schedule, name, prompt, cron, enabled)
+
+    suspend fun toggleSchedule(schedule: TelosSchedule, enabled: Boolean) {
+        scheduleQueue.toggleSchedule(schedule, enabled)
     }
 
     suspend fun runScheduleNow(schedule: TelosSchedule) {
+        if (api == null) {
+            runScheduleLocally(schedule)
+            return
+        }
+        val pending = scheduleQueue.changeFor(schedule.id)
+        if (pending != null && pending.action == "create") {
+            // 离线新建的任务尚未被主机确认：先尝试立即同步，确认后再交给主机执行。
+            scheduleQueue.flushAndWait(force = true)
+            if (scheduleQueue.changeFor(schedule.id)?.action == "create") {
+                showToast("warn", "任务尚未同步到电脑，请稍后重试")
+                return
+            }
+        }
         val client = api
         if (client == null) {
-            selectedTab = MainTab.CHAT
-            showAssistantProfileSheet = false
-            sendMessage(schedule.prompt, emptyList())
+            runScheduleLocally(schedule)
             return
         }
         runCatching {
             client.requestVoid("/api/schedules/${schedule.id}/run", "POST")
-            showToast("info", "已触发立即执行：${schedule.name}")
+            showToast("info", "已在后台运行「${schedule.name}」，完成后将汇报至主聊")
         }.onFailure { handleApiError(it) }
     }
 
-    suspend fun deleteSchedule(schedule: TelosSchedule) {
-        val client = api
-        if (client == null) {
-            standalone.deleteSchedule(schedule.id)
-            syncFromStandalone()
-            return
+    private fun runScheduleLocally(schedule: TelosSchedule) {
+        val sid = activeSession?.id ?: standalone.ensureMainSession().id
+        if (standalone.sendUserMessage(sid, schedule.prompt, emptyList())) {
+            showToast("info", "已在手机本机触发任务：${schedule.name}")
+        } else {
+            showToast("error", "任务指令为空，无法在手机本机触发")
         }
-        runCatching { client.requestVoid("/api/schedules/${schedule.id}", "DELETE") }.onFailure { handleApiError(it) }
+    }
+
+    suspend fun deleteSchedule(schedule: TelosSchedule) {
+        scheduleQueue.deleteSchedule(schedule)
     }
 
     suspend fun patchResource(resource: TelosResource, online: Boolean? = null, needsApproval: Boolean? = null) {
@@ -933,7 +1042,9 @@ class TelosStore(private val context: Context) {
             return ok
         }
         return runCatching {
-            client.requestVoid("/api/resources/${resource.id}", "PATCH", TelosJson.encodeToString(payload))
+            val updated: TelosResource = client.request("/api/resources/${resource.id}", "PATCH", TelosJson.encodeToString(payload))
+            resourcesById = resourcesById + (updated.id to updated)
+            scheduleDiskCacheSave()
             true
         }.getOrElse { handleApiError(it); false }
     }
@@ -943,9 +1054,15 @@ class TelosStore(private val context: Context) {
         if (client == null) {
             standalone.deleteResource(resource.id)
             syncFromStandalone()
+            showToast("info", "已删除资源：${resource.name}")
             return
         }
-        runCatching { client.requestVoid("/api/resources/${resource.id}", "DELETE") }.onFailure { handleApiError(it) }
+        runCatching {
+            client.requestVoid("/api/resources/${resource.id}", "DELETE")
+            resourcesById = resourcesById - resource.id
+            scheduleDiskCacheSave()
+            showToast("info", "已删除资源：${resource.name}")
+        }.onFailure { handleApiError(it) }
     }
 
     private fun loadCachedCustomAvatar() {
@@ -992,7 +1109,7 @@ class TelosStore(private val context: Context) {
         }
         runCatching {
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            client.requestRaw("/api/persona/avatar", "PUT", TelosJson.encodeToString(mapOf("dataBase64" to b64)))
+            client.requestRaw("/api/persona/avatar", "POST", TelosJson.encodeToString(mapOf("dataBase64" to b64)))
             showToast("info", "已更新并同步助手形象")
         }.onFailure { handleApiError(it) }
     }
@@ -1030,8 +1147,11 @@ class TelosStore(private val context: Context) {
             return true
         }
         return runCatching {
-            val enc = URLEncoder.encode(target, "UTF-8")
-            client.requestVoid("/api/persona?target=$enc", "PUT", TelosJson.encodeToString(mapOf("content" to content)))
+            client.requestVoid(
+                "/api/persona",
+                "PUT",
+                TelosJson.encodeToString(mapOf("target" to target, "content" to content, "mode" to "replace"))
+            )
             refreshPersona()
             showToast("info", "已保存记忆档案")
             true
@@ -1051,7 +1171,7 @@ class TelosStore(private val context: Context) {
             return true
         }
         return runCatching {
-            client.requestRaw("/api/persona/name", "PUT", TelosJson.encodeToString(mapOf("name" to clean)))
+            client.requestRaw("/api/persona/name", "POST", TelosJson.encodeToString(mapOf("name" to clean)))
             assistantName = clean
             prefs.edit().putString(K_ASSISTANT_NAME, clean).apply()
             refreshPersona()
@@ -1079,7 +1199,7 @@ class TelosStore(private val context: Context) {
             return true
         }
         return runCatching {
-            settings = client.request("/api/settings", "PATCH", TelosJson.encodeToString(patch))
+            settings = client.request("/api/settings", "POST", TelosJson.encodeToString(patch))
             syncPortableCredentialsFromHost()
             showToast("info", "设置已更新")
             true
@@ -1159,12 +1279,14 @@ class TelosStore(private val context: Context) {
         } else {
             showToast("info", "手机本机与主电脑数据已保持同步")
         }
+        scheduleQueue.onHostContextChanged()
+        scheduleQueue.flush(force = true)
     }
 
     suspend fun performBrowserAction(payload: LiveBrowserActionPayload) {
         val client = api ?: return
         runCatching {
-            val updated: LiveBrowserState = client.request("/api/live/browser/action", "POST", TelosJson.encodeToString(payload))
+            val updated: LiveBrowserState = client.request("/api/live/browser/action", "POST", TelosJson.encodeToString(payload.copy(taskId = payload.taskId ?: liveBrowser?.taskId)))
             liveBrowser = updated
         }.onFailure { handleApiError(it) }
     }

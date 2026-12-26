@@ -7,6 +7,7 @@ if (process.platform !== 'win32') {
   process.exit(1)
 }
 
+await import('./prepare-moli.mjs')
 const root = process.cwd()
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const version = pkg.version || '0.1.0'

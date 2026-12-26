@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ai.telos.mobile.core.*
-import ai.telos.mobile.ui.theme.LiquidAmbientBackdrop
+import ai.telos.mobile.ui.settings.SwipeDeleteRow
 import ai.telos.mobile.ui.theme.LocalTelosColors
 import ai.telos.mobile.ui.theme.TelosColors
 import ai.telos.mobile.ui.theme.telosGlassCard
@@ -42,6 +42,8 @@ fun ResourcesTabScreen(
 ) {
     val tc = LocalTelosColors.current
     var editingResource by remember { mutableStateOf<TelosResource?>(null) }
+    var pendingDelete by remember { mutableStateOf<TelosResource?>(null) }
+    val scope = rememberCoroutineScope()
 
     val preferredOrder = remember {
         listOf("model", "api_key", "device", "skill", "mcp", "database", "webhook", "bookmark", "dataset", "prompt_template", "cloud_storage", "tool", "agent")
@@ -57,21 +59,12 @@ fun ResourcesTabScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        LiquidAmbientBackdrop()
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item(key = "title") {
-                Text("资源", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = tc.textPrimary)
-            }
-
-            if (ordered.isEmpty()) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (ordered.isEmpty()) {
                 item(key = "empty") {
                     Column(
                         modifier = Modifier
@@ -117,15 +110,34 @@ fun ResourcesTabScreen(
                         )
                     }
                     items(items, key = { it.id }) { res ->
-                        ResourceCardRow(res = res, isPaired = store.isPaired, onClick = { editingResource = res })
+                        SwipeDeleteRow(
+                            onDelete = { pendingDelete = res },
+                            cornerRadius = 18.dp
+                        ) {
+                            ResourceCardRow(res = res, isPaired = store.isPaired, onClick = { editingResource = res })
+                        }
                     }
                 }
             }
-        }
     }
 
     editingResource?.let { res ->
         ResourceEditorDialog(store = store, resource = res, onDismiss = { editingResource = null })
+    }
+
+    pendingDelete?.let { res ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("确认删除「${res.name}」？") },
+            text = { Text("删除后该资源及其关联的加密凭据将从统一资源库中移除。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    scope.launch { store.deleteResource(res) }
+                }) { Text("删除", color = TelosColors.StatusRed) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
+        )
     }
 }
 

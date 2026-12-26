@@ -14,7 +14,6 @@ struct AssistantProfileSheet: View {
     @State private var showAvatarPhotoPicker: Bool = false
     @State private var selectedAvatarPhoto: PhotosPickerItem?
     @State private var selectedActivity: ActivityEntry?
-    @State private var selectedSchedule: TelosSchedule?
     @State private var showFullBrowserSheet: Bool = false
     @State private var editingDoc: EditablePersonaDoc?
     @State private var browserPreviewImage: UIImage?
@@ -24,7 +23,6 @@ struct AssistantProfileSheet: View {
         case activities
         case approvals
         case browser
-        case schedules
         case memory
 
         var id: String { rawValue }
@@ -34,7 +32,6 @@ struct AssistantProfileSheet: View {
             case .activities: return "处理的事情"
             case .approvals: return "审批的记录"
             case .browser: return "浏览器界面"
-            case .schedules: return "定时任务"
             case .memory: return "助手的记忆"
             }
         }
@@ -44,7 +41,6 @@ struct AssistantProfileSheet: View {
             case .activities: return "list.bullet"
             case .approvals: return "checkmark.shield"
             case .browser: return "display"
-            case .schedules: return "clock"
             case .memory: return "touchid"
             }
         }
@@ -88,22 +84,15 @@ struct AssistantProfileSheet: View {
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .telosGlassCard(cornerRadius: 14)
+                            } else if store.liveBrowser?.available == false || (store.liveBrowser == nil && store.settings?.browser.available == false) {
+                                ContentUnavailableView("主机实时浏览器不可用", systemImage: "globe",
+                                    description: Text("请在「设置 → 浏览器」查看主机支持情况和安装状态。"))
+                            } else if store.liveBrowser?.macControl == true {
+                                ContentUnavailableView("主机正在操作", systemImage: "desktopcomputer",
+                                    description: Text("请在主机浏览器中交还控制权。"))
+                            } else {
+                                browserContent
                             }
-                            browserContent
-                        case .schedules:
-                            if !store.isPaired {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "clock.badge.exclamationmark")
-                                        .foregroundStyle(.orange)
-                                    Text("当前为仅手机本机模式：已完整保留定时任务记录，后台自动唤醒将在重连电脑后继续生效（也可手动点立即运行）。")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .telosGlassCard(cornerRadius: 14)
-                            }
-                            schedulesContent
                         case .memory:
                             memoryContent
                         }
@@ -128,25 +117,13 @@ struct AssistantProfileSheet: View {
                 store.liveBrowser = latestBrowser
             }
         }
-        .task(id: store.liveBrowser?.frameSeq ?? -1) {
-            guard selectedTab == .browser,
-                  store.liveBrowser?.active == true,
-                  let api = store.api else { return }
-            let seq = store.liveBrowser?.frameSeq ?? 0
-            if let data = try? await api.fetchAuthorizedData(pathOrURL: "/api/live/browser/frame?seq=\(seq)", timeout: 8),
-               let img = UIImage(data: data) {
+        .task(id: "\(selectedTab)-\(store.liveBrowser?.taskId ?? "")-\(store.liveBrowser?.macControl == true)") {
+            browserPreviewImage = nil
+            guard selectedTab == .browser, let id = store.liveBrowser?.taskId,
+                  store.liveBrowser?.macControl != true, let api = store.api else { return }
+            if let data = try? await api.fetchAuthorizedData(pathOrURL: "/api/live/browser/frame?taskId=\(id)", timeout: 8),
+               !Task.isCancelled, store.liveBrowser?.taskId == id, let img = UIImage(data: data) {
                 browserPreviewImage = img
-            }
-        }
-        .onChange(of: selectedTab) { _, next in
-            if next == .browser, store.liveBrowser?.active == true, let api = store.api {
-                Task {
-                    let seq = store.liveBrowser?.frameSeq ?? 0
-                    if let data = try? await api.fetchAuthorizedData(pathOrURL: "/api/live/browser/frame?seq=\(seq)", timeout: 8),
-                       let img = UIImage(data: data) {
-                        browserPreviewImage = img
-                    }
-                }
             }
         }
         .photosPicker(
@@ -184,20 +161,6 @@ struct AssistantProfileSheet: View {
                     store.selectSession(sessionId)
                     store.selectedTab = .chat
                     dismiss()
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        .sheet(item: $selectedSchedule) { schedule in
-            ScheduleDetailBottomSheet(
-                schedule: schedule,
-                store: store,
-                onEditInChat: { item in
-                    selectedSchedule = nil
-                    dismiss()
-                    store.draftInjectionText = "请帮我调整定时任务「\(item.name)」（当前周期：\(Self.humanReadableCron(item.cron))）："
-                    store.selectedTab = .chat
                 }
             )
             .presentationDetents([.medium, .large])
@@ -354,7 +317,7 @@ struct AssistantProfileSheet: View {
             return !store.pendingApprovals.isEmpty
         case .browser:
             return store.liveBrowser?.active == true
-        case .schedules, .memory:
+        case .memory:
             return false
         }
     }
@@ -702,7 +665,7 @@ struct AssistantProfileSheet: View {
                         Circle().fill(Color.red.opacity(0.85)).frame(width: 9, height: 9)
                         Circle().fill(Color.yellow.opacity(0.85)).frame(width: 9, height: 9)
                         Circle().fill(Color.green.opacity(0.85)).frame(width: 9, height: 9)
-                        Text(isActive && !(store.liveBrowser?.url ?? "").isEmpty ? (store.liveBrowser?.url ?? "") : "Telos 内置无头浏览器")
+                        Text(isActive && !(store.liveBrowser?.url ?? "").isEmpty ? (store.liveBrowser?.url ?? "") : "实时浏览器")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -801,59 +764,6 @@ struct AssistantProfileSheet: View {
                     .telosGlassButtonStyle()
                 }
             }
-        }
-    }
-
-    // MARK: - Tab 4: 定时任务 (IMG_9320.png & IMG_9321.png)
-
-    @ViewBuilder
-    private var schedulesContent: some View {
-        Text("近期")
-            .font(.headline.weight(.bold))
-            .foregroundStyle(.primary)
-
-        if store.orderedSchedules.isEmpty {
-            emptyPlaceholder(
-                icon: "clock.badge.checkmark",
-                title: "暂无定时任务",
-                subtitle: "在对话里直接吩咐周期安排（如「每天早 9 点帮我巡检汇报」），助手会自动创建"
-            )
-        } else {
-            VStack(spacing: 18) {
-                ForEach(store.orderedSchedules) { item in
-                    Button {
-                        selectedSchedule = item
-                    } label: {
-                        HStack(alignment: .top, spacing: 14) {
-                            ScheduleLeadingBadgeIcon(cron: item.cron, enabled: item.enabled)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.name)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(item.enabled ? .primary : .secondary)
-                                    .multilineTextAlignment(.leading)
-                                    .lineLimit(1)
-
-                                Text(Self.scheduleTriggerTimeLine(item))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-
-                                Text(Self.scheduleCadenceSubtitle(item))
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-                        .opacity(item.enabled ? 1.0 : 0.58)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.top, 4)
         }
     }
 
@@ -1194,8 +1104,9 @@ struct AssistantProfileSheet: View {
         return cron
     }
 
-    private static func scheduleTriggerTimeLine(_ item: TelosSchedule) -> String {
-        let targetMs = item.nextRunAt ?? item.lastRunAt
+    static func scheduleTriggerTimeLine(_ item: TelosSchedule) -> String {
+        guard item.enabled else { return "已暂停" }
+        let targetMs = item.nextRunAt
         guard let targetMs else { return "等待首次调度" }
         let date = Date(timeIntervalSince1970: targetMs / 1000)
         if Calendar.current.isDateInToday(date) {
@@ -1207,21 +1118,14 @@ struct AssistantProfileSheet: View {
         return f.string(from: date)
     }
 
-    private static func scheduleCadenceSubtitle(_ item: TelosSchedule) -> String {
-        let base = humanReadableCron(item.cron)
-        if item.budgetPreset == .max {
-            return "\(base) · 高词元消耗任务"
-        }
-        if item.budgetPreset == .saver {
-            return "\(base) · 省钱档任务"
-        }
-        return base
+    static func scheduleCadenceSubtitle(_ item: TelosSchedule) -> String {
+        humanReadableCron(item.cron)
     }
 }
 
 // MARK: - Schedule Leading Icon Badge (Clock vs Calendar+Clock, matching IMG_9320.png)
 
-private struct ScheduleLeadingBadgeIcon: View {
+struct ScheduleLeadingBadgeIcon: View {
     let cron: String
     let enabled: Bool
 
@@ -1603,7 +1507,7 @@ private struct ActivityRunDetailBottomSheet: View {
             }
             return "网页交互：\(act)"
         case "browser_close":
-            return "已关闭无头浏览器"
+            return "已结束 浏览器任务"
         case "browser_screenshot":
             return "已截取网页画面"
         case "web_fetch":
@@ -1697,7 +1601,7 @@ private struct DottedVerticalLine: Shape {
 
 // MARK: - Schedule Detail Bottom Sheet (matching IMG_9321.png 1:1)
 
-private struct ScheduleDetailBottomSheet: View {
+struct ScheduleDetailBottomSheet: View {
     let schedule: TelosSchedule
     @Bindable var store: TelosStore
     let onEditInChat: (TelosSchedule) -> Void
@@ -1754,28 +1658,12 @@ private struct ScheduleDetailBottomSheet: View {
             VStack(alignment: .leading, spacing: 16) {
                 // Top Pills + Close Button
                 HStack(spacing: 8) {
-                    Text(current.enabled ? "已预定" : "已暂停")
+                    Text(current.enabled ? (current.nextRunAt == nil ? "未安排执行" : "已预定") : "已暂停")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(Color.primary.opacity(0.08), in: Capsule())
-
-                    if current.budgetPreset == .max {
-                        Text("高词元消耗任务")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.orange.opacity(0.16), in: Capsule())
-                    } else if let preset = current.budgetPreset {
-                        Text("\(preset.label)档")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.08), in: Capsule())
-                    }
 
                     Spacer()
 
@@ -1800,6 +1688,27 @@ private struct ScheduleDetailBottomSheet: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Text("执行端：电脑 · \(current.timeZone ?? "主机时区")")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let missed = current.missedAt {
+                    Text("错过 \(Date(timeIntervalSince1970: missed / 1000).formatted()) 的执行。请确认后选择「立即运行」补一次。")
+                        .foregroundStyle(.orange).font(.footnote)
+                }
+                Toggle("到点也提醒我", isOn: Binding(
+                    get: { TelosNotices.shared.prefs.due.contains(current.id) },
+                    set: { on in
+                        let notices = TelosNotices.shared
+                        if on {
+                            notices.prefs.due.insert(current.id)
+                            if !notices.permitted { Task { await notices.enable() } }
+                        } else { notices.prefs.due.remove(current.id) }
+                    }))
+                    .disabled(!store.isPaired)
+                if TelosNotices.shared.prefs.due.contains(current.id) {
+                    if let end = TelosNotices.shared.coverage[current.id] {
+                        Text("本机已登记到 \(end.formatted())，打开应用自动续排。").font(.caption)
+                    } else { Text("尚未登记到点提醒").font(.caption).foregroundStyle(.orange) }
+                }
                 // Enable Switch Card
                 HStack {
                     Text("已启用")
@@ -1815,6 +1724,7 @@ private struct ScheduleDetailBottomSheet: View {
                         )
                     )
                     .labelsHidden()
+                    .disabled(!store.isPaired)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -1832,7 +1742,7 @@ private struct ScheduleDetailBottomSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(current.enabled ? "已预定" : "已暂停")
+                            Text(current.enabled ? (current.nextRunAt == nil ? "未安排执行" : "已预定") : "已暂停")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -1939,6 +1849,7 @@ private struct ScheduleDetailBottomSheet: View {
                             .telosGlassCapsule(interactive: true)
                     }
                     .buttonStyle(.plain)
+                    .disabled(!store.isPaired)
 
                     Button(role: .destructive) {
                         Task {
@@ -1953,6 +1864,7 @@ private struct ScheduleDetailBottomSheet: View {
                             .padding(.vertical, 10)
                     }
                     .buttonStyle(.plain)
+                    .disabled(!store.isPaired)
                 }
                 .padding(.top, 4)
             }

@@ -81,7 +81,7 @@ struct ParallelWorkspaceMenuView: View {
                             title: "主聊",
                             icon: "bubble.left",
                             isSelected: isMainChatSelected,
-                            badge: nil
+                            badge: store.mainSession.flatMap { TelosNotices.shared.unread[$0.id] }
                         ) {
                             if let main = store.mainSession {
                                 store.selectSession(main.id)
@@ -263,6 +263,10 @@ struct ParallelWorkspaceMenuView: View {
                         .foregroundStyle(Color.primary.opacity(isSelected ? 1.0 : 0.88))
                         .lineLimit(1)
 
+                    if let n = TelosNotices.shared.unread[session.id] {
+                        Text("\(n)").font(.caption.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 6).background(Color.accentColor, in: Capsule())
+                    }
                     if state == .needsApproval {
                         Circle()
                             .fill(Color.orange)

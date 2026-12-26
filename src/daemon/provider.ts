@@ -39,6 +39,8 @@ export interface StreamRequest {
   kind: RunAgent
   messages: ChatMessage[]
   tools: ToolSchema[]
+  maxOutputTokens?: number
+  stream?: boolean
   signal: AbortSignal
   sessionId?: string
   runId?: string
@@ -345,7 +347,7 @@ function attachmentContextNote(attachments: HydratedAttachment[]): string {
   const lines: string[] = []
   for (const att of attachments) {
     const kb = Math.max(1, Math.round(att.size / 1024))
-    lines.push(`[附件: ${att.name} | 类型: ${att.mimeType} | 大小: ${kb} KB | 工作区路径: ${att.workspacePath}]`)
+    lines.push(`[附件: ${att.name} | 类型: ${att.mimeType} | 大小: ${kb} KB | ID: ${att.id} | 工作区路径: ${att.workspacePath}]`)
     if (att.textPreview) {
       lines.push('```text\n' + att.textPreview + '\n```')
     }
@@ -409,10 +411,13 @@ export async function* streamOpenAI(
     headers.authorization = `Bearer ${endpoint.apiKey.trim()}`
   }
 
+  const limitKey = /(?:^|\/)(?:gpt-[5-9]|o[1-9])(?:[.-]|$)/i.test(endpoint.model)
+    ? 'max_completion_tokens' : 'max_tokens'
   const basePayload: Record<string, unknown> = {
     model: endpoint.model,
     messages: toOpenAiMessages(req.messages),
-    stream: true,
+    ...(req.maxOutputTokens ? { [limitKey]: req.maxOutputTokens } : {}),
+    stream: req.stream ?? true,
     ...(req.tools.length > 0
       ? {
           tools: req.tools.map((t) => ({
@@ -431,12 +436,12 @@ export async function* streamOpenAI(
   let res = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ ...basePayload, stream_options: { include_usage: true } }),
+    body: JSON.stringify(req.stream === false ? basePayload : { ...basePayload, stream_options: { include_usage: true } }),
     signal: req.signal,
   })
 
   // 部分第三方 OpenAI 兼容网关不支持 stream_options，收到 400 时自动退回标准请求体
-  if (res.status === 400) {
+  if (req.stream !== false && res.status === 400) {
     const errBody = await res.text().catch(() => '')
     if (/stream_options|unknown|unrecognized|extra_forbidden/i.test(errBody)) {
       res = await fetch(url, {
@@ -456,9 +461,10 @@ export async function* streamOpenAI(
   }
 
   const contentType = res.headers.get('content-type') ?? ''
-  if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
+  if (req.stream === false || (contentType.includes('application/json') && !contentType.includes('text/event-stream'))) {
     const data = (await res.json()) as {
       choices?: Array<{
+        finish_reason?: string
         message?: {
           content?: string | null
           tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>
@@ -467,7 +473,10 @@ export async function* streamOpenAI(
       usage?: { prompt_tokens?: number; completion_tokens?: number }
     }
     const msg = data.choices?.[0]?.message
-    if (msg?.content) yield { type: 'text', text: msg.content }
+    const truncated = ['length', 'content_filter'].includes(data.choices?.[0]?.finish_reason ?? '')
+    if (msg?.content && (req.stream !== false || !truncated)) {
+      yield { type: 'text', text: msg.content }
+    }
     const toolCalls: ToolCall[] = (msg?.tool_calls ?? []).map((tc, idx) => ({
       id: tc.id || `call_${idx}`,
       name: tc.function?.name || '',
@@ -641,8 +650,8 @@ export async function* streamAnthropic(
   const converted = toAnthropicMessages(req.messages)
   const payload: Record<string, unknown> = {
     model: endpoint.model,
-    max_tokens: 4096,
-    stream: true,
+    max_tokens: req.maxOutputTokens ?? 4096,
+    stream: req.stream ?? true,
     ...(converted.system ? { system: converted.system } : {}),
     messages: converted.messages,
     ...(req.tools.length > 0
@@ -669,8 +678,9 @@ export async function* streamAnthropic(
   }
 
   const contentType = res.headers.get('content-type') ?? ''
-  if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
+  if (req.stream === false || (contentType.includes('application/json') && !contentType.includes('text/event-stream'))) {
     const data = (await res.json()) as {
+      stop_reason?: string
       content?: Array<{
         type: string
         text?: string
@@ -682,7 +692,7 @@ export async function* streamAnthropic(
     }
     const toolCalls: ToolCall[] = []
     for (const block of data.content ?? []) {
-      if (block.type === 'text' && block.text) {
+      if (block.type === 'text' && block.text && (req.stream !== false || data.stop_reason !== 'max_tokens')) {
         yield { type: 'text', text: block.text }
       } else if (block.type === 'tool_use' && block.name) {
         toolCalls.push({

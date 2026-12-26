@@ -1,7 +1,6 @@
 package ai.telos.mobile.ui.chat
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,7 +53,6 @@ private enum class HubTab(val key: String, val title: String, val icon: ImageVec
     ACTIVITIES("activities", "处理的事情", Icons.Rounded.FormatListBulleted),
     APPROVALS("approvals", "审批的记录", Icons.Rounded.VerifiedUser),
     BROWSER("browser", "浏览器界面", Icons.Rounded.DesktopWindows),
-    SCHEDULES("schedules", "定时任务", Icons.Rounded.Schedule),
     MEMORY("memory", "助手的记忆", Icons.Rounded.Fingerprint)
 }
 
@@ -87,15 +85,20 @@ fun AssistantProfileModal(
     var showRenameDialog by remember { mutableStateOf(false) }
     var nicknameDraft by remember { mutableStateOf(store.assistantName) }
     var showPairQr by remember { mutableStateOf(false) }
-    var selectedSchedule by remember { mutableStateOf<TelosSchedule?>(null) }
     var editingDoc by remember { mutableStateOf<EditablePersonaDoc?>(null) }
     var browserPreview by remember { mutableStateOf<Bitmap?>(null) }
     var quickUrl by remember { mutableStateOf("") }
+    var detailRunId by remember { mutableStateOf<String?>(null) }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
-                val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                val bmp = runCatching {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use {
+                        readBytesLimited(it, CHAT_ATTACHMENT_MAX_BYTES)
+                    } ?: return@runCatching null
+                    decodeChatImage(bytes, maxSidePx = 1024)
+                }.getOrNull()
                 if (bmp != null) withContext(Dispatchers.Main) { store.updateAssistantAvatar(bmp) }
             }
         }
@@ -110,12 +113,13 @@ fun AssistantProfileModal(
         }
     }
 
-    LaunchedEffect(selectedTab, store.liveBrowser?.frameSeq) {
+    LaunchedEffect(selectedTab, store.liveBrowser?.taskId, store.liveBrowser?.macControl) {
+        browserPreview = null
         if (selectedTab == HubTab.BROWSER && store.liveBrowser?.active == true) {
-            val seq = store.liveBrowser?.frameSeq ?: 0
-            val bytes = runCatching { store.api?.fetchAuthorizedBytes("/api/live/browser/frame?seq=$seq", timeoutSec = 8) }.getOrNull()
+            val id = store.liveBrowser?.taskId ?: return@LaunchedEffect
+            val bytes = runCatching { store.api?.fetchAuthorizedBytes("/api/live/browser/frame?taskId=$id", timeoutSec = 8) }.getOrNull()
             if (bytes != null) {
-                browserPreview = withContext(Dispatchers.IO) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                browserPreview = withContext(Dispatchers.IO) { decodeChatImage(bytes, maxSidePx = 1600) }
             }
         }
     }
@@ -227,7 +231,7 @@ fun AssistantProfileModal(
                     }
                 }
 
-                // 5-Icon Glass Capsule Tab Bar: 处理的事情 · 审批的记录 · 浏览器界面 · 定时任务 · 助手的记忆
+                // 4-Icon Glass Capsule Tab Bar: 处理的事情 · 审批的记录 · 浏览器界面 · 助手的记忆
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -280,11 +284,7 @@ fun AssistantProfileModal(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     when (selectedTab) {
-                        HubTab.ACTIVITIES -> activitiesItems(store) { sid ->
-                            store.selectSession(sid)
-                            store.selectedTab = MainTab.CHAT
-                            onDismiss()
-                        }
+                        HubTab.ACTIVITIES -> activitiesItems(store, onOpenRun = { detailRunId = it })
                         HubTab.APPROVALS -> approvalsItems(store)
                         HubTab.BROWSER -> browserItems(
                             store = store,
@@ -293,25 +293,33 @@ fun AssistantProfileModal(
                             onQuickUrlChange = { quickUrl = it },
                             onGo = { target ->
                                 var url = target.trim()
-                                if (url.isNotEmpty()) {
+                                if (url.isEmpty()) {
+                                    onDismiss()
+                                    store.showLiveBrowserSheet = true
+                                } else {
                                     if (!url.contains("://")) url = "https://$url"
                                     quickUrl = ""
+                                    onDismiss()
                                     scope.launch {
-                                        store.performBrowserAction(LiveBrowserActionPayload(action = "goto", url = url))
+                                        store.performBrowserAction(LiveBrowserActionPayload(action = "open", url = url))
                                         store.showLiveBrowserSheet = true
                                     }
-                                } else {
-                                    store.showLiveBrowserSheet = true
                                 }
                             },
-                            onOpenFull = { store.showLiveBrowserSheet = true },
+                            onOpenFull = {
+                                onDismiss()
+                                store.showLiveBrowserSheet = true
+                            },
                             onToggleTakeover = { isUser ->
                                 scope.launch {
                                     store.performBrowserAction(LiveBrowserActionPayload(action = if (isUser) "handback" else "takeover"))
+                                    if (isUser) {
+                                        store.showToast("info", "已交还给助手，正在自动继续处理…")
+                                        onDismiss()
+                                    }
                                 }
                             }
                         )
-                        HubTab.SCHEDULES -> schedulesItems(store) { selectedSchedule = it }
                         HubTab.MEMORY -> memoryItems(store) { editingDoc = it }
                     }
                     item { Spacer(Modifier.height(24.dp)) }
@@ -347,52 +355,336 @@ fun AssistantProfileModal(
         GeneratePairQrDialog(store = store, onDismiss = { showPairQr = false })
     }
 
-    selectedSchedule?.let { sc ->
-        ScheduleDetailSheet(
-            schedule = sc,
-            store = store,
-            onDismiss = { selectedSchedule = null },
-            onEditInChat = { item ->
-                selectedSchedule = null
-                onDismiss()
-                store.draftInjectionText = "请帮我调整定时任务「${item.name}」（当前周期：${humanCron(item.cron)}）："
-                store.selectedTab = MainTab.CHAT
-            }
-        )
-    }
-
     editingDoc?.let { doc ->
         PersonaEditorDialog(doc = doc, store = store, onDismiss = { editingDoc = null })
     }
+
+    detailRunId?.let { runId ->
+        val run = store.runsById[runId]
+        if (run == null) {
+            LaunchedEffect(runId) { detailRunId = null }
+        } else {
+            ActivityRunDetailDialog(
+                store = store,
+                run = run,
+                onOpenConversation = { sid ->
+                    detailRunId = null
+                    if (store.sessions.any { it.id == sid }) {
+                        store.selectSession(sid)
+                        store.selectedTab = MainTab.CHAT
+                    }
+                    onDismiss()
+                },
+                onDismiss = { detailRunId = null }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActivityRunDetailDialog(
+    store: TelosStore,
+    run: TelosRun,
+    onOpenConversation: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tc = LocalTelosColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val sessionMsgs = store.messagesById.values.filter { it.sessionId == run.sessionId }
+    val runMsgs = sessionMsgs.filter { it.runId == run.id }
+    val assistantMsg = runMsgs.filter { it.role == "assistant" }.sortedBy { it.seq }
+        .lastOrNull { !it.text.trim().isEmpty() }
+    val userMsg = sessionMsgs.filter { it.role == "user" && it.createdAt <= run.startedAt + 2000 }.maxByOrNull { it.createdAt }
+    val schedule = run.scheduleId?.let { store.schedulesById[it] }
+    val promptLine = schedule?.prompt?.trim().orEmpty().ifEmpty { userMsg?.text?.trim().orEmpty() }
+    val title = run.title.trim().takeIf { it.isNotEmpty() && it !in setOf("主对话", "新会话", "新对话", "主助手执行", "对话处理") }
+        ?: promptLine.lines().firstOrNull()?.take(28)?.takeIf { it.isNotBlank() }
+        ?: schedule?.name
+        ?: "对话处理"
+    val tools = store.toolsForRunId(run.id)
+    val output = assistantMsg?.text?.trim().orEmpty()
+    val statusText = when (run.status) {
+        "running" -> "进行中"
+        "failed" -> "失败"
+        "cancelled" -> "已取消"
+        else -> "已完成"
+    }
+    val statusTint = when (run.status) {
+        "running" -> TelosColors.AccentBlue
+        "failed" -> TelosColors.StatusRed
+        "cancelled" -> tc.textSecondary
+        else -> TelosColors.StatusGreen
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onDismiss),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.86f).clickable(enabled = false) {},
+                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                color = Color(0xFF16181D)
+            ) {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                statusText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusTint,
+                                modifier = Modifier.telosGlassCapsule().padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                            val model = run.model?.takeIf { it.isNotBlank() } ?: run.modelId.orEmpty()
+                            if (model.isNotEmpty()) {
+                                Text(model, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                            if (run.status == "running" && run.agent == "dispatcher") {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        store.cancelRunById(run.id)
+                                        onDismiss()
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.StopCircle, null, tint = TelosColors.StatusRed, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("终止", color = TelosColors.StatusRed, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                }
+                            }
+                            TextButton(onClick = onDismiss) {
+                                Icon(Icons.Rounded.Close, null, tint = tc.textSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = tc.textPrimary)
+                            if (promptLine.isNotEmpty() && promptLine != title) {
+                                Text(promptLine, fontSize = 13.sp, color = tc.textPrimary.copy(alpha = 0.88f), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(shortClock(run.startedAt), fontSize = 11.sp, color = tc.textTertiary)
+                        }
+                    }
+                    item { HorizontalDivider(color = tc.textSecondary.copy(alpha = 0.15f)) }
+                    if (!run.error.isNullOrEmpty()) {
+                        item {
+                            Text(run.error ?: "", fontSize = 13.sp, color = TelosColors.StatusRed)
+                        }
+                    } else if (output.isNotEmpty()) {
+                        item {
+                            Text(output, fontSize = 13.sp, color = tc.textPrimary.copy(alpha = 0.9f), lineHeight = 19.sp)
+                        }
+                    } else if (run.status == "running") {
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                Text("正在生成输出内容…", fontSize = 13.sp, color = tc.textSecondary)
+                            }
+                        }
+                    }
+                    if (tools.isEmpty() && run.tokenIn + run.tokenOut > 0) {
+                        item {
+                            Text("${run.tokenIn + run.tokenOut} tokens", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textTertiary)
+                        }
+                    }
+                    if (tools.isNotEmpty()) {
+                        item {
+                            Text(if (run.scheduleId != null) "SCHEDULE" else "MAIN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = tc.textSecondary)
+                        }
+                        items(tools, key = { it.callId }) { tool ->
+                            val isExpanded = tool.callId in expanded
+                            val subtitle = friendlyToolSubtitle(tool)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        expanded = if (isExpanded) expanded - tool.callId else expanded + tool.callId
+                                    },
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        when {
+                                            tool.status == "running" -> Icons.Rounded.Sync
+                                            tool.status == "error" || tool.status == "denied" -> Icons.Rounded.ErrorOutline
+                                            else -> Icons.Rounded.CheckCircle
+                                        },
+                                        null,
+                                        tint = when (tool.status) {
+                                            "error", "denied" -> TelosColors.StatusOrange
+                                            "running" -> TelosColors.AccentBlue
+                                            else -> TelosColors.StatusGreen
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(friendlyToolTitle(tool), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary, maxLines = if (isExpanded) 4 else 2, overflow = TextOverflow.Ellipsis)
+                                        if (subtitle.isNotEmpty()) {
+                                            Text(subtitle, fontSize = 11.sp, color = tc.textSecondary, maxLines = if (isExpanded) 4 else 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    Icon(if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight, null, tint = tc.textTertiary, modifier = Modifier.size(16.dp))
+                                }
+                                if (isExpanded) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(tc.textPrimary.copy(alpha = 0.06f)).padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(tool.name, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary, modifier = Modifier.weight(1f))
+                                            val copyText = tool.error ?: tool.result?.takeIf { it.isNotBlank() } ?: tool.args.compactSummary()
+                                            if (copyText.isNotEmpty()) {
+                                                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                                TextButton(onClick = {
+                                                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Telos", copyText))
+                                                    store.showToast("info", "已复制")
+                                                }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                                    Text("复制", fontSize = 11.sp, color = tc.textSecondary)
+                                                }
+                                            }
+                                        }
+                                        val argsText = tool.args.compactSummary()
+                                        if (argsText.isNotEmpty()) {
+                                            Text("参数", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = tc.textTertiary)
+                                            Text(argsText, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary)
+                                        }
+                                        if (!tool.error.isNullOrEmpty()) {
+                                            Text(tool.error ?: "", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = TelosColors.StatusRed)
+                                        } else if (!tool.result.isNullOrBlank()) {
+                                            Text("输出", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = tc.textTertiary)
+                                            Text((tool.result ?: "").trim().take(2000), fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = tc.textPrimary.copy(alpha = 0.85f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { onOpenConversation(run.sessionId) }, shape = CircleShape, modifier = Modifier.weight(1f)) {
+                                Text("在对话中查看")
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(12.dp)) }
+                }
+            }
+        }
+    }
+}
+
+private fun toolArg(tool: ToolCallRecord, vararg keys: String): String? {
+    val obj = tool.args as? kotlinx.serialization.json.JsonObject ?: return null
+    for (k in keys) {
+        val v = (obj[k] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.takeIf { it !is kotlinx.serialization.json.JsonNull }
+            ?.content?.trim()
+        if (!v.isNullOrEmpty()) return v
+    }
+    return null
+}
+
+private fun friendlyToolTitle(tool: ToolCallRecord): String = when (tool.name) {
+    "browser_open" -> toolArg(tool, "url")?.let { "已打开页面：$it" } ?: "已打开网页"
+    "browser_act" -> {
+        val act = toolArg(tool, "action") ?: "操作"
+        val ref = toolArg(tool, "ref")
+        if (ref != null) "网页交互：$act ($ref)" else "网页交互：$act"
+    }
+    "browser_close" -> "已结束 Ego Lite 任务"
+    "browser_screenshot" -> "已截取网页画面"
+    "web_fetch" -> toolArg(tool, "url")?.let { "抓取网页：$it" } ?: "抓取网页内容"
+    "fs_read" -> toolArg(tool, "path", "file")?.let { "读取 $it" } ?: "读取文件"
+    "fs_write" -> toolArg(tool, "path", "file")?.let { "已编辑 $it" } ?: "写入文件"
+    "fs_list" -> toolArg(tool, "path", "dir")?.let { "查看目录 $it" } ?: "查看工作区目录"
+    "bash" -> toolArg(tool, "command", "cmd")?.let { "执行终端命令：${it.take(48)}" } ?: "执行终端命令"
+    "persona_read", "memory_read" -> toolArg(tool, "target", "file")?.let { "读取 ~/$it" } ?: "读取记忆档案"
+    "persona_write", "memory_write" -> toolArg(tool, "target", "file")?.let { "已编辑 ~/$it" } ?: "更新记忆档案"
+    "mcp_call" -> toolArg(tool, "tool", "name")?.let { "调用连接器：$it" } ?: "调用外部连接器"
+    "schedule_create" -> toolArg(tool, "name")?.let { "创建定时任务：$it" } ?: "创建定时任务"
+    "task_create", "task_update" -> toolArg(tool, "title")?.let { "更新事务：$it" } ?: "更新事务记录"
+    "resource_create", "resource_update" -> toolArg(tool, "name")?.let { "更新资源：$it" } ?: "更新资源池"
+    "side_chat_create" -> toolArg(tool, "title")?.let { "创建旁聊：$it" } ?: "创建旁聊"
+    "side_chat_list" -> "查看旁聊列表"
+    else -> "调用 ${tool.name}"
+}
+
+private fun friendlyToolSubtitle(tool: ToolCallRecord): String {
+    tool.error?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.replace("\n", " ").take(120) }
+    tool.result?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.replace("\n", " ").take(120) }
+    val args = tool.args.compactSummary()
+    return if (args.isEmpty()) "" else args.take(100)
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.activitiesItems(
     store: TelosStore,
-    onJumpSession: (String) -> Unit
+    onOpenRun: (String) -> Unit
 ) {
     val allMessages = store.messagesById.values.sortedBy { it.seq }
-    val runs = store.runsById.values.filter { it.agent == "dispatcher" }.sortedByDescending { it.startedAt }
+    val runs = store.runsById.values
+        .filter { it.agent == "dispatcher" || it.scheduleId != null }
+        .sortedByDescending { it.startedAt }
     if (runs.isEmpty()) {
         item { HubEmptyCard(Icons.Rounded.FormatListBulleted, "暂无处理记录", "你在对话中交办的事项与助手的处理摘要都会按时间记录在这里") }
         return
     }
-    items(runs, key = { it.id }) { run ->
+    val dayFmt = SimpleDateFormat("M月d日", Locale.getDefault())
+    val todayCal = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    val todayStart = todayCal.timeInMillis
+    fun dayLabel(ms: Double): String = when {
+        ms >= todayStart -> "今天"
+        ms >= todayStart - 24L * 60 * 60 * 1000 -> "昨天"
+        else -> dayFmt.format(Date(ms.toLong()))
+    }
+    val sections = runs.groupBy { dayLabel(it.startedAt) }
+    for ((label, dayRuns) in sections) {
+      item(key = "day-$label") {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = LocalTelosColors.current.textSecondary,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+      }
+      items(dayRuns, key = { it.id }) { run ->
         val tc = LocalTelosColors.current
         val sessionMsgs = allMessages.filter { it.sessionId == run.sessionId }
         val assistantMsg = sessionMsgs.lastOrNull { it.runId == run.id && it.role == "assistant" }
         val userMsg = sessionMsgs.lastOrNull { it.role == "user" && it.createdAt <= run.startedAt + 2000 }
-        val title = run.title.trim().takeIf { it.isNotEmpty() && it !in setOf("主对话", "新会话", "新对话") }
-            ?: userMsg?.text?.lines()?.firstOrNull()?.take(36) ?: "对话处理"
+        val scheduleId = run.scheduleId
+        val schedule = scheduleId?.let { store.schedulesById[it] }
+        val promptLine = if (schedule != null) {
+            schedule.prompt.trim()
+        } else {
+            userMsg?.text?.trim().orEmpty()
+        }
+        val title = run.title.trim().takeIf { it.isNotEmpty() && it !in setOf("主对话", "新会话", "新对话", "主助手执行", "对话处理") }
+            ?: promptLine.lines().firstOrNull()?.take(28)?.takeIf { it.isNotBlank() }
+            ?: schedule?.name
+            ?: "对话处理"
+        val runToolCount = store.toolsForRunId(run.id).count { it.name != "space_update_data" }
         val summary = when {
-            run.status == "running" -> "正在思考与调配工具执行（第 ${maxOf(1, run.stepCount)} 步）…"
+            run.status == "running" -> "正在思考与调配工具执行（第 ${maxOf(1, run.stepCount, runToolCount)} 步）…"
             !run.error.isNullOrEmpty() -> run.error
             !assistantMsg?.text.isNullOrBlank() -> assistantMsg!!.text.replace("#", "").replace("**", "").trim().take(120)
+            runToolCount > 0 -> "已执行 $runToolCount 步操作"
             else -> "已完成处理"
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onJumpSession(run.sessionId) }
+                .clickable { onOpenRun(run.id) }
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -407,7 +699,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.activitiesItems(
                 if (run.status == "running") {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                 } else {
-                    Icon(Icons.Rounded.GridView, null, tint = tc.textPrimary, modifier = Modifier.size(19.dp))
+                    Icon(
+                        imageVector = if (schedule != null) Icons.Rounded.Schedule else Icons.Rounded.GridView,
+                        contentDescription = null,
+                        tint = if (schedule != null) TelosColors.AccentBlue else tc.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -416,6 +713,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.activitiesItems(
                 Text(shortClock(run.startedAt), fontSize = 11.sp, color = tc.textTertiary)
             }
         }
+      }
     }
 }
 
@@ -492,6 +790,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.browserItems(
             }
         }
     }
+    if (!store.isPaired) return
+    if (store.liveBrowser?.macControl == true || (store.liveBrowser?.available ?: store.settings?.browser?.available) == false) {
+        item {
+            Text(if (store.liveBrowser?.macControl == true) "请在主机浏览器中交还控制权。" else "主机实时浏览器不可用，请检查主机支持情况和安装状态。",
+                fontSize = 14.sp, color = LocalTelosColors.current.textSecondary)
+        }
+        return
+    }
     item {
         val tc = LocalTelosColors.current
         val active = store.liveBrowser?.active == true
@@ -524,7 +830,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.browserItems(
                     Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFFBD2E)))
                     Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF27C93F)))
                     Text(
-                        store.liveBrowser?.url?.takeIf { it.isNotEmpty() } ?: "Telos 内置无头浏览器",
+                        store.liveBrowser?.url?.takeIf { it.isNotEmpty() } ?: "实时浏览器",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = tc.textSecondary,
@@ -570,62 +876,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.browserItems(
                         Text(if (isUser) "交还给助手" else "接管操作")
                     }
                 }
-            }
-        }
-    }
-}
-
-private fun androidx.compose.foundation.lazy.LazyListScope.schedulesItems(
-    store: TelosStore,
-    onSelect: (TelosSchedule) -> Unit
-) {
-    if (!store.isPaired) {
-        item {
-            val tc = LocalTelosColors.current
-            Row(
-                modifier = Modifier.fillMaxWidth().telosGlassCard(14.dp).padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.Schedule, null, tint = TelosColors.StatusOrange, modifier = Modifier.size(18.dp))
-                Text(
-                    "当前为仅手机本机模式：已完整保留定时任务记录，后台自动唤醒将在重连电脑后继续生效（也可手动点立即运行）。",
-                    fontSize = 12.sp,
-                    color = tc.textSecondary
-                )
-            }
-        }
-    }
-    item {
-        Text("近期", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = LocalTelosColors.current.textPrimary)
-    }
-    if (store.orderedSchedules.isEmpty()) {
-        item { HubEmptyCard(Icons.Rounded.Schedule, "暂无定时任务", "在对话里直接吩咐周期安排（如「每天早 9 点帮我巡检汇报」），助手会自动创建") }
-        return
-    }
-    items(store.orderedSchedules, key = { it.id }) { item ->
-        val tc = LocalTelosColors.current
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onSelect(item) }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.92f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.EventRepeat, null, tint = Color(0xFF1F2937), modifier = Modifier.size(21.dp))
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(item.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (item.enabled) tc.textPrimary else tc.textSecondary)
-                Text(item.nextRunAt?.let { shortClock(it) } ?: "等待首次调度", fontSize = 13.sp, color = tc.textSecondary)
-                Text(humanCron(item.cron), fontSize = 12.sp, color = tc.textTertiary)
             }
         }
     }
@@ -748,62 +998,6 @@ private fun HubEmptyCard(icon: ImageVector, title: String, subtitle: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ScheduleDetailSheet(
-    schedule: TelosSchedule,
-    store: TelosStore,
-    onDismiss: () -> Unit,
-    onEditInChat: (TelosSchedule) -> Unit
-) {
-    val tc = LocalTelosColors.current
-    val scope = rememberCoroutineScope()
-    val current = store.schedulesById[schedule.id] ?: schedule
-
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = tc.bg) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(current.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = tc.textPrimary)
-            Text(humanCron(current.cron), fontSize = 14.sp, color = tc.textSecondary)
-
-            Row(
-                modifier = Modifier.fillMaxWidth().telosGlassCard(16.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("已启用", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = tc.textPrimary, modifier = Modifier.weight(1f))
-                Switch(checked = current.enabled, onCheckedChange = { next -> scope.launch { store.toggleSchedule(current, next) } })
-            }
-
-            Column(modifier = Modifier.fillMaxWidth().telosGlassCard(16.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("累计执行 ${current.runCount} 次 · Cron: ${current.cron}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = tc.textSecondary)
-                Text(current.prompt, fontSize = 13.sp, color = tc.textPrimary)
-            }
-
-            Button(onClick = { onEditInChat(current) }, shape = CircleShape, modifier = Modifier.fillMaxWidth()) {
-                Text("在聊天中编辑")
-            }
-            OutlinedButton(
-                onClick = { scope.launch { store.runScheduleNow(current); onDismiss() } },
-                shape = CircleShape,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("立即运行")
-            }
-            TextButton(
-                onClick = { scope.launch { store.deleteSchedule(current); onDismiss() } },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("删除", color = TelosColors.StatusRed, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
 @Composable
 private fun PersonaEditorDialog(doc: EditablePersonaDoc, store: TelosStore, onDismiss: () -> Unit) {
     val tc = LocalTelosColors.current
@@ -849,22 +1043,3 @@ private fun PersonaEditorDialog(doc: EditablePersonaDoc, store: TelosStore, onDi
 
 private fun shortClock(ms: Double): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms.toLong()))
 private fun dotDate(ms: Double): String = SimpleDateFormat("MM.dd.yy", Locale.US).format(Date(ms.toLong()))
-
-fun humanCron(cron: String): String {
-    val p = cron.trim().split(" ")
-    if (p.size != 5) return cron
-    val (min, hour, dom, mon, dow) = p
-    if (min.startsWith("*/") && hour == "*" && dom == "*" && mon == "*" && dow == "*") return "每${min.drop(2)}分钟"
-    if (min == "0" && hour.startsWith("*/") && dom == "*" && mon == "*" && dow == "*") return "每${hour.drop(2)}小时"
-    if (min == "0" && hour == "*" && dom == "*" && mon == "*" && dow == "*") return "每小时整点"
-    val m = min.toIntOrNull(); val h = hour.toIntOrNull()
-    if (m != null && h != null && dom == "*" && mon == "*") {
-        val hhmm = String.format(Locale.US, "%02d:%02d", h, m)
-        return when (dow) {
-            "*" -> "每天 $hhmm"
-            "1-5" -> "工作日 $hhmm"
-            else -> "每周 $hhmm"
-        }
-    }
-    return cron
-}

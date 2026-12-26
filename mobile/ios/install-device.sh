@@ -40,7 +40,13 @@ fi
 printf '目标设备 UDID: %s\n默认局域网地址: %s\n签名团队: %s (%s)\n' "$UDID" "$DEFAULT_URL" "$TEAM_ID" "$BUNDLE_ID"
 
 xcodegen generate --spec project.yml --project .
-xcodebuild -quiet -project TelosMobile.xcodeproj -scheme TelosMobile -configuration Debug \
+PUSH_ENTITLEMENTS=""
+PUSH_FLAGS='$(inherited)'
+if [[ "${TELOS_ENABLE_APNS:-0}" == "1" ]]; then
+  PUSH_ENTITLEMENTS="TelosPush.entitlements"
+  PUSH_FLAGS='$(inherited) -DTELOS_APNS'
+fi
+xcodebuild -quiet OTHER_SWIFT_FLAGS="$PUSH_FLAGS" CODE_SIGN_ENTITLEMENTS="$PUSH_ENTITLEMENTS" -project TelosMobile.xcodeproj -scheme TelosMobile -configuration Debug \
   -destination "id=${UDID}" -derivedDataPath build-device \
   CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$TEAM_ID" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
   INFOPLIST_KEY_TelosDefaultServerURL="$DEFAULT_URL" \

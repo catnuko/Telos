@@ -79,9 +79,12 @@ final class TelosStore {
     private var wsTask: URLSessionWebSocketTask?
     private var pingTimerTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingDeltas: [String: String] = [:]
+    @ObservationIgnored private var streamRefresh: Task<Void, Never>?
     private var cacheSaveTask: Task<Void, Never>?
     private var celebrateTask: Task<Void, Never>?
     private var wsGeneration: Int = 0
+    private var latestEventSeq = 0
     private var retryAttempt: Int = 0
     private var isShuttingDownWS: Bool = false
 
@@ -97,9 +100,32 @@ final class TelosStore {
            let parsedTab = MainTab(rawValue: envTab) {
             selectedTab = parsedTab
         }
+        standalone.onMessageStream = { [weak self] firstChunk in
+            guard let self, !self.isPaired else { return }
+            if firstChunk {
+                self.messagesById = self.standalone.messagesById
+            } else {
+                self.scheduleStreamRefresh()
+            }
+        }
         standalone.onStateChanged = { [weak self] in
             guard let self, !self.isPaired else { return }
+            let pending = Set(self.pendingApprovals.map(\.id))
+            let running = self.runsById.values.filter { $0.status == "running" && $0.agent == "dispatcher" }
             self.syncFromStandalone()
+            let n = TelosNotices.shared
+            for run in running where self.runsById[run.id]?.status == "completed" {
+                if let msg = self.messagesById.values.filter({ $0.runId == run.id && $0.intermediate != true && !$0.text.isEmpty }).max(by: { $0.seq < $1.seq }) {
+                    n.standaloneEvent(session: msg.sessionId, message: msg.id)
+                }
+                n.recompute()
+            }
+            if pending != Set(self.pendingApprovals.map(\.id)) {
+                for a in self.pendingApprovals where !pending.contains(a.id) {
+                    n.standaloneEvent(session: a.sessionId, message: nil, approval: a.id)
+                }
+                n.updateBadge()
+            }
         }
         standalone.onToast = { [weak self] level, text in
             self?.showToast(level: level, text: text)
@@ -126,6 +152,29 @@ final class TelosStore {
         if isPaired {
             Task { await bootstrapConnection() }
         }
+    }
+
+    // Keep one timer per burst. A continuous stream must still draw at regular intervals.
+    private func scheduleStreamRefresh() {
+        guard streamRefresh == nil else { return }
+        streamRefresh = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.streamRefresh = nil
+            if self.isPaired {
+                self.flushDeltas()
+            } else {
+                self.messagesById = self.standalone.messagesById
+            }
+        }
+    }
+
+    private func flushDeltas() {
+        guard !pendingDeltas.isEmpty else { return }
+        for (id, text) in pendingDeltas {
+            messagesById[id]?.text.append(text)
+        }
+        pendingDeltas.removeAll(keepingCapacity: true)
     }
 
     func syncFromStandalone() {
@@ -220,32 +269,51 @@ final class TelosStore {
         }
     }
 
-    /// Attach run tools only to the final visible assistant bubble of a foreground run so multi-step runs never duplicate Generative UI cards.
-    func toolsForAssistantMessage(_ msg: TelosMessage, in sessionMessages: [TelosMessage]) -> [ToolCallRecord] {
-        guard msg.role == "assistant", let runId = msg.runId else { return [] }
-        let sameRun = sessionMessages.filter { $0.role == "assistant" && $0.runId == runId }
-        let target = sameRun.last(where: { $0.intermediate != true }) ?? sameRun.last
-        guard target?.id == msg.id else { return [] }
-        let raw = tools(forRunId: runId).filter { isForegroundChatTool($0) }
-        return Self.deduplicateSpaceCards(raw)
+    struct ChatTimeline {
+        let last: TelosMessage?
+        let visible: [TelosMessage]
+        let toolsByMessage: [String: [ToolCallRecord]]
+        let pendingTools: [ToolCallRecord]
     }
 
-    /// 仅展示当前正在运行的前台主脑 run 尚未输出最终回复气泡前的挂起卡片；已结束或后台 worker 的工具绝不残留置底，彻底根除新消息错位与底部卡片闪烁
-    var activeSessionUnattachedTools: [ToolCallRecord] {
-        guard let sid = activeSession?.id,
-              let activeRun = activeRunningRun else { return [] }
-        let attachedRunIds = Set(
-            activeMessages
-                .filter { $0.role == "assistant" && $0.intermediate != true }
-                .compactMap(\.runId)
-        )
-        guard !attachedRunIds.contains(activeRun.id) else { return [] }
-        let raw = toolsById.values
-            .filter { tool in
-                tool.sessionId == sid && tool.runId == activeRun.id && isForegroundChatTool(tool)
+    // Index the sorted session once. A user interjection separates two replies in
+    // the same run, but only the last non-intermediate reply owns the run's cards.
+    func chatTimeline(runningID: String?) -> ChatTimeline {
+        let messages = activeMessages
+        var lastAssistant: [String: String] = [:]
+        var lastReply: [String: TelosMessage] = [:]
+        var superseded = Set<String>()
+        var lastUserSeq = Int.min
+        for msg in messages {
+            if msg.role == "user" { lastUserSeq = msg.seq }
+            guard msg.role == "assistant", let run = msg.runId else { continue }
+            lastAssistant[run] = msg.id
+            if msg.intermediate != true {
+                if let previous = lastReply[run], previous.seq > lastUserSeq, previous.seq < msg.seq {
+                    superseded.insert(previous.id)
+                }
+                lastReply[run] = msg
             }
-            .sorted { $0.seq < $1.seq }
-        return Self.deduplicateSpaceCards(raw)
+        }
+
+        var attached: [String: [ToolCallRecord]] = [:]
+        var pending: [ToolCallRecord] = []
+        let cards = activeTools.filter {
+            ($0.ui != nil || ($0.name == "resource_create" && $0.status == "denied")) && isForegroundChatTool($0)
+        }
+        for (run, tools) in Dictionary(grouping: cards, by: \.runId) {
+            let unique = Self.deduplicateSpaceCards(tools)
+            if let id = lastReply[run]?.id ?? lastAssistant[run] {
+                attached[id] = unique.filter { $0.ui != nil }
+            }
+            if run == runningID && lastReply[run] == nil { pending = unique }
+        }
+        let visible = messages.filter { msg in
+            if msg.role == "user" || attached[msg.id]?.isEmpty == false { return true }
+            guard msg.intermediate != true, !superseded.contains(msg.id) else { return false }
+            return msg.attachments?.isEmpty == false || msg.text.contains { !$0.isWhitespace }
+        }
+        return ChatTimeline(last: messages.last, visible: visible, toolsByMessage: attached, pendingTools: pending)
     }
 
     var activeRunningRun: TelosRun? {
@@ -313,6 +381,8 @@ final class TelosStore {
             return AvatarActivitySummary(icon: "safari", text: "正在操作浏览器", opensBrowser: true)
         case "browser_close":
             return AvatarActivitySummary(icon: "safari", text: "正在关闭浏览器", opensBrowser: false)
+        case "send_image":
+            return AvatarActivitySummary(icon: "photo", text: "正在准备图片", opensBrowser: false)
         case "web_fetch":
             return AvatarActivitySummary(icon: "doc.text.magnifyingglass", text: "正在读取文章", opensBrowser: false)
         case "fs_read", "fs_list":
@@ -577,9 +647,32 @@ final class TelosStore {
         await verifyAuthAndSync()
     }
 
+    func checkLocalFollowUps() async {
+        guard !isPaired, !authLocked, let main = mainSession else { return }
+        if let message = await standalone.checkFollowUps(main.id, canDeliver: { [weak self] in
+            guard let self else { return false }
+            return !self.isPaired && !self.authLocked && self.mainSession?.id == main.id
+        }) {
+            syncFromStandalone()
+            TelosNotices.shared.standaloneEvent(session: main.id, message: message)
+            TelosNotices.shared.recompute()
+        }
+    }
+
     func onAppBecameActive() async {
         guard isPaired else { return }
         await reprobeAndSwitchIfBetter(forceReconnect: !wsConnected)
+        if let api, !authLocked {
+            let before = wsGeneration
+            if let wire: WireState = try? await api.request(path: "/api/bootstrap", timeout: 8),
+               before == wsGeneration && isPaired && wire.seq >= latestEventSeq {
+                applyWireState(wire, meta: nil, persistToDisk: true)
+                TelosNotices.shared.recompute()
+                TelosNotices.shared.flush()
+                TelosNotices.shared.sync()
+                TelosNotices.shared.route()
+            }
+        }
     }
 
     func reprobeAndSwitchIfBetter(forceReconnect: Bool = false) async {
@@ -633,6 +726,8 @@ final class TelosStore {
     }
 
     func disconnectHost() {
+        flushDeltas()
+        TelosNotices.shared.unlink()
         // Snapshot up-to-the-millisecond host state into standalone storage BEFORE disconnecting so nothing disappears!
         let currentWire = WireState(
             seq: meta != nil ? 1 : 0,
@@ -707,6 +802,9 @@ final class TelosStore {
         if let synced: RoutesSyncResponse = try? await api.request(path: "/api/network/routes", timeout: 5) {
             if let nid = synced.nodeId, !nid.isEmpty {
                 savedNodeId = nid
+                TelosNotices.shared.recompute()
+                TelosNotices.shared.route()
+                TelosNotices.shared.flush()
             }
             if var routes = synced.routes, !routes.isEmpty {
                 // Preserve local loopback route (e.g. Simulator http://localhost:8787) so it isn't evicted by LAN IP routes
@@ -765,6 +863,12 @@ final class TelosStore {
     func syncSettingsAndAuxiliaryQuietly() async {
         await syncLatestRoutesQuietly()
         await pushStandaloneDeltaIfNeeded()
+        if let api, let status: FollowUpStatus = try? await api.request(
+            path: "/api/settings/follow-ups", method: "POST",
+            body: FollowUpChange(zone: TimeZone.current.identifier), timeout: 6
+        ), isPaired {
+            standalone.followUps.configure(FollowUpChange(mode: status.mode))
+        }
         await refreshSettings()
         await syncPortableCredentialsFromHost()
         await syncAllSpaceBundlesFromHost()
@@ -797,6 +901,7 @@ final class TelosStore {
         let session = URLSession(configuration: cfg)
         let task = session.webSocketTask(with: req)
         self.wsSession = session
+        task.maximumMessageSize = 16 * 1024 * 1024
         self.wsTask = task
         task.resume()
 
@@ -805,12 +910,19 @@ final class TelosStore {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(22))
                 guard let self, !Task.isCancelled, self.wsGeneration == gen else { break }
-                try? await task.send(.string("{\"t\":\"ping\"}"))
+                do {
+                    try await task.send(.string("{\"t\":\"ping\"}"))
+                } catch {
+                    guard self.wsGeneration == gen else { break }
+                    task.cancel(with: .goingAway, reason: nil)
+                    break
+                }
             }
         }
     }
 
     func stopWebSocket() {
+        flushDeltas()
         isShuttingDownWS = true
         wsGeneration &+= 1
         reconnectTask?.cancel()
@@ -844,6 +956,7 @@ final class TelosStore {
                     self.listenNextWSFrame(task: task, generation: generation)
 
                 case .failure:
+                    self.flushDeltas()
                     self.wsConnected = false
                     self.scheduleWSReconnect(generation: generation)
                 }
@@ -892,11 +1005,29 @@ final class TelosStore {
         switch env.t {
         case "ready":
             if let wire = env.state {
+                latestEventSeq = wire.seq
                 applyWireState(wire, meta: env.meta, persistToDisk: true)
+                TelosNotices.shared.recompute()
+                TelosNotices.shared.sync()
+                TelosNotices.shared.flush()
+                TelosNotices.shared.route()
             }
         case "event":
             if let ev = env.event {
                 applyHarnessEvent(ev)
+                let n = TelosNotices.shared
+                switch ev.type {
+                case "run.finished", "message.upsert", "session.removed", "approval.requested", "approval.resolved", "notifications.read":
+                    n.recompute()
+                    if ev.type.hasPrefix("approval.") { n.updateBadge() }
+                    n.route()
+                case "schedule.upsert", "schedule.removed":
+                    scheduleDiskCacheSave()
+                    n.rebuild()
+                    n.sync()
+                    n.route()
+                default: break
+                }
             }
         case "kicked":
             stopWebSocket()
@@ -916,6 +1047,8 @@ final class TelosStore {
             }
         }
 
+        // A replacement snapshot supersedes all fragments from the previous state.
+        pendingDeltas.removeAll()
         sessions = wire.sessions.sorted { $0.updatedAt > $1.updatedAt }
         messagesById = Dictionary(uniqueKeysWithValues: wire.messages.map { ($0.id, $0) })
         toolsById = Dictionary(uniqueKeysWithValues: wire.tools.map { ($0.callId, $0) })
@@ -952,9 +1085,25 @@ final class TelosStore {
     }
 
     private func applyHarnessEvent(_ ev: RawHarnessEvent) {
+        latestEventSeq = max(latestEventSeq, ev.seq)
+        if ev.type == "message.delta" {
+            guard case .object(let obj) = ev.payload,
+                  case .string(let mid) = obj["messageId"],
+                  case .string(let delta) = obj["delta"], !delta.isEmpty,
+                  let message = messagesById[mid] else { return }
+            if message.text.isEmpty {
+                messagesById[mid]?.text = delta
+            } else {
+                pendingDeltas[mid, default: ""].append(delta)
+                scheduleStreamRefresh()
+            }
+            return
+        }
+
+        // Preserve event order, especially before a final upsert or run cancellation.
+        flushDeltas()
         guard let payloadData = try? JSONEncoder().encode(ev.payload) else { return }
         let dec = JSONDecoder()
-
         switch ev.type {
         case "session.upsert":
             if let session = try? dec.decode(TelosSession.self, from: payloadData) {
@@ -981,14 +1130,6 @@ final class TelosStore {
             if let message = try? dec.decode(TelosMessage.self, from: payloadData) {
                 messagesById[message.id] = message
                 scheduleDiskCacheSave()
-            }
-        case "message.delta":
-            if case .object(let obj) = ev.payload,
-               case .string(let mid) = obj["messageId"],
-               case .string(let delta) = obj["delta"],
-               var existing = messagesById[mid] {
-                existing.text += delta
-                messagesById[mid] = existing
             }
         case "tool.started", "tool.finished":
             if let tool = try? dec.decode(ToolCallRecord.self, from: payloadData) {
@@ -1084,6 +1225,10 @@ final class TelosStore {
                     }
                 }
             }
+        case "notifications.read":
+            if let read = try? dec.decode([String:Int].self, from: payloadData) {
+                for (id, seq) in read { TelosNotices.shared.acceptRead(id, seq) }
+            }
         case "notice":
             if case .object(let obj) = ev.payload,
                case .string(let text) = obj["text"] {
@@ -1099,6 +1244,7 @@ final class TelosStore {
     // MARK: - User Actions (Chat, Approvals, Tasks, Schedules, Persona, Settings)
 
     func showToast(level: String = "info", text: String) {
+        guard level == "warn" || level == "error" else { return }
         let banner = ToastBanner(id: UUID().uuidString, level: level, text: text)
         toast = banner
         Task { @MainActor [weak self] in
@@ -1134,19 +1280,19 @@ final class TelosStore {
 
     func createNewSession(title: String = "新旁聊") async {
         if !isPaired {
-            let created = standalone.createSession(title: title)
+            let created = standalone.createSession(title: title, sourceID: activeSession?.id)
             activeSessionId = created.id
             showSessionDrawer = false
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             return
         }
         guard let api else { return }
-        struct Body: Encodable { let title: String }
+        struct Body: Encodable { let title: String; let sourceID: String? }
         do {
             let created: TelosSession = try await api.request(
                 path: "/api/sessions",
                 method: "POST",
-                body: Body(title: title)
+                body: Body(title: title, sourceID: activeSession?.id)
             )
             if !sessions.contains(where: { $0.id == created.id }) {
                 sessions.insert(created, at: 0)
@@ -1366,50 +1512,14 @@ final class TelosStore {
         selectedTab = .chat
     }
 
-    func createSchedule(name: String, prompt: String, cron: String, budgetPreset: BudgetPreset?) async -> Bool {
-        if !isPaired {
-            _ = standalone.createSchedule(name: name, prompt: prompt, cron: cron, budgetPreset: budgetPreset)
-            return true
-        }
-        guard let api else { return false }
-        struct Body: Encodable {
-            let name: String
-            let prompt: String
-            let cron: String
-            let enabled: Bool
-            let budgetPreset: BudgetPreset?
-        }
-        do {
-            let created: TelosSchedule = try await api.request(
-                path: "/api/schedules",
-                method: "POST",
-                body: Body(name: name, prompt: prompt, cron: cron, enabled: true, budgetPreset: budgetPreset)
-            )
-            schedulesById[created.id] = created
-            return true
-        } catch {
-            handleAPIError(error)
-            return false
-        }
+    func createSchedule(name: String, prompt: String, cron: String) async -> Bool {
+        guard isPaired else { return false }
+        return TelosNotices.shared.submit(name: name, prompt: prompt, cron: cron)
     }
 
     func toggleSchedule(_ schedule: TelosSchedule, enabled: Bool) async {
-        if !isPaired {
-            standalone.toggleSchedule(id: schedule.id, enabled: enabled)
-            return
-        }
-        guard let api else { return }
-        struct Body: Encodable { let enabled: Bool }
-        do {
-            let updated: TelosSchedule = try await api.request(
-                path: "/api/schedules/\(schedule.id)",
-                method: "PATCH",
-                body: Body(enabled: enabled)
-            )
-            schedulesById[updated.id] = updated
-        } catch {
-            handleAPIError(error)
-        }
+        guard isPaired else { showToast(level: "warn", text: "请连接电脑后修改任务"); return }
+        TelosNotices.shared.edit(schedule, enabled: enabled)
     }
 
     func runScheduleNow(_ schedule: TelosSchedule) async {
@@ -1429,17 +1539,8 @@ final class TelosStore {
     }
 
     func deleteSchedule(_ schedule: TelosSchedule) async {
-        if !isPaired {
-            standalone.deleteSchedule(id: schedule.id)
-            return
-        }
-        guard let api else { return }
-        do {
-            try await api.requestVoid(path: "/api/schedules/\(schedule.id)", method: "DELETE")
-            schedulesById.removeValue(forKey: schedule.id)
-        } catch {
-            handleAPIError(error)
-        }
+        guard isPaired else { showToast(level: "warn", text: "请连接电脑后删除任务"); return }
+        TelosNotices.shared.edit(schedule)
     }
 
     // MARK: - Resources & Persona
@@ -1722,7 +1823,6 @@ final class TelosStore {
             settings = next
             await syncPortableCredentialsFromHost()
             if var m = meta {
-                m.budgetPreset = next.budgetPreset
                 m.approval = next.approval
                 meta = m
             }
@@ -2158,7 +2258,9 @@ final class TelosStore {
         return out
     }
 
-    func performBrowserAction(_ payload: LiveBrowserActionPayload) async {
+    func performBrowserAction(_ input: LiveBrowserActionPayload) async {
+        var payload = input
+        payload.taskId = payload.taskId ?? liveBrowser?.taskId
         guard let api else { return }
         do {
             let state: LiveBrowserState = try await api.request(

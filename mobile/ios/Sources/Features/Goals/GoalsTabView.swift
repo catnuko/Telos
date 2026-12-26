@@ -5,6 +5,34 @@ struct GoalsTabView: View {
     @State private var renamingTask: TelosTask?
     @State private var selectedTask: TelosTask?
     @State private var showCompleted: Bool = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var status: FollowUpStatus?
+    @State private var saving = false
+    @State private var error: String?
+    @State private var requestID = UUID()
+    @State private var ending: FollowUpItem?
+    @State private var selectedSchedule: TelosSchedule?
+    @State private var creatingReminder = false
+    @Bindable private var notices = TelosNotices.shared
+
+    private var mode: String { status?.mode ?? store.standalone.followUps.mode }
+
+    private var refreshKey: String {
+        guard store.selectedTab == .goals && scenePhase == .active else { return "" }
+        let last = store.toolsById.values.filter { $0.name == "follow_up" && $0.status == "ok" }.max { $0.seq < $1.seq }
+        let asked = store.messagesById.keys.filter { $0.hasPrefix("follow-") }.count
+        let revisions = store.tasksById.values.reduce(0) { $0 + $1.revision }
+        return "\(store.isPaired)-\(store.activeOrigin)-\(store.wsConnected)-\(store.mainSession?.id ?? "")-\(last?.callId ?? "")-\(asked)-\(revisions)"
+    }
+
+    private func row(_ item: FollowUpItem) -> some View {
+        AffairFollowUpRow(item: item, task: nil, mode: mode, discuss: {
+            if let main = store.mainSession { store.activeSessionId = main.id }
+            store.draftInjectionText = "关于「\(item.topic)」："
+            store.selectedTab = .chat
+        }, end: { ending = item })
+        .disabled(saving)
+    }
 
     private var rootActiveTasks: [TelosTask] {
         store.orderedTasks.filter { task in
@@ -26,7 +54,10 @@ struct GoalsTabView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        let groups = AffairFollowUps(items: status?.items ?? [], tasks: store.orderedTasks,
+                                    tools: Array(store.toolsById.values), mainID: store.mainSession?.id)
+        let count = rootActiveTasks.count + groups.standalone.count + store.orderedSchedules.filter(\.enabled).count
+        return NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     if !store.pendingApprovals.isEmpty {
@@ -62,8 +93,8 @@ struct GoalsTabView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.green)
 
-                            if !rootActiveTasks.isEmpty {
-                                Text("\(rootActiveTasks.count)")
+                            if count > 0 {
+                                Text("\(count)")
                                     .font(.caption.monospaced().weight(.semibold))
                                     .foregroundStyle(.secondary)
                             }
@@ -71,7 +102,17 @@ struct GoalsTabView: View {
                         }
                         .padding(.horizontal, 4)
 
-                        if rootActiveTasks.isEmpty {
+                        if let error {
+                            HStack {
+                                Text(error).font(.footnote).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("重试") { Task { await update() } }
+                            }
+                        }
+
+                        if count == 0 && store.orderedSchedules.isEmpty && status == nil && error == nil {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else if count == 0 && store.orderedSchedules.isEmpty && error == nil {
                             VStack(spacing: 12) {
                                 Image(systemName: "checkmark.square")
                                     .font(.system(size: 32, weight: .light))
@@ -89,18 +130,32 @@ struct GoalsTabView: View {
                             .telosGlassCard(cornerRadius: 20)
                         } else {
                             VStack(spacing: 10) {
+                                ForEach(groups.standalone) { item in
+                                    row(item)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 13)
+                                        .telosGlassCard(cornerRadius: 18)
+                                }
                                 ForEach(rootActiveTasks) { task in
                                     AffairCardView(
                                         task: task,
                                         children: childTasks(of: task.id),
+                                        followUps: groups.linked[task.id] ?? [],
+                                        followUpMode: mode,
+                                        endFollowUp: { ending = $0 },
                                         store: store,
                                         onOpenDetail: { selectedTask = $0 },
                                         onRename: { renamingTask = $0 }
                                     )
                                 }
+                                ForEach(store.orderedSchedules) { item in
+                                    scheduleRow(item)
+                                }
                             }
                         }
                     }
+
+                    reminderSection
 
                     // Completed / Archived Affairs Section
                     if !completedOrArchivedTasks.isEmpty {
@@ -149,13 +204,158 @@ struct GoalsTabView: View {
             }
             .background { LiquidAmbientBackdrop() }
             .navigationTitle("事务")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FollowUpModeMenu(mode: mode) { value in
+                        Task { await update(FollowUpChange(mode: value)) }
+                    }
+                    .disabled(saving || status == nil)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { creatingReminder = true } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("新建提醒或任务")
+                }
+            }
+            .task(id: refreshKey) {
+                guard !refreshKey.isEmpty else { return }
+                await update()
+            }
+            .onChange(of: store.activeOrigin) { _, _ in status = nil }
+            .onChange(of: store.isPaired) { _, _ in status = nil }
+            .refreshable { await update() }
+            .confirmationDialog("结束这项跟进？", isPresented: Binding(
+                get: { ending != nil }, set: { if !$0 { ending = nil } }
+            ), titleVisibility: .visible, presenting: ending) { item in
+                Button("结束跟进", role: .destructive) {
+                    Task { await update(FollowUpChange(dismiss: item.id)) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { item in
+                Text("不再主动询问「\(item.topic)」，原事务和聊天记录会保留。")
+            }
             .navigationBarTitleDisplayMode(.large)
+            .task(id: "\(store.selectedTab)-\(notices.pendingSchedule ?? "")") {
+                guard store.selectedTab == .goals, let id = notices.pendingSchedule else { return }
+                selectedSchedule = store.schedulesById[id]
+                notices.editing = notices.rules.first { $0.id == id }
+                notices.pendingSchedule = nil
+            }
+            .sheet(isPresented: $creatingReminder) { ReminderEditor(store: store) }
+            .sheet(item: Binding(
+                get: { store.selectedTab == .goals ? notices.editing : nil },
+                set: { notices.editing = $0 }
+            )) { rule in ReminderEditor(store: store, existing: rule) }
+            .sheet(item: $selectedSchedule) { item in
+                ScheduleDetailBottomSheet(schedule: item, store: store, onEditInChat: { schedule in
+                    selectedSchedule = nil
+                    if let main = store.mainSession { store.activeSessionId = main.id }
+                    store.draftInjectionText = "请帮我调整定时任务「\(schedule.name)」（当前周期：\(AssistantProfileSheet.humanReadableCron(schedule.cron))）："
+                    store.selectedTab = .chat
+                })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
             .sheet(item: $renamingTask) { target in
                 RenameAffairSheet(store: store, task: target)
             }
             .sheet(item: $selectedTask) { task in
                 AffairDetailSheet(task: task, store: store)
             }
+        }
+    }
+
+    private func scheduleRow(_ item: TelosSchedule) -> some View {
+        Button {
+            selectedSchedule = item
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ScheduleLeadingBadgeIcon(cron: item.cron, enabled: item.enabled)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.name).font(.body.weight(.semibold))
+                        .foregroundStyle(item.enabled ? .primary : .secondary)
+                    Text("周期事务 · " + AssistantProfileSheet.humanReadableCron(item.cron))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if item.enabled {
+                        Text(item.nextRunAt == nil ? "等待首次调度" : "下次执行 " + AssistantProfileSheet.scheduleTriggerTimeLine(item))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("已暂停").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if item.lastStatus == "error" || item.missedAt != nil {
+                        Text(item.missedAt != nil ? "有漏跑记录" : "最近执行失败")
+                            .font(.caption).foregroundStyle(.orange)
+                    } else if item.lastStatus == "running" {
+                        Text("运行中").font(.caption).foregroundStyle(.green)
+                    }
+                    if store.isPaired == false || !store.wsConnected {
+                        Text("上次同步状态").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+            .telosGlassCard(cornerRadius: 18)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var reminderSection: some View {
+        if !notices.changes.isEmpty && store.isPaired {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("等待主机确认").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(notices.changes) { op in
+                    HStack {
+                        Text(op.name)
+                        Spacer()
+                        Button("重试") { notices.flush() }
+                        if op.action != "delete" {
+                            Button("取消", role: .destructive) { notices.cancelChange(op) }
+                        }
+                    }
+                }
+                if let error = notices.error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            }
+            .padding(14)
+            .telosGlassCard(cornerRadius: 18)
+        }
+        if !notices.rules.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("本机提醒").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                ReminderRows()
+            }
+            .padding(14)
+            .telosGlassCard(cornerRadius: 18)
+        }
+    }
+
+    @MainActor private func update(_ change: FollowUpChange? = nil) async {
+        guard !saving else { return }
+        let token = UUID()
+        requestID = token
+        saving = change != nil
+        defer { if requestID == token { saving = false } }
+        do {
+            if store.isPaired {
+                guard let api = store.api else { throw URLError(.notConnectedToInternet) }
+                let origin = store.activeOrigin
+                let state: FollowUpStatus = try await api.request(path: "/api/settings/follow-ups",
+                    method: change == nil ? "GET" : "POST", body: change, timeout: 8)
+                guard requestID == token, store.isPaired, origin == store.activeOrigin else { return }
+                store.standalone.followUps.configure(FollowUpChange(mode: state.mode, dismiss: change?.dismiss))
+                status = state
+            } else {
+                if let change { store.standalone.followUps.configure(change) }
+                status = store.standalone.followUps.status(store.standalone)
+            }
+            error = nil
+        } catch {
+            guard requestID == token, !Task.isCancelled else { return }
+            self.error = "无法同步跟进事项。" + error.localizedDescription
         }
     }
 }
@@ -165,6 +365,9 @@ struct GoalsTabView: View {
 private struct AffairCardView: View {
     let task: TelosTask
     let children: [TelosTask]
+    var followUps: [FollowUpItem] = []
+    var followUpMode = "off"
+    var endFollowUp: ((FollowUpItem) -> Void)? = nil
     let store: TelosStore
     let onOpenDetail: (TelosTask) -> Void
     let onRename: (TelosTask) -> Void
@@ -231,6 +434,13 @@ private struct AffairCardView: View {
                     store: store,
                     onRename: { onRename(task) }
                 )
+            }
+
+            ForEach(followUps) { item in
+                Divider().padding(.leading, 33)
+                AffairFollowUpRow(item: item, task: task, mode: followUpMode, discuss: {
+                    store.discussTask(task)
+                }, end: { endFollowUp?(item) })
             }
 
             if !children.isEmpty {
@@ -391,9 +601,7 @@ private struct AffairDetailSheet: View {
                 }
 
                 if let alloc = latestTask.allocation {
-                    Section("资源与算力消耗") {
-                        LabeledContent("模型档位", value: alloc.modelTier)
-                        LabeledContent("步数上限", value: "\(alloc.maxSteps)")
+                    Section("执行用量") {
                         if let usage = latestTask.usage {
                             LabeledContent("累计执行", value: "\(usage.steps) 步 · \((usage.tokenIn + usage.tokenOut) / 1000)k tokens")
                         }

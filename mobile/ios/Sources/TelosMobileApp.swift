@@ -3,13 +3,31 @@ import UIKit
 
 @main
 struct TelosMobileApp: App {
+    @UIApplicationDelegateAdaptor(TelosAppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = TelosStore()
 
     var body: some Scene {
         WindowGroup {
             RootContainerView(store: store)
+                .onAppear { TelosNotices.shared.attach(store) }
+                .task(id: scenePhase == .active && !store.isPaired) {
+                    guard scenePhase == .active, !store.isPaired else { return }
+                    while !Task.isCancelled {
+                        await store.checkLocalFollowUps()
+                        do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                    }
+                }
+                .onChange(of: store.activeSession?.id) { _, _ in TelosNotices.shared.recompute() }
+                .onChange(of: store.selectedTab) { _, _ in TelosNotices.shared.recompute() }
+                .onChange(of: store.showSessionDrawer) { _, _ in TelosNotices.shared.recompute() }
+                .onChange(of: store.showAssistantProfileSheet) { _, _ in TelosNotices.shared.recompute() }
+                .onChange(of: store.authLocked) { _, locked in
+                    if !locked { TelosNotices.shared.route() }
+                }
                 .onChange(of: scenePhase) { _, nextPhase in
+                    TelosNotices.shared.active = nextPhase == .active
+                    if nextPhase == .active { TelosNotices.shared.refresh() }
                     if nextPhase == .active {
                         Task { await store.onAppBecameActive() }
                     }
@@ -88,6 +106,7 @@ private struct RootContainerView: View {
                                     Self.outlineTabIcon("bubble.left")
                                         .environment(\.symbolVariants, .none)
                                 }
+                                .badge(TelosNotices.shared.unread.values.reduce(0, +))
                                 .tag(MainTab.chat)
 
                             GoalsTabView(store: store)
@@ -111,6 +130,11 @@ private struct RootContainerView: View {
                                         .environment(\.symbolVariants, .none)
                                 }
                                 .tag(MainTab.settings)
+                        }
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if let issue = store.toast {
+                                InlineIssue(issue: issue) { store.toast = nil }
+                            }
                         }
 
                         if progress > 0.04 {
@@ -147,20 +171,6 @@ private struct RootContainerView: View {
 
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .overlay(alignment: .top) {
-                if let banner = store.toast {
-                    ToastCapsuleOverlay(banner: banner) {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                            store.toast = nil
-                        }
-                    }
-                    .frame(width: geo.size.width)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(50)
-                }
-            }
-            .animation(.spring(response: 0.3, dampingFraction: 0.84), value: store.toast)
             .sheet(isPresented: $store.authLocked) {
                 PasscodeUnlockSheet(store: store)
             }
@@ -168,46 +178,28 @@ private struct RootContainerView: View {
     }
 }
 
-private struct ToastCapsuleOverlay: View {
-    let banner: ToastBanner
-    var onDismiss: () -> Void = {}
-
-    private var iconName: String {
-        switch banner.level {
-        case "error": return "xmark.octagon.fill"
-        case "warn": return "exclamationmark.triangle.fill"
-        default: return "checkmark.circle.fill"
-        }
-    }
-
-    private var iconColor: Color {
-        switch banner.level {
-        case "error": return .red
-        case "warn": return .orange
-        default: return .green
-        }
-    }
+// Reserve space for actionable errors only. No overlay over the top bar or tab controls.
+private struct InlineIssue: View {
+    let issue: ToastBanner
+    let dismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: iconName)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(iconColor)
-                .padding(.top, 1)
-
-            Text(banner.text)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.leading)
-                .lineLimit(5)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(issue.level == "error" ? Color.red : .orange)
+            Text(issue.text)
+                .font(.footnote)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("关闭提示")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .telosGlassCard(cornerRadius: 18, tint: iconColor.opacity(0.16), interactive: false)
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
-        .padding(.horizontal, 16)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onDismiss)
+        .padding(.leading, 16)
+        .padding(.trailing, 4)
+        .background(.regularMaterial)
     }
 }

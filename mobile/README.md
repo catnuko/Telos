@@ -5,7 +5,7 @@ Telos 移动端采用 **「手机免电脑独立运行 + 连电脑满血进化 +
 - **模式一：手机本机独立运行（免装电脑服务端）**  
   打开 iPhone 客户端无需绑定电脑，内置纯 Swift 轻量 Agent 引擎（`LocalStandaloneEngine`）即可直接连接 OpenAI / Anthropic / 局域网网关（如 Ollama / LM Studio / 聚合网关）进行流式对话、维护本地 Markdown 人格与人际记忆、追踪事务、通过对话动态沉淀资源、抓取网页并调用云端 Streamable HTTP MCP 连接器。
 - **模式二：扫码连主电脑满血升级（多台电脑皆可作为资源协同）**  
-  随时扫码接入 macOS / Windows / Linux / Docker 上的 Telos 守护进程，按 **局域网直连（LAN） → Tailscale → 公网 HTTPS 隧道 → Telos Relay 远程中继** 四级自动优选与无感热切，瞬间解锁宿主电脑终端编译、本地文件系统、**Chrome CDP 实时浏览器触控接管** 与 **24×7 Cron 后台定时任务**。
+  随时扫码接入 macOS / Windows / Linux / Docker 上的 Telos 守护进程，按 **局域网直连（LAN） → Tailscale → 公网 HTTPS 隧道 → Telos Relay 远程中继** 四级自动优选与无感热切，瞬间解锁宿主电脑终端编译、本地文件系统、**Ego Lite (macOS) 实时浏览器触控接管** 与 **24×7 Cron 后台定时任务**。
 - **双向无感延续（Continuity Sync）**  
   连上电脑时，客户端自动将电脑已配好的模型网关（若电脑填的是本机 `localhost` 回环网关，同步到手机时会自动智能改写为宿主电脑局域网 IP）与加密密钥安全同步至 iOS 系统 Keychain，并持续镜像会话历史、记忆文件、事务、动态资源与定时计划。**断开电脑切回手机后数据完整保留、绝不重置为空**（仅对依赖电脑终端/浏览器的项清晰标注「需连电脑」），在手机独立模式下新增的对话、记忆与资源也会在重连电脑时自动增量合并回主机。
 
@@ -49,7 +49,7 @@ PRODUCT_BUNDLE_IDENTIFIER=ai.telos.mobile
 
 ## 2. 电脑守护进程配对说明（可选扩展）
 
-当你希望让手机客户端连接主力电脑以获得终端编译、CDP 实时浏览器与后台常驻调度能力时，在电脑上打开桌面端 `Telos.app` 或启动守护进程（默认监听 `8787` 端口）：
+当你希望让手机客户端连接主力电脑以获得终端编译、实时浏览器（内置 Moli 或 Mac 上的 Ego Lite）与后台常驻调度能力时，在电脑上打开桌面端 `Telos.app` 或启动守护进程（默认监听 `8787` 端口）：
 
 ```sh
 pnpm build && pnpm start
@@ -82,3 +82,6 @@ adb install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 > **网络说明**：`TelosUrlPolicy` 严格仅允许对本机回环 / 局域网私网 / Tailscale 放行明文 HTTP，公网地址强制要求 HTTPS。模拟器也可通过 `adb reverse tcp:8787 tcp:8787` 直连宿主电脑。
+
+
+[浏览器模式与部署](../docs/ego-lite.md)

@@ -1,0 +1,21 @@
+{
+  "name": "@catnuko/telos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Telos headless server with built-in Moli, Web UI and mobile pairing",
+  "license": "Apache-2.0",
+  "repository": "github:catnuko/Telos",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "telos": "bin/telos.mjs" },
+  "files": ["bin", "dist", "runtime", "NOTICE"],
+  "bundleDependencies": true,
+  "dependencies": {
+    "@fastify/static": "11.0.0",
+    "@fastify/websocket": "11.3.8",
+    "dotenv": "16.6.1",
+    "fastify": "5.12.10",
+    "playwright-core": "1.56.1",
+    "web-push": "4.0.0"
+  }
+}
